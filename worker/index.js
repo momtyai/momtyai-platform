@@ -1,5 +1,8 @@
+import { syria } from '../public/market.js';
+
 const categories = ['newborn', 'feeding', 'bath'];
-const publicColumns = 'p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,p.price,p.stock,s.name AS seller';
+const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE((SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
+  COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock) AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug`;
 const visible = "p.state='active' AND s.state='approved'";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,7 +27,7 @@ async function rows(db, sql, ...params) {
   return (await statement(db, sql, ...params).all()).results;
 }
 
-function identity(request, env) {
+function legacyIdentity(request, env) {
   const id = request.headers.get('oai-authenticated-user-id');
   const email = request.headers.get('oai-authenticated-user-email');
   return id && email ? {
@@ -45,57 +48,267 @@ function integer(value, min, max) {
 }
 
 function productFields(data) {
-  const photo = text(data.photo, 10, 900);
+  const photo = text(data.photo,10,220000);
+  const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo);
+  if (!uploaded && photo.length>900) fail(400,'invalid_fields');
   let url;
   try { url = new URL(photo); } catch { fail(400, 'invalid_fields'); }
-  if (url.protocol !== 'https:' || url.username || url.password) fail(400, 'invalid_fields');
+  if (!uploaded && (url.protocol !== 'https:' || url.username || url.password)) fail(400, 'invalid_fields');
   if (!categories.includes(data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
-    data.category, url.href, integer(data.price, 1, 10000000), integer(data.stock, 0, 100000)
+    data.category, url.href, integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data)
   ];
 }
 
-async function placeOrder(db, user, data) {
-  if (!uuid.test(data.id) || !Array.isArray(data.items) || data.items.length < 1 || data.items.length > 20) fail(400, 'invalid_fields');
-  const existing = await statement(db, 'SELECT id FROM orders WHERE id=? AND buyer_id=?', data.id, user.id).first();
-  if (existing) return json(existing);
-  const seen = new Set();
-  const transactions = [statement(db, 'INSERT INTO orders(id,buyer_id,buyer_email) VALUES (?,?,?)', data.id, user.id, user.email)];
+function deliveryAddress(data) {
+  if (!data || !syria.some(([key]) => key === data.governorate)) fail(400,'invalid_fields');
+  const phone = text(data.phone,9,20).replace(/[\s-]/g,'');
+  if (!/^(?:\+963|0)\d{8,10}$/.test(phone)) fail(400,'invalid_fields');
+  return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone };
+}
+
+function sellerFacts(data) {
+  const optional = (key,max) => data[key] ? text(data[key],1,max) : '';
+  const age = data.age_months === '' || data.age_months === undefined ? null : integer(Number(data.age_months),0,144);
+  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240)});
+}
+
+async function orderQuote(db,env,data) {
+  const mode = env.MOMTY_CHECKOUT_MODE === 'test' ? 'test' : 'request';
+  if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
+  const seen = new Set(), vendors = new Set(), items = [];
+  const fee = mode === 'test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '') ? Number(env.MOMTY_PILOT_SHIPPING_SYP)*100 : 0;
+  let subtotal=0, delivery=0;
   for (const item of data.items) {
-    if (!item || !uuid.test(item.id) || seen.has(item.id)) fail(400, 'invalid_fields');
-    seen.add(item.id);
-    const quantity = integer(item.quantity, 1, 20);
-    const price = integer(item.price, 1, 10000000);
-    const product = await statement(db, 'SELECT seller_id,name_en,name_ar FROM products WHERE id=?', item.id).first();
-    if (!product) fail(409, 'product_unavailable');
-    transactions.push(statement(db,
-      'INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,unit_price) VALUES (?,?,?,?,?,?,?,?)',
-      crypto.randomUUID(), data.id, item.id, product.seller_id, product.name_en, product.name_ar, quantity, price));
+    if (!item || !uuid.test(item.id) || (item.variant && !uuid.test(item.variant))) fail(400,'invalid_fields');
+    const key = item.id+':'+(item.variant||'');
+    if (seen.has(key)) fail(400,'invalid_fields');
+    seen.add(key);
+    const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
+    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.currency,
+      CASE WHEN v.id IS NULL THEN p.price ELSE v.price END AS price,
+      CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
+      FROM products p JOIN sellers s ON s.id=p.seller_id
+      LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
+      WHERE p.id=? AND ${visible} AND ((? IS NOT NULL AND v.id IS NOT NULL)
+        OR (? IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
+      item.variant||null,item.id,item.variant||null,item.variant||null).first();
+    if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
+    const deliveryFee=vendors.has(product.seller_id)?0:fee;
+    vendors.add(product.seller_id);
+    subtotal+=price*quantity;
+    delivery+=deliveryFee;
+    items.push({product,id:item.id,variant:item.variant||null,quantity,price,deliveryFee});
+  }
+  return {mode,subtotal,delivery,total:subtotal+delivery,items};
+}
+
+async function placeOrder(db, env, user, data) {
+  if (!uuid.test(data.id)) fail(400,'invalid_fields');
+  const existing = await statement(db,'SELECT id FROM orders WHERE id=? AND buyer_id=?',data.id,user.id).first();
+  if (existing) return json(existing);
+  const address=deliveryAddress(data.address);
+  const quote=await orderQuote(db,env,data);
+  if (data.delivery!==quote.delivery || data.mode!==quote.mode) fail(409,'quote_changed');
+  const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
+    VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(address),quote.mode)];
+  for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
+    transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
+      unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee)
+      VALUES(?,?,?,?,?,?,?, ?, (SELECT commission_bps FROM marketplace_settings WHERE id=1),?,?,'requested',?)`,
+      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,variant,product.variant_label,deliveryFee));
   }
   try {
     await db.batch(transactions);
   } catch (error) {
-    const retry = await statement(db, 'SELECT id FROM orders WHERE id=? AND buyer_id=?', data.id, user.id).first();
+    const retry=await statement(db,'SELECT id FROM orders WHERE id=? AND buyer_id=?',data.id,user.id).first();
     if (retry) return json(retry);
-    if (String(error).includes('product_unavailable')) fail(409, 'product_unavailable');
+    if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
     throw error;
   }
-  return json({ id: data.id }, 201);
+  return json({id:data.id},201);
+}
+
+const authCookie = '__Host-momty';
+const oauthCookie = '__Host-momty-google';
+const now = () => Math.floor(Date.now() / 1000);
+const randomToken = () => toBase64(crypto.getRandomValues(new Uint8Array(32)));
+const toBase64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const digest = async value => toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))));
+const isToken = value => typeof value === 'string' && /^[\w-]{43}$/.test(value);
+const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
+const fromCookie = (request,name) => (request.headers.get('cookie') || '').split(';')
+  .map(part => part.trim()).find(part => part.startsWith(name+'='))?.slice(name.length+1);
+const emailEnabled = env => Boolean(env.MOMTY_EMAIL_API_KEY && env.MOMTY_EMAIL_FROM);
+const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOOGLE_CLIENT_SECRET);
+
+function authDestination(value) {
+  if (typeof value !== 'string' || !/^\/(account|favorites|orders|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
+  return value;
+}
+
+function authRedirect(location, cookies = []) {
+  const headers = new Headers({Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+  for (const value of cookies) headers.append('Set-Cookie',value);
+  return new Response(null,{status:303,headers});
+}
+
+async function accountIdentity(request,env) {
+  const token = fromCookie(request,authCookie);
+  if (!isToken(token)) return null;
+  const account = await statement(env.DB,`SELECT a.id,a.email FROM momty_sessions s JOIN momty_accounts a
+    ON a.id=s.account_id WHERE s.token=? AND s.expires>?`,await digest(token),now()).first();
+  return account ? {...account,native:true,admin:account.email === env.MOMTY_ADMIN_EMAIL?.trim().toLowerCase()} : null;
+}
+
+async function startSession(db,email,subject) {
+  let account = await statement(db,'SELECT id,email,google_sub FROM momty_accounts WHERE email=?',email).first();
+  if (!account) {
+    const legacy = await rows(db,`SELECT id FROM sellers WHERE lower(email)=? UNION SELECT buyer_id AS id FROM orders WHERE lower(buyer_email)=? LIMIT 2`,email,email);
+    if (legacy.length > 1) fail(409,'account_link_required');
+    await statement(db,'INSERT OR IGNORE INTO momty_accounts(id,email,google_sub) VALUES(?,?,?)',
+      legacy[0]?.id || crypto.randomUUID(),email,subject ?? null).run();
+    account = await statement(db,'SELECT id,email,google_sub FROM momty_accounts WHERE email=?',email).first();
+  }
+  if (!account || (subject && account.google_sub && account.google_sub !== subject)) fail(409,'account_link_required');
+  if (subject && !account.google_sub) {
+    const updated = await statement(db,'UPDATE OR IGNORE momty_accounts SET google_sub=? WHERE id=? AND google_sub IS NULL',subject,account.id).run();
+    if (!updated.meta.changes) {
+      const latest = await statement(db,'SELECT google_sub FROM momty_accounts WHERE id=?',account.id).first();
+      if (latest?.google_sub !== subject) fail(409,'account_link_required');
+    }
+  }
+  const token = randomToken();
+  const age = 60*60*24*14;
+  await statement(db,'INSERT INTO momty_sessions(token,account_id,expires) VALUES(?,?,?)',await digest(token),account.id,now()+age).run();
+  return cookie(authCookie,token,age);
+}
+
+async function rateLimit(db,key,maximum) {
+  const expires = now()+900;
+  const result = await statement(db,`INSERT INTO momty_auth_limits(bucket,count,expires) VALUES(?,1,?)
+    ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN expires<=? THEN 1 ELSE count+1 END,
+    expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END RETURNING count`,
+    await digest(key),expires,now(),now()).first();
+  if (result.count > maximum) fail(429,'too_many_attempts');
+}
+
+async function authentication(request,env,path) {
+  const db = env.DB;
+  const url = new URL(request.url);
+  const base = '/api/auth/';
+  if (request.method === 'GET' && path === base+'options') {
+    return json({email:emailEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1'});
+  }
+  if (request.method === 'GET' && path === base+'google' && googleEnabled(env)) {
+    const state = randomToken(), verifier = randomToken();
+    const target = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    target.search = new URLSearchParams({client_id:env.MOMTY_GOOGLE_CLIENT_ID,response_type:'code',
+      redirect_uri:url.origin+base+'google/callback',scope:'openid email',state,code_challenge:await digest(verifier),
+      code_challenge_method:'S256',prompt:'select_account'}).toString();
+    const destination = authDestination(url.searchParams.get('next'));
+    return authRedirect(target.href,[cookie(oauthCookie,[state,verifier,encodeURIComponent(destination)].join('.'),600)]);
+  }
+  if (request.method === 'GET' && path === base+'google/callback' && googleEnabled(env)) {
+    const [state,verifier,destination] = (fromCookie(request,oauthCookie)||'').split('.');
+    const clear = cookie(oauthCookie,'',0);
+    const denied = () => authRedirect('/login?auth_error=google',[clear]);
+    const code = url.searchParams.get('code');
+    if (!isToken(state) || !isToken(verifier) || state !== url.searchParams.get('state') || !code) return denied();
+    try {
+      const exchange = await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({
+        code,client_id:env.MOMTY_GOOGLE_CLIENT_ID,client_secret:env.MOMTY_GOOGLE_CLIENT_SECRET,
+        redirect_uri:url.origin+base+'google/callback',grant_type:'authorization_code',code_verifier:verifier
+      })});
+      if (!exchange.ok) return denied();
+      const {access_token} = await exchange.json();
+      if (!access_token) return denied();
+      const info = await fetch('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+access_token}});
+      if (!info.ok) return denied();
+      const {sub,email,email_verified,hd} = await info.json();
+      if (typeof sub !== 'string' || typeof email !== 'string' || email_verified !== true ||
+        (!email.toLowerCase().endsWith('@gmail.com') && !hd)) return denied();
+      return authRedirect(authDestination(decodeURIComponent(destination)),[clear,await startSession(db,email.toLowerCase(),sub)]);
+    } catch {
+      return denied();
+    }
+  }
+  if (request.method !== 'POST') fail(404,'not_found');
+  if (request.headers.get('origin') !== url.origin) fail(403,'forbidden');
+  if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415,'invalid_fields');
+  const raw = await request.text();
+  if (raw.length > 4096) fail(413,'invalid_fields');
+  let data;
+  try { data = JSON.parse(raw); } catch { fail(400,'invalid_fields'); }
+  if (!data || typeof data !== 'object') fail(400,'invalid_fields');
+  if (path === base+'email' && emailEnabled(env)) {
+    const email = text(data.email,5,254).toLowerCase();
+    if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email)) fail(400,'invalid_fields');
+    await rateLimit(db,'ip:'+(request.headers.get('cf-connecting-ip')||'shared'),40);
+    await rateLimit(db,'email:'+email,4);
+    const token = randomToken(), hashed = await digest(token);
+    await db.batch([
+      statement(db,'DELETE FROM momty_email_links WHERE expires<=?',now()),
+      statement(db,'DELETE FROM momty_sessions WHERE expires<=?',now()),
+      statement(db,'DELETE FROM momty_auth_limits WHERE expires<=?',now()),
+      statement(db,'INSERT INTO momty_email_links(token,email,destination,expires) VALUES(?,?,?,?)',hashed,email,authDestination(data.next),now()+900)
+    ]);
+    const result = await fetch('https://api.resend.com/emails',{method:'POST',headers:{
+      Authorization:'Bearer '+env.MOMTY_EMAIL_API_KEY,'Content-Type':'application/json'
+    },body:JSON.stringify({from:env.MOMTY_EMAIL_FROM,to:[email],subject:'Your Momty sign-in link',
+      text:'Open this link and confirm within 15 minutes to sign in to Momty.\n'+url.origin+'/login#token='+token})});
+    if (!result.ok) {
+      await statement(db,'DELETE FROM momty_email_links WHERE token=?',hashed).run();
+      fail(503,'email_unavailable');
+    }
+    return json({ok:true});
+  }
+  if (path === base+'verify' && emailEnabled(env)) {
+    if (!isToken(data.token)) fail(400,'invalid_link');
+    const record = await statement(db,'DELETE FROM momty_email_links WHERE token=? AND expires>? RETURNING email,destination',await digest(data.token),now()).first();
+    if (!record) fail(400,'invalid_link');
+    const response = json({next:record.destination});
+    response.headers.append('Set-Cookie',await startSession(db,record.email));
+    return response;
+  }
+  if (path === base+'logout') {
+    const token = fromCookie(request,authCookie);
+    if (isToken(token)) await statement(db,'DELETE FROM momty_sessions WHERE token=?',await digest(token)).run();
+    const response = json({legacy:Boolean(legacyIdentity(request,env))});
+    response.headers.append('Set-Cookie',cookie(authCookie,'',0));
+    return response;
+  }
+  fail(503,'auth_unavailable');
 }
 
 async function api(request, env, path) {
   const db = env.DB;
-  const user = identity(request, env);
   const method = request.method;
+  if (path.startsWith('/api/auth/')) return authentication(request, env, path);
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
-  if (method === 'GET' && (path === '/api/products' || productId)) {
+  if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
+    if (path !== '/api/products' && !productId) fail(404, 'not_found');
     const projection = `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible}`;
     if (!productId) return json(await rows(db, projection + ' ORDER BY p.created_at DESC LIMIT 120'));
     const product = await statement(db, projection + ' AND p.id=?', productId).first();
-    return product ? json(product) : json({ error: 'not_found' }, 404);
+    if (!product) return json({error:'not_found'},404);
+    product.variants = await rows(db,'SELECT id,label,price,stock FROM product_variants WHERE product_id=? ORDER BY label',productId);
+    return json(product);
   }
+  if (method === 'GET' && path === '/api/stores') {
+    return json(await rows(db, "SELECT shop_slug AS slug,name FROM sellers WHERE state='approved' ORDER BY name LIMIT 120"));
+  }
+  const shopSlug = path.match(/^\/api\/stores\/([a-f0-9]{32})$/)?.[1];
+  if (method === 'GET' && shopSlug) {
+    const store = await statement(db, "SELECT name,description,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'",shopSlug).first();
+    if (!store) fail(404, 'not_found');
+    const products = await rows(db, `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id
+      WHERE ${visible} AND s.shop_slug=? ORDER BY p.created_at DESC LIMIT 120`,shopSlug);
+    return json({ store, products });
+  }
+  const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if (method === 'GET' && path === '/api/me' && !user) return json({ signedIn: false });
   if (!user) fail(401, 'sign_in_required');
   let data;
@@ -103,7 +316,7 @@ async function api(request, env, path) {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > 12000) fail(413, 'invalid_fields');
+    if (body.length > 235000) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -113,78 +326,205 @@ async function api(request, env, path) {
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
     if (method === 'GET' && path === '/api/admin') {
-      const [sellers, products, orders] = await Promise.all([
+      const [sellers, products, orders, agreements, commission, totals, audit] = await Promise.all([
         rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
-        rows(db, 'SELECT p.id,p.name_en,p.name_ar,p.state,p.stock,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY p.created_at DESC LIMIT 150'),
-        rows(db, 'SELECT i.*,o.created_at,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id ORDER BY o.created_at DESC LIMIT 150')
+        rows(db, 'SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY p.created_at DESC LIMIT 150'),
+        rows(db, 'SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id ORDER BY o.created_at DESC LIMIT 150'),
+        rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY a.created_at DESC LIMIT 150'),
+        statement(db, 'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first(),
+        statement(db, `SELECT (SELECT COUNT(*) FROM orders) AS orders,
+          (SELECT COUNT(*) FROM sellers WHERE state='pending') AS pending_sellers,
+          (SELECT COUNT(*) FROM products WHERE state='draft' AND review_state='pending') AS pending_products,
+          (SELECT COUNT(*) FROM seller_agreements WHERE signed_at IS NULL AND withdrawn_at IS NULL) AS pending_agreements,
+          (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state IN ('requested','accepted'))) AS open,
+          (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
+            (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
+          (SELECT COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) FROM order_items i JOIN orders o ON o.id=i.order_id
+            WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first(),
+        rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100')
       ]);
-      return json({ sellers, products, orders });
+      return json({ sellers, products, orders, agreements, commission, totals, audit });
+    }
+    if (method === 'PATCH' && path === '/api/admin/commission') {
+      await statement(db, 'UPDATE marketplace_settings SET commission_bps=?,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1',
+        integer(data.bps,0,10000), user.id).run();
+      return json({ ok:true });
+    }
+    if (method === 'POST' && path === '/api/admin/agreements') {
+      const result = await statement(db, `INSERT INTO seller_agreements(id,seller_id,title,body,issued_by)
+        SELECT ?,id,?,?,? FROM sellers WHERE id=?`, crypto.randomUUID(),
+        text(data.title,3,120), text(data.body,20,6000), user.id, text(data.seller_id,1,180)).run();
+      if (!result.meta.changes) fail(404,'not_found');
+      return json({ ok:true },201);
+    }
+    const agreementId = path.match(/^\/api\/admin\/agreements\/([a-f0-9-]+)$/i)?.[1];
+    if (agreementId && method === 'PATCH' && data.state === 'withdraw') {
+      const result = await statement(db,'UPDATE seller_agreements SET withdrawn_at=CURRENT_TIMESTAMP WHERE id=? AND signed_at IS NULL AND withdrawn_at IS NULL',agreementId).run();
+      if (!result.meta.changes) fail(409,'agreement_changed');
+      return json({ok:true});
     }
     const sellerId = path.match(/^\/api\/admin\/sellers\/([^/]+)$/)?.[1];
     if (method === 'PATCH' && sellerId && ['approved','suspended'].includes(data.state)) {
-      const result = await statement(db, 'UPDATE sellers SET state=? WHERE id=?', data.state, decodeURIComponent(sellerId)).run();
-      if (!result.meta.changes) fail(404, 'not_found');
+      const result = await statement(db, `UPDATE sellers SET state=?,moderation_actor=? WHERE id=? AND (?='suspended' OR NOT EXISTS
+        (SELECT 1 FROM seller_agreements WHERE seller_id=sellers.id AND signed_at IS NULL AND withdrawn_at IS NULL))`,
+        data.state,user.email,decodeURIComponent(sellerId),data.state).run();
+      if (!result.meta.changes) fail(409, 'agreement_pending');
       return json({ ok: true });
     }
     const id = path.match(/^\/api\/admin\/products\/([a-f0-9-]+)$/i)?.[1];
-    if (method === 'PATCH' && id && ['hidden','draft'].includes(data.state)) {
-      const result = await statement(db, 'UPDATE products SET state=? WHERE id=? AND (?=\'hidden\' OR state=\'hidden\')', data.state, id, data.state).run();
-      if (!result.meta.changes) fail(404, 'not_found');
-      return json({ ok: true });
+    if (method === 'PATCH' && id) {
+      const transitions = {
+        approve: "state='active',review_state='approved',review_note=''",
+        reject: "state='draft',review_state='rejected',review_note=?",
+        hidden: "state='hidden'",
+        draft: "state='draft',review_state='draft',review_note=''"
+      };
+      if (!Object.hasOwn(transitions,data.state)) fail(400,'invalid_fields');
+      const conditions = {
+        approve: " AND review_state='pending' AND state='draft' AND review_revision=? AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')",
+        reject: " AND review_state='pending' AND state='draft' AND review_revision=?",
+        hidden: '',
+        draft: " AND state='hidden'"
+      };
+      const args = data.state === 'reject' ? [text(data.note,3,500),user.email,id] : [user.email,id];
+      if (['approve','reject'].includes(data.state)) args.push(integer(data.revision,1,Number.MAX_SAFE_INTEGER));
+      const result = await statement(db, 'UPDATE products SET ' + transitions[data.state] + ',moderation_actor=? WHERE id=?' + conditions[data.state], ...args).run();
+      if (!result.meta.changes) fail(409,'listing_changed');
+      return json({ ok:true });
     }
     fail(404, 'not_found');
   }
 
-  if (method === 'POST' && path === '/api/orders') return placeOrder(db, user, data);
+  if (method === 'POST' && path === '/api/checkout/quote') {
+    deliveryAddress(data.address);
+    const {mode,subtotal,delivery,total} = await orderQuote(db,env,data);
+    return json({mode,subtotal,delivery,total,currency:'SYP'});
+  }
+  if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
+  const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
+  if (method==='PATCH' && buyerItem) {
+    const update=data.action==='cancel'
+      ? "state='declined',fulfillment='cancelled' WHERE state='requested'"
+      : data.action==='return'
+        ? "return_state='requested' WHERE state='completed' AND fulfillment='delivered' AND return_state IS NULL"
+        : fail(400,'invalid_fields');
+    const result=await statement(db,'UPDATE order_items SET '+update+
+      ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',buyerItem,user.id).run();
+    if (!result.meta.changes) fail(409,'order_changed');
+    return json({ok:true});
+  }
   if (method === 'GET' && path === '/api/orders') {
     return json(await rows(db,
-      'SELECT i.*,o.created_at,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120', user.id));
+      'SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120', user.id));
   }
 
-  const seller = await statement(db, 'SELECT id,name,state FROM sellers WHERE id=?', user.id).first();
-  if (method === 'GET' && path === '/api/me') return json({ signedIn: true, admin: user.admin, seller });
+  if (method === 'GET' && path === '/api/favorites') {
+    return json(await rows(db, `SELECT ${publicColumns} FROM favorites f JOIN products p ON p.id=f.product_id
+      JOIN sellers s ON s.id=p.seller_id WHERE f.buyer_id=? AND ${visible} ORDER BY f.created_at DESC`,user.id));
+  }
+  const favorite = path.match(/^\/api\/favorites\/([a-f0-9-]+)$/i)?.[1];
+  if (favorite && method === 'PATCH') {
+    if (data.saved === false) {
+      await statement(db,'DELETE FROM favorites WHERE buyer_id=? AND product_id=?',user.id,favorite).run();
+    } else if (data.saved === true) {
+      await statement(db,`INSERT OR IGNORE INTO favorites(buyer_id,product_id)
+        SELECT ?,p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible}`,user.id,favorite).run();
+    } else fail(400,'invalid_fields');
+    return json({ok:true});
+  }
+  const seller = await statement(db, 'SELECT id,name,state,shop_slug,description FROM sellers WHERE id=?', user.id).first();
+  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, native:Boolean(user.native) });
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
-    const result = await statement(db, 'INSERT INTO sellers(id,email,name) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name).run();
+    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-','')).run();
     if (!result.meta.changes) fail(409, 'store_exists');
     return json({ ok: true }, 201);
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
+  if (seller && path === '/api/seller/agreements' && method === 'GET') {
+    return json(await rows(db,'SELECT id,title,body,created_at,signed_name,signed_at,withdrawn_at FROM seller_agreements WHERE seller_id=? ORDER BY created_at DESC',user.id));
+  }
+  const agreementId = path.match(/^\/api\/seller\/agreements\/([a-f0-9-]+)$/i)?.[1];
+  if (seller && agreementId && method === 'PATCH') {
+    if (data.consent !== true) fail(400,'invalid_fields');
+    const result = await statement(db,`UPDATE seller_agreements SET signed_name=?,signed_email=?,signed_at=CURRENT_TIMESTAMP
+      WHERE id=? AND seller_id=? AND signed_at IS NULL AND withdrawn_at IS NULL`,text(data.name,2,140),user.email,agreementId,user.id).run();
+    if (!result.meta.changes) fail(409,'agreement_changed');
+    return json({ok:true});
+  }
   if (path === '/api/seller/dashboard' && method === 'GET') {
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
-    const [products, orders] = await Promise.all([
+    const [products, orders, variants] = await Promise.all([
       rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY created_at DESC LIMIT 150', user.id),
-      rows(db, 'SELECT i.*,o.buyer_email,o.created_at FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150', user.id)
+      rows(db, 'SELECT i.*,o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150', user.id),
+      rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);
-    return json({ products, orders });
+    return json({ products, orders, variants });
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
+  if (path === '/api/seller/shop' && method === 'PATCH') {
+    const result = await statement(db,"UPDATE sellers SET name=?,description=? WHERE id=? AND state='approved'",
+      text(data.name,2,100), typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields'), user.id).run();
+    if (!result.meta.changes) fail(403,'store_approval_required');
+    return json({ok:true});
+  }
   if (path === '/api/seller/products' && method === 'POST') {
     const id = crypto.randomUUID();
-    await statement(db, `INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock)
-      SELECT ?,id,?,?,?,?,?,?,?,? FROM sellers WHERE id=? AND state='approved'`, id, ...productFields(data), user.id).run();
+    await statement(db, `INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency)
+      SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP' FROM sellers WHERE id=? AND state='approved'`, id, ...productFields(data), user.id).run();
     return json({ id }, 201);
   }
   const sellerProduct = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)$/i)?.[1];
   if (sellerProduct && method === 'PATCH') {
     const enabled = "seller_id=? AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
-    const result = typeof data.state === 'string'
-      ? await statement(db, 'UPDATE products SET state=? WHERE id=? AND ' + enabled,
-        ['active', 'draft'].includes(data.state) ? data.state : fail(400, 'invalid_fields'), sellerProduct, user.id).run()
-      : await statement(db, 'UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=? WHERE id=? AND ' + enabled + ' AND stock=?',
-        ...productFields(data), sellerProduct, user.id, integer(data.expected_stock, 0, 100000)).run();
+    let result;
+    if (data.state === 'submit') {
+      result = await statement(db, "UPDATE products SET state='draft',review_state='pending',review_revision=review_revision+1,review_note='' WHERE id=? AND " + enabled + " AND state='draft'",sellerProduct,user.id).run();
+    } else if (data.state === 'draft') {
+      result = await statement(db, "UPDATE products SET state='draft',review_state='draft',review_note='' WHERE id=? AND " + enabled,sellerProduct,user.id).run();
+    } else if (data.inventory === true) {
+      result = await statement(db,'UPDATE products SET price=?,stock=? WHERE id=? AND ' + enabled + ' AND stock=? AND price=?',
+        integer(data.price,1,1000000000),integer(data.stock,0,100000),sellerProduct,user.id,
+        integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+    } else {
+      result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
+        state='draft',review_state='draft',review_note='' WHERE id=? AND ${enabled} AND stock=? AND price=?`,
+        ...productFields(data),sellerProduct,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+    }
     if (!result.meta.changes) fail(409, 'listing_changed');
     return json({ ok: true });
   }
+  const variantPath=path.match(/^\/api\/seller\/products\/([a-f0-9-]+)\/variants(?:\/([a-f0-9-]+))?$/);
+  if (variantPath && ['POST','PATCH'].includes(method)) {
+    const [,productId,variantId]=variantPath;
+    const allowed = "SELECT id FROM products WHERE id=? AND seller_id=? AND currency='SYP' AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
+    const price=integer(data.price,1,1000000000), stock=integer(data.stock,0,100000);
+    const result=method==='POST' && !variantId
+      ? await statement(db,`INSERT OR IGNORE INTO product_variants(id,product_id,label,price,stock)
+         SELECT ?,id,?,?,? FROM products WHERE id IN (${allowed} AND state='draft' AND review_state<>'pending')`,
+        crypto.randomUUID(),text(data.label,1,80),price,stock,productId,user.id).run()
+      : await statement(db,`UPDATE product_variants SET price=?,stock=? WHERE id=? AND product_id IN (${allowed}) AND stock=? AND price=?`,
+        price,stock,variantId||'',productId,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+    if (!result.meta.changes) fail(409,'listing_changed');
+    return json({ok:true});
+  }
   const orderItem = path.match(/^\/api\/seller\/orders\/([a-f0-9-]+)$/i)?.[1];
   if (orderItem && method === 'PATCH') {
-    const previous = { accepted: ['requested'], declined: ['requested','accepted'], completed: ['accepted'] };
-    if (!Object.hasOwn(previous, data.state)) fail(400, 'invalid_fields');
-    const [first, second = first] = previous[data.state];
-    const result = await statement(db, `UPDATE order_items SET state=? WHERE id=? AND seller_id=? AND state IN (?,?)
-      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')`, data.state, orderItem, user.id, first, second).run();
-    if (!result.meta.changes) fail(409, 'order_changed');
-    return json({ ok: true });
+    const moves = {
+      accepted: ["state='accepted',fulfillment='preparing'","state='requested'"],
+      declined: ["state='declined',fulfillment='cancelled'","state IN ('requested','accepted') AND COALESCE(fulfillment,'')<>'shipped'"],
+      shipped: ["fulfillment='shipped',tracking=?","state='accepted' AND fulfillment='preparing'"],
+      completed: ["state='completed',fulfillment='delivered'","state='accepted' AND (fulfillment='shipped' OR fulfillment IS NULL)"],
+      return_approved: ["return_state='approved'","state='completed' AND return_state='requested'"],
+      return_rejected: ["return_state='rejected'","state='completed' AND return_state='requested'"]
+    };
+    if (!Object.hasOwn(moves,data.state)) fail(400,'invalid_fields');
+    const [set,condition]=moves[data.state];
+    const args=data.state==='shipped'?[text(data.tracking,2,100)]:[];
+    const result=await statement(db,`UPDATE order_items SET ${set} WHERE ${condition} AND id=? AND seller_id=?
+      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')`,...args,orderItem,user.id).run();
+    if (!result.meta.changes) fail(409,'order_changed');
+    return json({ok:true});
   }
   fail(404, 'not_found');
 }
@@ -201,7 +541,7 @@ export default {
       }
     }
     if (!['GET','HEAD'].includes(request.method)) return new Response(null, { status: 405 });
-    const route = /^\/(shop|seller|admin|orders|bag)\/?$|^\/product\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
@@ -211,7 +551,7 @@ export default {
         'Cache-Control': route.startsWith('/assets/') ? 'public, max-age=86400' : 'no-cache',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; img-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'"
+        'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
       }
     });
   }

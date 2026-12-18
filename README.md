@@ -1,15 +1,39 @@
 # Momty marketplace
 
-Momty is an Arabic and English marketplace for baby essentials. The storefront includes supplier listings from the original concept and can list products sold by approved Momty sellers.
+Momty is an Arabic and English marketplace for baby essentials. Syrian sellers apply to open shops, manage their own products, and fulfill order requests. Momty reviews shops and moderates listings. The public catalog shows published listings from approved shops and a separately labeled sample gallery. Sample shops and products are browser fixtures with no purchasing or fulfilment actions.
 
 ## Workflow
 
-- Customers browse listings, open an individual product page, add Momty products to a bag, and submit an order request after signing in. Supplier listings open their external merchant page.
-- Sellers sign in with ChatGPT, register a store, and wait for Momty approval. Approved sellers can edit products, publish or unpublish listings, manage stock and prices, and accept, complete or decline incoming requests.
-- Staff sign in with the configured admin account to approve or suspend stores, moderate listings, and review orders. Stock reservations are atomic and declining a request restores stock.
+- Buyers can start at `/signup` and sign in via ChatGPT to reach `/account`. Customers browse shop pages and listings, open an individual product page, add products to a bag, and submit an order request after signing in.
+- Sellers sign in at `/seller`, apply for a store at `/seller/signup`, and wait for Momty approval. Approved sellers can edit products, publish or unpublish listings, manage stock and prices, and accept, complete or decline incoming requests.
+- Staff visit `/admin` and sign in with the configured admin account to approve or suspend stores, moderate listings, and review orders. Stock reservations are atomic and declining a request restores stock.
 
 ## Build and deploy
 
 Run `npm test` and `npm run build` with Node 22. Sites hosts the generated Worker at `dist/server/index.js` and provisions the Cloudflare D1 binding declared in `.openai/hosting.json`. The deployment archive includes `drizzle/` so Sites can apply the schema. Configure the secret `MOMTY_ADMIN_EMAIL` in the hosting environment before deployment. For Sites, use its built-in ChatGPT sign-in and trusted identity headers.
 
 The current marketplace uses TRY. Order requests reserve inventory and expose the signed-in customer's email to the relevant seller for fulfilment coordination. Payments, seller payouts, delivery addresses, shipping labels, refunds, and tax handling are outside this release.
+
+## Marketplace workspaces
+
+- Admin tabs cover shop applications, product review, agreements, order counts and commission. Commission is saved per order item at request time and reported on completed items. The pilot does not collect commission or settle payouts.
+- Sellers manage their storefront, listing submissions, inventory, prices, order requests and agreements. Description or photo changes return a listing to draft. Inventory and price changes keep its review status.
+- Buyers manage favorites and order history. The current checkout creates an order request with stock reservation. Payment remains a separate flow.
+- E-signatures record the exact agreement, typed name, verified session identity and timestamp. Staff supplies the agreement text for review, and sellers sign from their own account.
+
+## Momty sign-in configuration
+
+Set these secrets on the Sites deployment to enable the Momty login methods:
+
+- `MOMTY_GOOGLE_CLIENT_ID` and `MOMTY_GOOGLE_CLIENT_SECRET`: Google OAuth Web application credentials. Register the exact redirect URI `https://momty-baby-shop.resolve53.chatgpt.site/api/auth/google/callback`.
+- `MOMTY_EMAIL_API_KEY` and `MOMTY_EMAIL_FROM`: Resend API key and sender address from a verified sending domain. The one-time sign-in links expire after 15 minutes.
+- `MOMTY_ADMIN_EMAIL`: the email allowed to access Admin. Test that address with custom sign-in before setting `MOMTY_REQUIRE_NATIVE_AUTH=1` to disable legacy Sites access. Existing seller and buyer records can be associated with a single matching verified email. Ambiguous legacy identities require a reviewed migration.
+
+## Syria pilot and Vercel
+
+New listings and checkout use SYP. Existing TRY listings keep their original currency and require re-listing with an explicit SYP price before they can be ordered. Use a clean sandbox database and distinct accounts for buyer, two sellers, and administrator. The repository integration test exercises the checkout through dispatch, delivery, cancellation, return, and inventory restoration.
+
+- Set `MOMTY_DATABASE_URL` and `MOMTY_DATABASE_TOKEN` to a dedicated libSQL database. Run `npm run migrate:vercel` against the empty target database before using it. This deploy uses a separate database from Sites unless an explicit data migration is performed.
+- Set `MOMTY_CHECKOUT_MODE=test` only on sandbox deployments. Set `MOMTY_PILOT_SHIPPING_SYP` to a whole SYP amount per shop. The default test quote uses zero. Other deployments create order requests with delivery and payment confirmed by sellers.
+- Configure the native sign-in secrets above and register `https://<your-vercel-host>/api/auth/google/callback` on the Google OAuth client. Vercel uses Momty's native authentication because it has no Sites identity headers.
+- The intended test release gate is one multi-seller order with confirmed delivery, return, and settlement math. No provider is authorized to move money in the sandbox.

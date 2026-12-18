@@ -19,5 +19,6 @@ for (const file of files.filter(entry => entry.isFile())) {
 }
 
 await mkdir('dist/server', { recursive: true });
-const server = await readFile('worker/index.js', 'utf8');
+const market = (await readFile('public/market.js','utf8')).replace(/^export /gm,'');
+const server = market + (await readFile('worker/index.js', 'utf8')).replace("import { syria } from '../public/market.js';",'');
 await writeFile('dist/server/index.js', 'const ASSETS = ' + JSON.stringify(assets) + ';\n' + server);
