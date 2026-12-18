@@ -5,12 +5,17 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test",
-    "migrate:vercel": "node scripts/migrate-vercel.mjs"
+    "migrate:vercel": "node scripts/migrate-vercel.mjs",
+    "test:postgres": "node test/marketplace.test.js --postgres"
   },
   "engines": {
     "node": ">=22.13"
   },
   "dependencies": {
-    "@libsql/client": "0.18.0"
+    "@libsql/client": "0.18.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
   }
 }

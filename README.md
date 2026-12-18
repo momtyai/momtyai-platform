@@ -33,7 +33,10 @@ Set these secrets on the Sites deployment to enable the Momty login methods:
 
 New listings and checkout use SYP. Existing TRY listings keep their original currency and require re-listing with an explicit SYP price before they can be ordered. Use a clean sandbox database and distinct accounts for buyer, two sellers, and administrator. The repository integration test exercises the checkout through dispatch, delivery, cancellation, return, and inventory restoration.
 
-- Set `MOMTY_DATABASE_URL` and `MOMTY_DATABASE_TOKEN` to a dedicated libSQL database. Run `npm run migrate:vercel` against the empty target database before using it. This deploy uses a separate database from Sites unless an explicit data migration is performed.
+- For Supabase, apply the SQL in `supabase/migrations` to a dedicated Momty database. The migration must run in a transaction. When using the SQL Editor directly, wrap the migration in `BEGIN;` and `COMMIT;` and execute it once. It creates a private `momty` schema. The migration starts with empty tables; moving existing records requires a separate data import.
+- In the Supabase **Connect** dialog, get the **Transaction pooler** Postgres connection string. Set it as the server-only `MOMTY_POSTGRES_URL` in the Vercel **Preview** environment. Redeploy the pilot and check `/api/marketplace` before testing checkout. Keep the database password in Vercel, outside Git.
+- Existing libSQL deployments can use `MOMTY_DATABASE_URL`, `MOMTY_DATABASE_TOKEN` and `npm run migrate:vercel`. The server selects Postgres when `MOMTY_POSTGRES_URL` is set.
+- Run `npm test` for SQLite and `npm run test:postgres` for the same marketplace tests against embedded Postgres.
 - Set `MOMTY_CHECKOUT_MODE=test` only on sandbox deployments. Set `MOMTY_PILOT_SHIPPING_SYP` to a whole SYP amount per shop. The default test quote uses zero. Other deployments create order requests with delivery and payment confirmed by sellers.
 - Configure the native sign-in secrets above and register `https://<your-vercel-host>/api/auth/google/callback` on the Google OAuth client. Vercel uses Momty's native authentication because it has no Sites identity headers.
 - The intended test release gate is one multi-seller order with confirmed delivery, return, and settlement math. No provider is authorized to move money in the sandbox.

@@ -92,8 +92,8 @@ async function orderQuote(db,env,data) {
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
       LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
-      WHERE p.id=? AND ${visible} AND ((? IS NOT NULL AND v.id IS NOT NULL)
-        OR (? IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
+      WHERE p.id=? AND ${visible} AND ((CAST(? AS TEXT) IS NOT NULL AND v.id IS NOT NULL)
+        OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
     const deliveryFee=vendors.has(product.seller_id)?0:fee;
@@ -168,14 +168,21 @@ async function startSession(db,email,subject) {
   if (!account) {
     const legacy = await rows(db,`SELECT id FROM sellers WHERE lower(email)=? UNION SELECT buyer_id AS id FROM orders WHERE lower(buyer_email)=? LIMIT 2`,email,email);
     if (legacy.length > 1) fail(409,'account_link_required');
-    await statement(db,'INSERT OR IGNORE INTO momty_accounts(id,email,google_sub) VALUES(?,?,?)',
+    await statement(db,'INSERT INTO momty_accounts(id,email,google_sub) VALUES(?,?,?) ON CONFLICT DO NOTHING',
       legacy[0]?.id || crypto.randomUUID(),email,subject ?? null).run();
     account = await statement(db,'SELECT id,email,google_sub FROM momty_accounts WHERE email=?',email).first();
   }
   if (!account || (subject && account.google_sub && account.google_sub !== subject)) fail(409,'account_link_required');
   if (subject && !account.google_sub) {
-    const updated = await statement(db,'UPDATE OR IGNORE momty_accounts SET google_sub=? WHERE id=? AND google_sub IS NULL',subject,account.id).run();
-    if (!updated.meta.changes) {
+    let updated;
+    try {
+      updated = await statement(db,'UPDATE momty_accounts SET google_sub=? WHERE id=? AND google_sub IS NULL',subject,account.id).run();
+    } catch (error) {
+      const duplicate = error.constraint === 'momty_accounts_google_sub_key' ||
+        error.message?.includes('UNIQUE constraint failed: momty_accounts.google_sub');
+      if (!duplicate) throw error;
+    }
+    if (!updated?.meta.changes) {
       const latest = await statement(db,'SELECT google_sub FROM momty_accounts WHERE id=?',account.id).first();
       if (latest?.google_sub !== subject) fail(409,'account_link_required');
     }
@@ -189,8 +196,8 @@ async function startSession(db,email,subject) {
 async function rateLimit(db,key,maximum) {
   const expires = now()+900;
   const result = await statement(db,`INSERT INTO momty_auth_limits(bucket,count,expires) VALUES(?,1,?)
-    ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN expires<=? THEN 1 ELSE count+1 END,
-    expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END RETURNING count`,
+    ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN momty_auth_limits.expires<=? THEN 1 ELSE momty_auth_limits.count+1 END,
+    expires=CASE WHEN momty_auth_limits.expires<=? THEN excluded.expires ELSE momty_auth_limits.expires END RETURNING count`,
     await digest(key),expires,now(),now()).first();
   if (result.count > maximum) fail(429,'too_many_attempts');
 }
@@ -339,7 +346,7 @@ async function api(request, env, path) {
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state IN ('requested','accepted'))) AS open,
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
-          (SELECT COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) FROM order_items i JOIN orders o ON o.id=i.order_id
+          (SELECT CAST(COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
             WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first(),
         rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100')
       ]);
@@ -427,8 +434,8 @@ async function api(request, env, path) {
     if (data.saved === false) {
       await statement(db,'DELETE FROM favorites WHERE buyer_id=? AND product_id=?',user.id,favorite).run();
     } else if (data.saved === true) {
-      await statement(db,`INSERT OR IGNORE INTO favorites(buyer_id,product_id)
-        SELECT ?,p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible}`,user.id,favorite).run();
+      await statement(db,`INSERT INTO favorites(buyer_id,product_id)
+        SELECT ?,p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible} ON CONFLICT DO NOTHING`,user.id,favorite).run();
     } else fail(400,'invalid_fields');
     return json({ok:true});
   }
@@ -500,8 +507,8 @@ async function api(request, env, path) {
     const allowed = "SELECT id FROM products WHERE id=? AND seller_id=? AND currency='SYP' AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
     const price=integer(data.price,1,1000000000), stock=integer(data.stock,0,100000);
     const result=method==='POST' && !variantId
-      ? await statement(db,`INSERT OR IGNORE INTO product_variants(id,product_id,label,price,stock)
-         SELECT ?,id,?,?,? FROM products WHERE id IN (${allowed} AND state='draft' AND review_state<>'pending')`,
+      ? await statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
+         SELECT ?,id,?,?,? FROM products WHERE id IN (${allowed} AND state='draft' AND review_state<>'pending') ON CONFLICT DO NOTHING`,
         crypto.randomUUID(),text(data.label,1,80),price,stock,productId,user.id).run()
       : await statement(db,`UPDATE product_variants SET price=?,stock=? WHERE id=? AND product_id IN (${allowed}) AND stock=? AND price=?`,
         price,stock,variantId||'',productId,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();

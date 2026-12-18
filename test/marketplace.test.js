@@ -1,8 +1,9 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker from '../worker/index.js';
+import { postgresDatabase } from '../server/postgres.js';
 
 const origin = 'https://momty.test';
 const admin = ['admin','admin@momty.test'];
@@ -12,13 +13,35 @@ const buyer = ['buyer','buyer@momty.test'];
 const address={governorate:'Damascus',city:'Damascus',address:'Test street, Building 1',phone:'+963999000123'};
 const checkoutData=items=>({id:crypto.randomUUID(),items,address,delivery:0,mode:'request'});
 
-function setup(options = {}) {
+const engines = [];
+after(async () => {
+  for (const close of engines) await close();
+});
+
+async function postgresFixture() {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const pg = new PGlite();
+  engines.push(() => pg.close());
+  const migration = readFileSync('supabase/migrations/20261218105141_marketplace.sql', 'utf8');
+  await pg.transaction(tx => tx.exec(migration));
+  return postgresDatabase(run => pg.transaction(async tx => {
+    await tx.exec('SET LOCAL search_path = momty, pg_catalog');
+    return run({
+      async query(sql, args) {
+        const result = await tx.query(sql, args);
+        return {...result, rowCount: result.affectedRows};
+      }
+    });
+  }));
+}
+
+function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
+  engines.push(() => sqlite.close());
   sqlite.exec(readFileSync('drizzle/0000_marketplace.sql','utf8'));
   sqlite.exec(readFileSync('drizzle/0001_shop_slugs.sql','utf8'));
   sqlite.exec(readFileSync('drizzle/0002_business.sql','utf8'));
   sqlite.exec(readFileSync('drizzle/0003_syria_pilot.sql','utf8'));
-  options.seed?.(sqlite);
   function prepare(sql, params = []) {
     const statement = sqlite.prepare(sql);
     return {
@@ -38,7 +61,14 @@ function setup(options = {}) {
       throw error;
     }
   }
-  const env = { DB:{prepare,batch},MOMTY_ADMIN_EMAIL:admin[1], ...options.env };
+  return {prepare, batch};
+}
+
+async function setup(options = {}) {
+  const postgres = process.argv.includes('--postgres');
+  const db = postgres ? await postgresFixture() : sqliteFixture();
+  await options.seed?.(db);
+  const env = { DB:db,MOMTY_ADMIN_EMAIL:admin[1], ...options.env };
   return async (path, method='GET', user, body, requestOrigin=origin, session) => {
     const headers = { origin:requestOrigin };
     if (session) headers.cookie = session;
@@ -61,7 +91,7 @@ const product = {
 };
 
 test('seller approval, scoping, moderation and buyer order lifecycle', async () => {
-  const request = setup();
+  const request = await setup();
   assert.deepEqual(await request('me'),[200,{signedIn:false}]);
   assert.deepEqual(await request('products/retired-demo-product'), [404, {error:'not_found'}]);
   assert.equal((await request('admin','GET',buyer))[0],403);
@@ -115,7 +145,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
 });
 
 test('the whole multi-product request rolls back when later stock is unavailable', async () => {
-  const request = setup();
+  const request = await setup();
   await request('seller/register','POST',seller,{name:'Test store'});
   await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
   const [,first] = await request('seller/products','POST',seller,product);
@@ -132,7 +162,7 @@ test('the whole multi-product request rolls back when later stock is unavailable
 });
 
 test('agreements, listing moderation, inventory, favorites and commission enforce roles', async () => {
-  const request = setup();
+  const request = await setup();
   await request('seller/register','POST',seller,{name:'Test store'});
   await request('seller/register','POST',other,{name:'Other store'});
   const document = {seller_id:seller[0],title:'Seller pilot terms',body:'These terms apply to the Momty pilot.'};
@@ -178,12 +208,12 @@ test('agreements, listing moderation, inventory, favorites and commission enforc
 test('Momty verified email session is single-use and revocable', async () => {
   const token = 'a'.repeat(43);
   const hash = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('base64url');
-  const request = setup({
+  const request = await setup({
     env:{MOMTY_EMAIL_API_KEY:'fixture',MOMTY_EMAIL_FROM:'fixture@momty.test',MOMTY_REQUIRE_NATIVE_AUTH:'1'},
     headers:true,
     seed(db) {
-      db.prepare('INSERT INTO momty_email_links(token,email,destination,expires) VALUES(?,?,?,?)')
-        .run(hash,admin[1],'/admin',Math.floor(Date.now()/1000)+300);
+      return db.prepare('INSERT INTO momty_email_links(token,email,destination,expires) VALUES(?,?,?,?)')
+        .bind(hash,admin[1],'/admin',Math.floor(Date.now()/1000)+300).run();
     }
   });
   assert.equal((await request('admin','GET',admin))[0],401);
@@ -200,7 +230,7 @@ test('Momty verified email session is single-use and revocable', async () => {
 });
 
 test('Syria pilot completes a two-seller order, preserves variant stock and reconciles a return',async()=>{
-  const request=setup({env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500'}});
+  const request=await setup({env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500'}});
   const listingIds=[];
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' pilot shop'}))[0],201);

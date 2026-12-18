@@ -1,0 +1,68 @@
+import pg from 'pg';
+
+export function openPostgres(env) {
+  const pool = new pg.Pool({
+    connectionString: env.MOMTY_POSTGRES_URL,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 10000
+  });
+  pool.on('error', () => console.error('Idle Momty database connection failed'));
+  return pool;
+}
+
+export function postgresDatabase(transaction) {
+  function prepare(sql, args = []) {
+    let parameter = 0;
+    const query = sql.replaceAll('?', () => '$' + ++parameter);
+    const execute = async client => {
+      const result = await client.query(query, args);
+      for (const field of result.fields) {
+        if (field.dataTypeID !== 20) continue;
+        for (const row of result.rows) {
+          if (row[field.name] === null) continue;
+          const number = Number(row[field.name]);
+          if (!Number.isSafeInteger(number)) throw new RangeError('Database integer exceeds safe range');
+          row[field.name] = number;
+        }
+      }
+      return result;
+    };
+    return {
+      execute,
+      bind: (...values) => prepare(sql, values),
+      first: async () => (await transaction(execute)).rows[0] ?? null,
+      all: async () => ({results: (await transaction(execute)).rows}),
+      run: async () => ({meta: {changes: (await transaction(execute)).rowCount}})
+    };
+  }
+  return {
+    prepare,
+    batch: statements => transaction(async client => {
+      for (const statement of statements) await statement.execute(client);
+    })
+  };
+}
+
+export function usePostgres(pool) {
+  return postgresDatabase(async run => {
+    const client = await pool.connect();
+    let failure;
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL search_path = momty, pg_catalog');
+      const result = await run(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        failure = rollbackError;
+      }
+      throw error;
+    } finally {
+      client.release(failure);
+    }
+  });
+}

@@ -1,5 +1,6 @@
 import worker from '../dist/server/index.js';
 import { database, openDatabase } from '../server/libsql.js';
+import { openPostgres, usePostgres } from '../server/postgres.js';
 
 let adapter;
 
@@ -20,7 +21,11 @@ async function handle(request) {
   }
   const sanitized=new Request(url,new Request(request,{headers}));
   try {
-    if (url.pathname.startsWith('/api/') && url.pathname!=='/api/auth/options') adapter ||= database(openDatabase(process.env));
+    if (url.pathname.startsWith('/api/') && url.pathname!=='/api/auth/options') {
+      adapter ||= process.env.MOMTY_POSTGRES_URL
+        ? usePostgres(openPostgres(process.env))
+        : database(openDatabase(process.env));
+    }
     return await worker.fetch(sanitized,{...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1'});
   } catch (error) {
     console.error(error.message);
