@@ -550,12 +550,13 @@ async function adminPage() {
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
   let content;
   if (selected === 'sellers') {
-    content = panel(labels.sellers,sellers.length ? list(sellers.map(seller => {
+    const queue = sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
       return `<li><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
         <div class="actions">${status(seller.state)}${seller.state === 'approved' ? action(t('Suspend','إيقاف'),path,'suspended')
           : action(t('Approve','موافقة'),path,'approved')}</div></li>`;
-    })));
+    })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p>${button(t('Open seller sign-up','عرض تسجيل البائعين'),'/seller/signup',true)}</div>`;
+    content = panel(labels.sellers,queue);
   } else if (selected === 'products') {
     content = panel(labels.products,list(products.map(item => {
       const path='admin/products/'+item.id;
