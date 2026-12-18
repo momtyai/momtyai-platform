@@ -5,7 +5,8 @@ export function openPostgres(env) {
     connectionString: env.MOMTY_POSTGRES_URL,
     max: 1,
     connectionTimeoutMillis: 5000,
-    idleTimeoutMillis: 10000
+    idleTimeoutMillis: 10000,
+    ssl: { rejectUnauthorized: false }
   });
   pool.on('error', () => console.error('Idle Momty database connection failed'));
   return pool;
