@@ -22,7 +22,7 @@ async function handle(request) {
   const sanitized=new Request(url,new Request(request,{headers}));
   try {
     if (url.pathname.startsWith('/api/') && url.pathname!=='/api/auth/options') {
-      adapter ||= process.env.MOMTY_POSTGRES_URL
+      adapter ||= (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.MOMTY_POSTGRES_URL)
         ? usePostgres(openPostgres(process.env))
         : database(openDatabase(process.env));
     }

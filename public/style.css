@@ -172,3 +172,15 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
 .inventory-form label { display:grid; gap:3px; font-size:.86rem; }
 .inventory-form input { width:110px; }
 .favorite-action { margin-block:14px; }
+
+/* Dedicated authentication and role navigation. */
+.auth-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin:clamp(24px,5vw,72px) auto;max-width:980px;background:#fff;overflow:hidden;border-radius:20px;border:1px solid #e6ddd4;box-shadow:0 12px 40px #372c2410}
+.auth-image{position:relative;min-height:550px;background:#e9ded4;display:flex;align-items:flex-end;isolation:isolate}
+.auth-image img{position:absolute;width:100%;height:100%;object-fit:cover;z-index:-2}
+.auth-image:before{content:'';position:absolute;inset:0;background:linear-gradient(transparent 25%,#322115a8);z-index:-1}
+.auth-image div{padding:36px;color:white}.auth-image h2{color:inherit;font-size:2rem}
+.auth-card{align-self:center;padding:clamp(24px,5vw,56px);min-width:0}.auth-card h1{font-size:clamp(1.8rem,3vw,2.4rem);margin:0 0 28px}.auth-card form{display:grid;gap:16px}.auth-submit{width:100%}.auth-card .auth-actions{margin-top:18px}.auth-card p{line-height:1.55}
+.account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:18px;margin:24px 0}
+.account-tile{display:flex;flex-direction:column;text-decoration:none;color:inherit;min-height:164px;transition:box-shadow .18s}.account-tile:hover{box-shadow:0 6px 22px #332b2315}.account-tile h2{font-size:1.3em;margin-top:0}.account-tile .link{margin-top:auto}
+.tour-banner{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:20px 0;padding:14px 18px;border:1px solid #c9a976;border-radius:12px;background:#fff7df}.tour-banner span{flex:1 1 240px;font-size:.9rem}.stock-line{font-weight:600}
+@media(max-width:700px){.auth-layout{grid-template-columns:1fr;margin:20px 0}.auth-image{min-height:180px;max-height:230px}.auth-image div{padding:20px}.auth-image h2{font-size:1.5rem}.auth-card{padding:24px}.auth-card h1{margin-bottom:20px}.tour-banner{align-items:flex-start}.tour-banner span{flex:1 1 100%}}

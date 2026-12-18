@@ -275,3 +275,40 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(dashboard.totals.commission,0);
   assert.equal(dashboard.audit.some(entry=>entry.actor===admin[1]&&entry.decision==='approved'),true);
 });
+
+test('Supabase password registration requires verified email and issues only a server session', async () => {
+  const previous = globalThis.fetch;
+  let confirmed = false, autoConfirm = false;
+  const calls=[];
+  globalThis.fetch=async (input,opts)=>{
+    const url=new URL(input);
+    calls.push(url.pathname);
+    assert.equal(url.origin,'https://auth.example.test');
+    assert.equal(opts.headers.apikey,'publishable-for-test');
+    if(url.pathname.endsWith('/settings'))return Response.json({external:{email:true},mailer_autoconfirm:autoConfirm});
+    if(url.pathname.endsWith('/signup'))return Response.json({user:{email:buyer[1]}});
+    if(url.pathname.endsWith('/token'))return confirmed?Response.json({access_token:'mock-access-token'}):Response.json({error_code:'email_not_confirmed'},{status:400});
+    if(url.pathname.endsWith('/user'))return Response.json({email:buyer[1],email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
+    throw new Error('Unexpected authentication call');
+  };
+  try {
+    const request=await setup({headers:true,env:{MOMTY_REQUIRE_NATIVE_AUTH:'1',SUPABASE_URL:'https://auth.example.test',SUPABASE_PUBLISHABLE_KEY:'publishable-for-test'}});
+    const credentials={email:buyer[1],password:'test-password-123',next:'/orders'};
+    const [signupStatus,,signupHeaders]=await request('auth/password/signup','POST',null,credentials);
+    assert.equal(signupStatus,200);
+    assert.equal(signupHeaders.has('set-cookie'),false);
+    assert.equal((await request('auth/password/login','POST',null,credentials))[0],403);
+    confirmed=true;
+    const [loginStatus,body,headers]=await request('auth/password/login','POST',null,credentials);
+    assert.equal(loginStatus,200);
+    assert.equal(body.next,'/orders');
+    const session=headers.get('set-cookie').split(';')[0];
+    assert.match(headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);
+    assert.equal((await request('me','GET',null,null,origin,session))[1].email,buyer[1]);
+    assert.equal((await request('admin','GET',null,null,origin,session))[0],403);
+    assert.equal((await request('auth/password/login','POST',null,credentials,'https://foreign.test'))[0],403);
+    autoConfirm=true;
+    assert.equal((await request('auth/password/login','POST',null,credentials))[0],503);
+    assert.ok(calls.includes('/auth/v1/user'));
+  } finally {globalThis.fetch=previous;}
+});

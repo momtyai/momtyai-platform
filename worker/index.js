@@ -142,6 +142,40 @@ const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; 
 const fromCookie = (request,name) => (request.headers.get('cookie') || '').split(';')
   .map(part => part.trim()).find(part => part.startsWith(name+'='))?.slice(name.length+1);
 const emailEnabled = env => Boolean(env.MOMTY_EMAIL_API_KEY && env.MOMTY_EMAIL_FROM);
+const supabaseUrl = env => env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || (env.SUPABASE_JWKS_URL ? new URL(env.SUPABASE_JWKS_URL).origin : '');
+const supabaseEnabled = env => Boolean(supabaseUrl(env) && (env.SUPABASE_PUBLISHABLE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY));
+async function supabaseAuth(env, path, body, token, method = 'POST') {
+  const url = new URL(supabaseUrl(env));
+  if (url.protocol !== 'https:') fail(503,'auth_unavailable');
+  const key = env.SUPABASE_PUBLISHABLE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY;
+  const response = await fetch(new URL('/auth/v1/'+path,url), {
+    method,headers:{apikey:key,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})
+  });
+  const result = await response.json().catch(()=>({}));
+  if (!response.ok) {
+    if (response.status===429) fail(429,'too_many_attempts');
+    if (response.status>=500) fail(503,'auth_unavailable');
+    if (result.error_code==='email_not_confirmed' || result.code==='email_not_confirmed') fail(403,'email_not_confirmed');
+    if (result.error_code==='weak_password' || result.code==='weak_password') fail(400,'weak_password');
+    fail(400, path.startsWith('token')?'invalid_credentials':'auth_request_failed');
+  }
+  return result;
+}
+async function requireConfirmedEmailProvider(env) {
+  const settings = await supabaseAuth(env,'settings',undefined,undefined,'GET');
+  // Fail closed if email confirmation is disabled: it must never be possible to claim a staff email.
+  if (settings.mailer_autoconfirm !== false || settings.external?.email !== true) fail(503,'auth_unavailable');
+}
+function emailAddress(value) {
+  const email=text(value,5,254).toLowerCase();
+  if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email)) fail(400,'invalid_fields');
+  return email;
+}
+function accountPassword(value) {
+  if (typeof value!=='string' || value.length<8 || value.length>72) fail(400,'weak_password');
+  return value;
+}
 const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOOGLE_CLIENT_SECRET);
 
 function authDestination(value) {
@@ -207,7 +241,7 @@ async function authentication(request,env,path) {
   const url = new URL(request.url);
   const base = '/api/auth/';
   if (request.method === 'GET' && path === base+'options') {
-    return json({email:emailEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1'});
+    return json({email:emailEnabled(env),password:supabaseEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1'});
   }
   if (request.method === 'GET' && path === base+'google' && googleEnabled(env)) {
     const state = randomToken(), verifier = randomToken();
@@ -250,6 +284,37 @@ async function authentication(request,env,path) {
   let data;
   try { data = JSON.parse(raw); } catch { fail(400,'invalid_fields'); }
   if (!data || typeof data !== 'object') fail(400,'invalid_fields');
+  if (supabaseEnabled(env) && ['password/signup','password/login','password/recover','password/reset'].some(action=>path===base+action)) {
+    await requireConfirmedEmailProvider(env);
+    if (path===base+'password/reset') {
+      if (typeof data.token!=='string'||data.token.length>3000||!/^[-\w.]+$/.test(data.token)) fail(400,'invalid_link');
+      const user=await supabaseAuth(env,'user',undefined,data.token,'GET');
+      if (!user.email_confirmed_at || !user.email) fail(403,'email_not_confirmed');
+      await supabaseAuth(env,'user',{password:accountPassword(data.password)},data.token,'PUT');
+      // A reset invalidates Momty sessions issued for this identity.
+      await statement(db,'DELETE FROM momty_sessions WHERE account_id IN (SELECT id FROM momty_accounts WHERE email=?)',user.email.toLowerCase()).run();
+      return json({ok:true});
+    }
+    const email=emailAddress(data.email);
+    await rateLimit(db,'password:'+email,12);
+    if (path===base+'password/recover') {
+      await supabaseAuth(env,'recover?redirect_to='+encodeURIComponent(url.origin+'/login'),{email});
+      return json({ok:true});
+    }
+    const password=accountPassword(data.password);
+    if (path===base+'password/signup') {
+      await supabaseAuth(env,'signup?redirect_to='+encodeURIComponent(url.origin+'/login'),{email,password});
+      // Never create a Momty session on signup. Require email verification and a fresh login.
+      return json({ok:true});
+    }
+    const session=await supabaseAuth(env,'token?grant_type=password',{email,password});
+    if (!session.access_token) fail(403,'email_not_confirmed');
+    const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
+    if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
+    const response=json({next:authDestination(data.next)});
+    response.headers.append('Set-Cookie',await startSession(db,email));
+    return response;
+  }
   if (path === base+'email' && emailEnabled(env)) {
     const email = text(data.email,5,254).toLowerCase();
     if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email)) fail(400,'invalid_fields');
@@ -294,10 +359,6 @@ async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
-  if (method === 'GET' && path === '/api/health') {
-    const check = await statement(db, 'SELECT current_database() AS database, current_schema() AS schema, NOW() AS checked_at').first();
-    return json({ status: 'ok', database: 'connected', schema: check.schema, checkedAt: check.checked_at });
-  }
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: 'momty' });
@@ -448,10 +509,11 @@ async function api(request, env, path) {
     return json({ok:true});
   }
   const seller = await statement(db, 'SELECT id,name,state,shop_slug,description FROM sellers WHERE id=?', user.id).first();
-  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, native:Boolean(user.native) });
+  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native) });
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
-    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-','')).run();
+    const description = data.description === undefined ? '' : text(data.description,10,800);
+    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description).run();
     if (!result.meta.changes) fail(409, 'store_exists');
     return json({ ok: true }, 201);
   }
@@ -556,7 +618,7 @@ export default {
       }
     }
     if (!['GET','HEAD'].includes(request.method)) return new Response(null, { status: 405 });
-    const route = /^\/(shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(tour|shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
