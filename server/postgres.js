@@ -2,7 +2,7 @@ import pg from 'pg';
 
 export function openPostgres(env) {
   const pool = new pg.Pool({
-    connectionString: env.POSTGRES_URL || env.MOMTY_POSTGRES_URL,
+    connectionString: env.POSTGRES_PRISMA_URL || env.POSTGRES_URL || env.MOMTY_POSTGRES_URL,
     max: 1,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 10000,
