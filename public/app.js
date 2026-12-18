@@ -114,15 +114,15 @@ function shell() {
   </nav><div class="tools">
     <a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>
     <a class="icon-btn" href="/shop#search" aria-label="${t('Search','بحث')}">${icon('search')}</a>
+    <a class="plain sell-link" href="/seller/signup">${t('Sell on Momty','بِع على مومتي')}</a>
     <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
     <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
   </div>`;
-  $('#footer').innerHTML = `${brand}<nav class="nav" aria-label="${t('Marketplace links','روابط السوق')}">
-    <a href="/seller">${t('Seller center','مركز البائعين')}</a>
-    ${me.signedIn ? '' : '<a href="/signup">' + t('Buyer sign-up','إنشاء حساب مشتري') + '</a>'}
+  $('#footer').innerHTML = `${brand}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
+    <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
-    ${me.admin ? `<a href="/admin">${t('Momty admin','إدارة مومتي')}</a>` : ''}
-    ${me.signedIn ? `<button class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : ''}
+    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a><button class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : `<a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
+    ${me.admin ? `<a href="/admin">${t('Staff workspace','مساحة فريق مومتي')}</a>` : ''}
   </nav>`;
 }
 
