@@ -294,6 +294,10 @@ async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
+  if (method === 'GET' && path === '/api/health') {
+    const check = await statement(db, 'SELECT current_database() AS database, current_schema() AS schema, NOW() AS checked_at').first();
+    return json({ status: 'ok', database: 'connected', schema: check.schema, checkedAt: check.checked_at });
+  }
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
