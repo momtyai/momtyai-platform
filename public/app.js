@@ -525,7 +525,7 @@ async function sellerPage() {
         return `<li><div><strong>${localized(item)}</strong>${optionsList}${add}</div></li>`;
       })));
     } else if (selected === 'orders') {
-      content = panel(labels.orders,orderRows(orders,'seller'));
+      content = panel(labels.orders,orders.length ? orderRows(orders,'seller') : `<div class="empty-state"><p>${t('No orders for your shop yet. New buyer requests will appear here.','لا توجد طلبات لمتجرك بعد. ستظهر هنا طلبات المشترين الجديدة.')}</p>${button(t('Review your listings','راجع منتجاتك'),tabLink('/seller','listings'),true)}</div>`);
     } else {
       content = metrics([
         [t('Published listings','المنتجات المنشورة'),products.filter(item=>item.state==='active').length],
@@ -550,7 +550,7 @@ async function adminPage() {
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
   let content;
   if (selected === 'sellers') {
-    content = panel(labels.sellers,list(sellers.map(seller => {
+    content = panel(labels.sellers,sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
       return `<li><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
         <div class="actions">${status(seller.state)}${seller.state === 'approved' ? action(t('Suspend','إيقاف'),path,'suspended')
@@ -576,7 +576,7 @@ async function adminPage() {
     })));
   } else if (selected === 'orders') {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
-      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orderRows(orders,'admin'));
+      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orders.length ? orderRows(orders,'admin') : `<div class="empty-state"><p>${t('No orders yet. Orders appear after a buyer submits a request from the bag.','لا توجد طلبات بعد. ستظهر الطلبات بعد أن يرسل المشتري طلبه من السلة.')}</p>${button(t('View product approvals','مراجعة المنتجات'),tabLink('/admin','products'))}</div>`);
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
       <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}">${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>
@@ -606,7 +606,7 @@ async function favoritesPage() {
   const copy = t('Keep the products you want to revisit in one place.','احتفظ بالمنتجات التي تريد الرجوع إليها في مكان واحد.');
   if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/favorites')));
   const saved = await api('favorites');
-  return workspace(title,copy,saved.length ? cards(saved) : button(t('Browse products','تصفّح المنتجات'),'/shop',true));
+  return workspace(title,copy,saved.length ? cards(saved) : `<div class="empty-state"><p>${t('You have not saved any products yet. Use the heart on a product page to keep it here.','لم تحفظ أي منتجات بعد. استخدم زر المفضّلة في صفحة المنتج لإضافته هنا.')}</p>${button(t('Explore the catalog','استكشف المنتجات'),'/shop',true)}</div>`);
 }
 
 async function myOrders() {
@@ -620,7 +620,7 @@ async function myOrders() {
     groups.get(item.order_id).push(item);
   }
   const history = [...groups.entries()].map(([id,items]) => panel(t('Order','الطلب') + ' #' + html(id.slice(0,8)),orderRows(items,'buyer'))).join('');
-  return workspace(title,copy,history || button(t('Browse products','تصفّح المنتجات'),'/shop',true));
+  return workspace(title,copy,history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
 }
 
 let currentProduct;
