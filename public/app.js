@@ -558,15 +558,15 @@ async function adminPage() {
     })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p>${button(t('Open seller sign-up','عرض تسجيل البائعين'),'/seller/signup',true)}</div>`;
     content = panel(labels.sellers,queue);
   } else if (selected === 'products') {
-    content = panel(labels.products,list(products.map(item => {
+    const queue = products.length ? list(products.map(item => {
       const path='admin/products/'+item.id;
       const pending = item.state === 'draft' && item.review_state === 'pending';
       const warning=listingReview(readFacts(item),item.description_en+' '+item.description_ar);
-      const labels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care','العناية'),age_months:t('age','العمر')};
+      const fieldLabels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care','العناية'),age_months:t('age','العمر')};
       return `<li class="moderation-item"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>
         <details><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <img class="review-photo" src="${html(item.photo)}" alt="${localized(item)}" loading="lazy">
-          ${warning.missing.length?'<p class="notice">'+t('Missing facts','مواصفات ناقصة')+' · '+warning.missing.map(key=>labels[key]).join(', ')+'</p>':''}
+          ${warning.missing.length?'<p class="notice">'+t('Missing facts','مواصفات ناقصة')+' · '+warning.missing.map(key=>fieldLabels[key]).join(', ')+'</p>':''}
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
@@ -574,7 +574,8 @@ async function adminPage() {
         ${item.state === 'hidden' ? action(t('Restore to draft','أعد إلى المسودة'),path,'draft') : action(t('Hide','أخفِ'),path,'hidden')}</div>
         ${pending ? `<form data-form="reject" data-id="${item.id}" data-revision="${item.review_revision}"><label class="field">${t('Reason for rejection','سبب الرفض')}<input required name="note" minlength="3" maxlength="500"></label>
           <button class="btn small">${t('Reject listing','ارفض المنتج')}</button></form>` : ''}</li>`;
-    })));
+    })) : `<div class="empty-state"><p>${t('No product submissions yet. Approved sellers can create listings and submit them here for review.','لا توجد منتجات مرسلة بعد. يمكن للبائعين المعتمدين إنشاء المنتجات وإرسالها للمراجعة هنا.')}</p>${button(t('Review seller applications','راجع طلبات البائعين'),tabLink('/admin','sellers'),true)}</div>`;
+    content = panel(labels.products,queue);
   } else if (selected === 'orders') {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
       [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orders.length ? orderRows(orders,'admin') : `<div class="empty-state"><p>${t('No orders yet. Orders appear after a buyer submits a request from the bag.','لا توجد طلبات بعد. ستظهر الطلبات بعد أن يرسل المشتري طلبه من السلة.')}</p>${button(t('View product approvals','مراجعة المنتجات'),tabLink('/admin','products'))}</div>`);
