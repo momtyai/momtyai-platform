@@ -1,8 +1,14 @@
 import pg from 'pg';
 
 export function openPostgres(env) {
+  const connectionString = env.POSTGRES_PRISMA_URL || env.POSTGRES_URL || env.MOMTY_POSTGRES_URL;
+  if (!connectionString) throw new Error('Missing Momty PostgreSQL connection string');
+  // pg-connection-string SSL query options override the explicit pg SSL object.
+  // Remove those options so Supabase's pooler uses the configured TLS policy below.
+  const databaseUrl = new URL(connectionString);
+  for (const key of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslpassword']) databaseUrl.searchParams.delete(key);
   const pool = new pg.Pool({
-    connectionString: env.POSTGRES_PRISMA_URL || env.POSTGRES_URL || env.MOMTY_POSTGRES_URL,
+    connectionString: databaseUrl.toString(),
     max: 1,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 10000,
