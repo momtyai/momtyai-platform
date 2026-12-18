@@ -1,0 +1,25 @@
+# Momty Syria marketplace audit backlog
+
+Source: Momty-Marketplace-Audit.pdf, 18 December 2026. Pilot prices are in Syrian pounds (SYP). Historical TRY records retain their currency. Pilot addresses and payments are test data and are isolated from live commerce.
+
+| Task | Priority | Acceptance |
+|---|---|---|
+| MOMTY-01 · Publish a purchasable Syrian pilot listing | P0 | Two sellers submit real checkout-enabled test products. An admin approves them. The buyer sees shop, SYP price, stock and Add to bag. Browsing samples stay out of checkout. |
+| MOMTY-02 · Syrian checkout, tracking and returns | P0 | Show Syrian governorate/city/address, delivery fee and total before one test confirmation. Show shipment status and a per-item return path. No test payment moves money. |
+| MOMTY-03 · Arabic catalog filters and product facts | P1 | Combine Arabic search with age, SYP price and in-stock filters. Display seller-entered material, sizing, care, shipping and return information by price. Verify RTL on a narrow viewport. |
+| MOMTY-04 · Momty account activation | P1 | Activate direct Google sign-in and verified email links using production secrets. Verify recovery/sign-in and safe return to the bag or seller center with different accounts. |
+| MOMTY-05 · Seller images, variants and stock | P0 | Upload a product photo and give every size/color option its own price and stock. Save and reload, show low-stock and review status, and reserve only the purchased option. |
+| MOMTY-06 · Seller order fulfillment and isolation | P0 | In a two-store order, each seller gets only their own lines. Seller progresses from preparation to dispatch to delivery. Buyer sees both. Cancellation restores stock once. |
+| MOMTY-07 · Role controls and administrative audit | P0 | Buyer, two sellers and admin use distinct identities. Admin sees and controls approval, rejection and suspension. Every moderation change records actor, decision, reason and time. |
+| MOMTY-08 · Agreements, commission and settlement | P1 | Preserve the signed agreement and time. Snapshot the commission rate at checkout. Show seller net and commission after returns, without automatic payout. |
+| MOMTY-09 · Assisted listing drafts and moderation | P1 | Produce editable Arabic/English drafts from seller-provided facts and flag missing data or unsupported claims; publication still needs human approval. Record baseline and assisted preparation/review time in the pilot. |
+| MOMTY-10 · Natural-language product discovery | P2 | After loading the seller catalog, translate age, budget and availability phrases into first-party filters, with no inferred safety or age from images. Compare result quality on Syrian Arabic examples. |
+
+## Rollout order
+
+1. Create role-separated fixtures, moderation and buyable listings.
+2. Complete a two-seller order on sandbox data from catalog through delivery and return.
+3. Activate sign-in, then verify storefront on mobile and review settlement.
+4. Run assisted listing and search against the populated catalog.
+
+Gateway credentials, actual delivery tariffs/coverage and seller payout rules are launch decisions. Track the GitHub commit and the verified Vercel deployment separately.

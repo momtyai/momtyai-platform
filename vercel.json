@@ -1,0 +1,8 @@
+{
+  "framework": null,
+  "buildCommand": "npm run build",
+  "rewrites": [
+    { "source": "/", "destination": "/api/momty?__momty_path=" },
+    { "source": "/:path*", "destination": "/api/momty?__momty_path=:path*" }
+  ]
+}

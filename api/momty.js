@@ -1,0 +1,39 @@
+import worker from '../dist/server/index.js';
+import { database, openDatabase } from '../server/libsql.js';
+import { openPostgres, usePostgres } from '../server/postgres.js';
+
+let adapter;
+
+async function handle(request) {
+  const url=new URL(request.url);
+  const path=url.searchParams.get('__momty_path');
+  if (path!==null && path!=='') {
+    if (!/^[a-z0-9/_-]+(?:\.[a-z0-9]+)?$/i.test(path)||path.startsWith('/')) return new Response('Not found',{status:404});
+    url.pathname='/'+path;
+  } else {
+    url.pathname='/';
+  }
+  url.searchParams.delete('__momty_path');
+  const headers=new Headers(request.headers);
+  // Vercel does not provide the trusted Sites identity integration.
+  for (const name of headers.keys()) {
+    if (name.startsWith('oai-authenticated-')) headers.delete(name);
+  }
+  const sanitized=new Request(url,new Request(request,{headers}));
+  try {
+    if (url.pathname.startsWith('/api/') && url.pathname!=='/api/auth/options') {
+      adapter ||= (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.MOMTY_POSTGRES_URL)
+        ? usePostgres(openPostgres(process.env))
+        : database(openDatabase(process.env));
+    }
+    return await worker.fetch(sanitized,{...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1'});
+  } catch (error) {
+    console.error(error.message);
+    return Response.json({error:'service_unavailable'},{status:503});
+  }
+}
+
+export const GET=handle;
+export const HEAD=handle;
+export const POST=handle;
+export const PATCH=handle;
