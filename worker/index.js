@@ -1,8 +1,13 @@
 import { syria } from '../public/market.js';
 
 const categories = ['newborn', 'feeding', 'bath'];
-const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE((SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
+const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE(
+  (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
+  (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
   COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock) AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug`;
+const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
+  i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
+  i.refund_amount,i.refund_recorded_at`;
 const visible = "p.state='active' AND s.state='approved'";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -78,7 +83,9 @@ function sellerFacts(data) {
 async function orderQuote(db,env,data) {
   const mode = env.MOMTY_CHECKOUT_MODE === 'test' ? 'test' : 'request';
   if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
-  const seen = new Set(), vendors = new Set(), items = [];
+  const address=deliveryAddress(data.address);
+  if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
+  const seen = new Set(), vendors = new Map(), items = [];
   const fee = mode === 'test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '') ? Number(env.MOMTY_PILOT_SHIPPING_SYP)*100 : 0;
   let subtotal=0, delivery=0;
   for (const item of data.items) {
@@ -87,7 +94,7 @@ async function orderQuote(db,env,data) {
     if (seen.has(key)) fail(400,'invalid_fields');
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
-    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.currency,
+    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.currency,s.name AS seller,
       CASE WHEN v.id IS NULL THEN p.price ELSE v.price END AS price,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
@@ -97,19 +104,30 @@ async function orderQuote(db,env,data) {
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
     const deliveryFee=vendors.has(product.seller_id)?0:fee;
-    vendors.add(product.seller_id);
+    if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
     subtotal+=price*quantity;
     delivery+=deliveryFee;
     items.push({product,id:item.id,variant:item.variant||null,quantity,price,deliveryFee});
   }
-  return {mode,subtotal,delivery,total:subtotal+delivery,items};
+  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()]};
+}
+
+async function matchesExistingOrder(db,user,data,address) {
+  const order=await statement(db,'SELECT buyer_id,shipping_address,payment_mode FROM orders WHERE id=?',data.id).first();
+  if (!order) return false;
+  if (order.buyer_id!==user.id || !Array.isArray(data.items) || data.items.length>20) fail(409,'checkout_conflict');
+  const saved=await rows(db,'SELECT product_id AS id,variant_id AS variant,quantity,unit_price AS price,delivery_fee FROM order_items WHERE order_id=?',data.id);
+  const itemKeys=items=>items.map(item=>JSON.stringify([item?.id,item?.variant||null,item?.quantity,item?.price])).sort();
+  if (order.shipping_address!==JSON.stringify(address)||order.payment_mode!==data.mode||
+      saved.reduce((sum,item)=>sum+item.delivery_fee,0)!==data.delivery||
+      JSON.stringify(itemKeys(saved))!==JSON.stringify(itemKeys(data.items))) fail(409,'checkout_conflict');
+  return true;
 }
 
 async function placeOrder(db, env, user, data) {
   if (!uuid.test(data.id)) fail(400,'invalid_fields');
-  const existing = await statement(db,'SELECT id FROM orders WHERE id=? AND buyer_id=?',data.id,user.id).first();
-  if (existing) return json(existing);
   const address=deliveryAddress(data.address);
+  if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
   const quote=await orderQuote(db,env,data);
   if (data.delivery!==quote.delivery || data.mode!==quote.mode) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
@@ -123,8 +141,7 @@ async function placeOrder(db, env, user, data) {
   try {
     await db.batch(transactions);
   } catch (error) {
-    const retry=await statement(db,'SELECT id FROM orders WHERE id=? AND buyer_id=?',data.id,user.id).first();
-    if (retry) return json(retry);
+    if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
     if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
     throw error;
   }
@@ -337,7 +354,7 @@ async function authentication(request,env,path) {
     }
     return json({ok:true});
   }
-  if (path === base+'verify' && emailEnabled(env)) {
+  if (path === base+'verify' && (emailEnabled(env) || env.MOMTY_PILOT_TEST_LOGIN==='1')) {
     if (!isToken(data.token)) fail(400,'invalid_link');
     const record = await statement(db,'DELETE FROM momty_email_links WHERE token=? AND expires>? RETURNING email,destination',await digest(data.token),now()).first();
     if (!record) fail(400,'invalid_link');
@@ -439,6 +456,29 @@ async function api(request, env, path) {
       if (!result.meta.changes) fail(409,'agreement_changed');
       return json({ok:true});
     }
+    const staffOrder = path.match(/^\/api\/admin\/orders\/([a-f0-9-]+)$/)?.[1];
+    if (method==='PATCH' && staffOrder && env.MOMTY_CHECKOUT_MODE==='test') {
+      const moves = {
+        failed: ["fulfillment='delivery_failed'", "state='accepted' AND fulfillment='shipped'"],
+        retry: ["fulfillment='preparing',tracking=NULL", "state='accepted' AND fulfillment='delivery_failed'"],
+        returned: ["state='declined',fulfillment='cancelled'", "state='accepted' AND fulfillment='delivery_failed'"],
+        refund: ["return_state='approved',restock_return=?,refund_amount=quantity*unit_price,refund_recorded_at=CURRENT_TIMESTAMP",
+          "state='completed' AND return_state='requested' AND refund_recorded_at IS NULL"],
+        reject: ["return_state='rejected'", "state='completed' AND return_state='requested'"]
+      };
+      if (!Object.hasOwn(moves,data.state)) fail(400,'invalid_fields');
+      const [set,condition]=moves[data.state];
+      const args=[];
+      if (data.state==='refund') {
+        if (typeof data.restock!=='boolean') fail(400,'invalid_fields');
+        args.push(Number(data.restock));
+      }
+      const result=await statement(db,`UPDATE order_items SET ${set},operation_actor=?,operation_note=?
+        WHERE ${condition} AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='test')`,
+        ...args,user.email,text(data.note,3,300),staffOrder).run();
+      if (!result.meta.changes) fail(409,'order_changed');
+      return json({ok:true});
+    }
     const sellerId = path.match(/^\/api\/admin\/sellers\/([^/]+)$/)?.[1];
     if (method === 'PATCH' && sellerId && ['approved','suspended'].includes(data.state)) {
       const result = await statement(db, `UPDATE sellers SET state=?,moderation_actor=? WHERE id=? AND (?='suspended' OR NOT EXISTS
@@ -472,9 +512,8 @@ async function api(request, env, path) {
   }
 
   if (method === 'POST' && path === '/api/checkout/quote') {
-    deliveryAddress(data.address);
-    const {mode,subtotal,delivery,total} = await orderQuote(db,env,data);
-    return json({mode,subtotal,delivery,total,currency:'SYP'});
+    const {mode,subtotal,delivery,total,shipments} = await orderQuote(db,env,data);
+    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode==='test'?{shipments}:{})});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
@@ -484,14 +523,14 @@ async function api(request, env, path) {
       : data.action==='return'
         ? "return_state='requested' WHERE state='completed' AND fulfillment='delivered' AND return_state IS NULL"
         : fail(400,'invalid_fields');
-    const result=await statement(db,'UPDATE order_items SET '+update+
-      ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',buyerItem,user.id).run();
+    const result=await statement(db,"UPDATE order_items SET operation_actor=?,operation_note='',"+update+
+      ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',user.email,buyerItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');
     return json({ok:true});
   }
   if (method === 'GET' && path === '/api/orders') {
     return json(await rows(db,
-      'SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120', user.id));
+      `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120`, user.id));
   }
 
   if (method === 'GET' && path === '/api/favorites') {
@@ -533,7 +572,7 @@ async function api(request, env, path) {
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
     const [products, orders, variants] = await Promise.all([
       rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY created_at DESC LIMIT 150', user.id),
-      rows(db, 'SELECT i.*,o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150', user.id),
+      rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
       rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);
     return json({ products, orders, variants });
@@ -589,17 +628,17 @@ async function api(request, env, path) {
   if (orderItem && method === 'PATCH') {
     const moves = {
       accepted: ["state='accepted',fulfillment='preparing'","state='requested'"],
-      declined: ["state='declined',fulfillment='cancelled'","state IN ('requested','accepted') AND COALESCE(fulfillment,'')<>'shipped'"],
+      declined: ["state='declined',fulfillment='cancelled'","state IN ('requested','accepted') AND COALESCE(fulfillment,'') NOT IN ('shipped','delivery_failed')"],
       shipped: ["fulfillment='shipped',tracking=?","state='accepted' AND fulfillment='preparing'"],
       completed: ["state='completed',fulfillment='delivered'","state='accepted' AND (fulfillment='shipped' OR fulfillment IS NULL)"],
-      return_approved: ["return_state='approved'","state='completed' AND return_state='requested'"],
-      return_rejected: ["return_state='rejected'","state='completed' AND return_state='requested'"]
+      return_approved: ["return_state='approved'","state='completed' AND return_state='requested' AND NOT EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='test')"],
+      return_rejected: ["return_state='rejected'","state='completed' AND return_state='requested' AND NOT EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='test')"]
     };
     if (!Object.hasOwn(moves,data.state)) fail(400,'invalid_fields');
     const [set,condition]=moves[data.state];
     const args=data.state==='shipped'?[text(data.tracking,2,100)]:[];
-    const result=await statement(db,`UPDATE order_items SET ${set} WHERE ${condition} AND id=? AND seller_id=?
-      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')`,...args,orderItem,user.id).run();
+    const result=await statement(db,`UPDATE order_items SET ${set},operation_actor=?,operation_note='' WHERE ${condition} AND id=? AND seller_id=?
+      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')`,...args,user.email,orderItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');
     return json({ok:true});
   }

@@ -24,7 +24,7 @@ const read = (key, fallback) => {
 const write = (key, value) => {
   try { (tour ? sessionStorage : localStorage).setItem(tour?'tour-'+key:key, JSON.stringify(value)); } catch { /* Browser storage can be disabled. */ }
 };
-const lang = pageUrl.searchParams.get('lang') === 'ar' || (!pageUrl.searchParams.has('lang') && read('momty-lang', 'en') === 'ar') ? 'ar' : 'en';
+const lang = pageUrl.searchParams.get('lang') === 'ar' || (!pageUrl.searchParams.has('lang') && read('momty-lang', 'ar') === 'ar') ? 'ar' : 'en';
 write('momty-lang', lang);
 document.documentElement.lang = lang;
 document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -35,6 +35,7 @@ const categoryNames = { newborn: ['Newborn','حديثو الولادة'], feedin
 const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
 const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
+  delivery_failed:['Delivery failed','تعذّر التسليم'],
   cancelled:['Cancelled','ملغاة'], return_requested:['Return requested','طُلب الإرجاع'],
   return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
   review: ['In review','قيد المراجعة'], rejected: ['Rejected','مرفوض'], pending: ['Pending approval','بانتظار الموافقة'], approved: ['Approved','معتمد'], suspended: ['Suspended','موقوف'],
@@ -87,6 +88,8 @@ function errorText(code) {
     invalid_link: ['The link has expired or was already used. Request a new link.', 'انتهت صلاحية الرابط أو استُخدم. اطلب رابطًا جديدًا.'],
     email_unavailable: ['We couldn’t send the email. Try again later.', 'تعذّر إرسال البريد الإلكتروني. حاول لاحقًا.'],
     auth_unavailable: ['This sign-in method is currently unavailable.', 'طريقة تسجيل الدخول غير متاحة حاليًا.'],
+    outside_delivery_area: ['This address is outside Momty’s pilot delivery area.', 'هذا العنوان خارج منطقة التوصيل التجريبية لمومتي.'],
+    checkout_conflict: ['An order already exists for this attempt. Check My orders before starting another checkout.', 'يوجد طلب لهذه المحاولة. راجع طلباتك قبل البدء بطلب جديد.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     photo_invalid:['Choose a JPG, PNG or WebP image under 150 KB.','اختر صورة JPG أو PNG أو WebP أصغر من ١٥٠ كيلوبايت.'],
     forbidden: ['You do not have access to this action.', 'ليست لديك صلاحية لهذا الإجراء.'],
@@ -148,7 +151,8 @@ function shell() {
   $('#footer').innerHTML = `${brand}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
-    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a><button class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : `<a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
+    <a href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
+    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a><button class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
     ${me.admin ? `<a href="/admin">${t('Staff workspace','مساحة فريق مومتي')}</a>` : ''}
   </nav>`;
   scopeTourLinks($('#header'));scopeTourLinks($('#footer'));
@@ -264,7 +268,8 @@ function shop() {
 
 function details(product) {
   const facts=readFacts(product);
-  const options=(product.variants||[]).filter(item=>item.stock>0);
+  const options=product.variants || [];
+  const selected=options.find(item=>item.stock>0);
   const seller = product.shop_slug
     ? `<a class="link" href="${storePath(product.shop_slug)}">${sellerName(product)}</a>`
     : sellerName(product);
@@ -274,12 +279,12 @@ function details(product) {
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
-    <p class="price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</p>
+    <p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : product.stock ? `<form class="actions" data-form="bag-add">
-        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}">${html(item.label)} · ${money(item.price)} (${item.stock})</option>`).join('')}</select></label>`:''}
-        <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(product.stock,20)}" value="1" required>
+        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${html(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
+        <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
         <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form>`
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
     ${product.demo?'':`<p class="stock-line">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+product.stock:t('Currently unavailable','غير متوفر حالياً')}</p>`}
@@ -366,6 +371,40 @@ const readFacts=item=>JSON.parse(item?.facts||'{}');
 const orderLabel = item => localized(item) + ' × ' + item.quantity;
 const list = items => items.length ? '<ul class="items">' + items.join('') + '</ul>' : empty(t('Nothing here yet.','لا توجد بيانات بعد.'));
 
+function pilotOrderActions(item) {
+  const review=item.return_state==='requested';
+  const moves=review ? [['refund',t('Record inspected return and simulated refund','سجّل فحص المرتجع والاسترداد التجريبي')],['reject',t('Reject return','ارفض الإرجاع')]]
+    : item.fulfillment==='shipped' ? [['failed',t('Record failed delivery','سجّل تعذّر التسليم')]]
+    : item.fulfillment==='delivery_failed' ? [['retry',t('Retry delivery','أعد محاولة التوصيل')],['returned',t('Confirm returned to seller','أكّد عودة الشحنة للبائع')]] : [];
+  if (!moves.length) return '';
+  return `<form data-form="pilot-order" data-id="${item.id}">
+    <label class="field">${t('Action','الإجراء')}<select name="state">${moves.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+    <label class="field">${t('Inspection or delivery note','ملاحظة الفحص أو التوصيل')}<input name="note" required minlength="3" maxlength="300"></label>
+    ${review?`<label class="check"><input type="checkbox" name="restock" value="yes">${t('Inspection passed. Return item to stock.','نجح الفحص. أعد المنتج إلى المخزون.')}</label>`:''}
+    <button class="btn small">${t('Save decision','احفظ القرار')}</button>
+  </form>`;
+}
+
+function pilotBalances(orders) {
+  const balances=new Map();
+  for (const item of orders) {
+    if (item.payment_mode!=='test'||item.state!=='completed') continue;
+    const summary=balances.get(item.seller_id)||{name:item.seller,gross:0,refunds:0,fees:0,commission:0};
+    const gross=item.quantity*item.unit_price;
+    summary.gross+=gross;
+    summary.refunds+=item.refund_amount||0;
+    summary.fees+=item.delivery_fee;
+    if (item.return_state!=='approved') summary.commission+=Math.round(gross*item.commission_bps/10000);
+    balances.set(item.seller_id,summary);
+  }
+  if (!balances.size) return '';
+  return panel(t('Simulated reconciliation for listed orders','التسوية التجريبية للطلبات المعروضة'),list([...balances.values()].map(summary=>`<li><div><strong>${html(summary.name)}</strong>
+    <small>${t('Products','المنتجات')} · ${money(summary.gross)} · ${t('Refunds','الاستردادات')} · ${money(summary.refunds)}</small>
+    <small>${t('Delivery retained','رسوم التوصيل المحصّلة')} · ${money(summary.fees)} · ${t('Commission','العمولة')} · ${money(summary.commission)}</small>
+    <small>${t('Seller net','صافي البائع')} · ${money(summary.gross-summary.refunds-summary.commission)}</small>
+    </div></li>`)));
+}
+
 function orderRows(orders, mode) {
   return list(orders.map(item => {
     const path = 'seller/orders/' + item.id;
@@ -377,12 +416,12 @@ function orderRows(orders, mode) {
       item.state === 'requested' ? action(t('Accept and prepare','اقبل وجهّز'),path,'accepted') : '',
       item.fulfillment === 'preparing' ? shipForm : '',
       item.state==='accepted' && (!item.fulfillment || item.fulfillment==='shipped') ? action(t('Mark delivered','سجّل التسليم'),path,'completed') : '',
-      ['requested','accepted'].includes(item.state) && item.fulfillment!=='shipped' ? action(t('Cancel','إلغاء'),path,'declined') : '',
-      item.return_state==='requested' ? action(t('Approve return','وافق على الإرجاع'),path,'return_approved') + action(t('Reject return','ارفض الإرجاع'),path,'return_rejected') : ''
+      ['requested','accepted'].includes(item.state) && !['shipped','delivery_failed'].includes(item.fulfillment) ? action(t('Cancel','إلغاء'),path,'declined') : '',
+      item.return_state==='requested' && (item.payment_mode!=='test'||tour) ? action(t('Approve return','وافق على الإرجاع'),path,'return_approved') + action(t('Reject return','ارفض الإرجاع'),path,'return_rejected') : ''
     ].join('') : mode === 'buyer' ? [
       item.state==='requested' ? action(t('Cancel item','ألغِ المنتج'),'orders/'+item.id,'cancel') : '',
       item.fulfillment==='delivered' && !item.return_state ? action(t('Request return','اطلب الإرجاع'),'orders/'+item.id,'return') : ''
-    ].join('') : '';
+    ].join('') : item.payment_mode==='test'&&!tour ? pilotOrderActions(item) : '';
     const gross=item.unit_price*item.quantity;
     const net=item.return_state==='approved' ? 0 : gross-Math.round(gross*item.commission_bps/10000);
     const state=item.return_state ? 'return_'+item.return_state : item.fulfillment || item.state;
@@ -392,6 +431,7 @@ function orderRows(orders, mode) {
       <small>${html(item.order_id.slice(0,8))} · ${html(item.created_at)}</small>
       ${item.payment_mode==='test'?'<small>'+t('Test payment','دفع تجريبي')+'</small>':''}
       ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
+      ${item.refund_recorded_at?`<small>${t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
       ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}
@@ -408,6 +448,7 @@ function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
     <small>${item.variant_label?html(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
+    <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Update','حدّث')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||{};
   const governorates=syria.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
@@ -421,9 +462,11 @@ function bagPage() {
     <button class="btn primary">${t('Review delivery and total','راجع التوصيل والإجمالي')}</button>
     <button type="button" class="btn" id="refresh-bag">${t('Refresh stock and prices','حدّث المخزون والأسعار')}</button>
   </form>` : signInPanel(withLang('/bag'));
+  const shipmentQuotes=(checkoutQuote?.shipments || []).map(shipment=>`<li><span>${html(shipment.seller)}</span><b>${money(shipment.delivery)}</b></li>`).join('');
   const confirmation=checkoutQuote?`<form class="panel" data-form="checkout">
     <p>${t('Confirmed address','العنوان المُراجع')} · ${html(checkoutAddress.city)} · ${html(checkoutAddress.address)}</p>
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode==='test'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
+    ${shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
     <p><b>${checkoutQuote.mode==='test'?t('Test total','الإجمالي التجريبي'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
     <p>${checkoutQuote.mode==='test'?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
     <button class="btn primary">${checkoutQuote.mode==='test'?t('Confirm test order','أكّد الطلب التجريبي'):t('Send order request','أرسل طلب الشراء')}</button>
@@ -629,7 +672,7 @@ async function adminPage() {
     content = panel(labels.products,queue);
   } else if (selected === 'orders') {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
-      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orders.length ? orderRows(orders,'admin') : `<div class="empty-state"><p>${t('No orders yet. Orders appear after a buyer submits a request from the bag.','لا توجد طلبات بعد. ستظهر الطلبات بعد أن يرسل المشتري طلبه من السلة.')}</p>${button(t('View product approvals','مراجعة المنتجات'),tabLink('/admin','products'))}</div>`);
+      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orders.length ? orderRows(orders,'admin') : `<div class="empty-state"><p>${t('No orders yet. Orders appear after a buyer submits a request from the bag.','لا توجد طلبات بعد. ستظهر الطلبات بعد أن يرسل المشتري طلبه من السلة.')}</p>${button(t('View product approvals','مراجعة المنتجات'),tabLink('/admin','products'))}</div>`) + pilotBalances(orders);
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
       <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}">${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>
@@ -672,7 +715,16 @@ async function myOrders() {
     if (!groups.has(item.order_id)) groups.set(item.order_id,[]);
     groups.get(item.order_id).push(item);
   }
-  const history = [...groups.entries()].map(([id,items]) => panel(t('Order','الطلب') + ' #' + html(id.slice(0,8)),orderRows(items,'buyer'))).join('');
+  const history = [...groups.entries()].map(([id,items]) => {
+    const shipments=new Map();
+    for (const item of items) {
+      if (!shipments.has(item.seller_id)) shipments.set(item.seller_id,[]);
+      shipments.get(item.seller_id).push(item);
+    }
+    const content=[...shipments.values()].map(lines=>`<section class="order-shipment">
+      <h3>${t('Shipment from','شحنة من')} ${html(lines[0].seller)}</h3>${orderRows(lines,'buyer')}</section>`).join('');
+    return panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),content);
+  }).join('');
   return workspace(title,copy,history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
 }
 
@@ -742,6 +794,17 @@ async function update(control, task) {
   finally { if (control) control.disabled = false; }
 }
 
+main.addEventListener('change',event=>{
+  const form = event.target.closest('[data-form="bag-add"]');
+  if (!form || event.target.name !== 'variant') return;
+  const variant = currentProduct.variants.find(item=>item.id===event.target.value);
+  if (!variant?.stock) return;
+  const quantity = form.elements.quantity;
+  quantity.max = Math.min(variant.stock,20);
+  quantity.value = Math.min(Number(quantity.value) || 1,Number(quantity.max));
+  $('#product-price').textContent = money(variant.price,currentProduct.currency);
+});
+
 main.addEventListener('input',event=>{
   if (checkoutQuote&&event.target.closest('[data-form="quote"]')) {
     checkoutQuote=null;
@@ -774,11 +837,30 @@ main.addEventListener('submit', event => {
         toast(t('Added to your bag.','أُضيف إلى سلتك.'));
         return;
       }
-      case 'quote':
-        checkoutAddress=fields;
-        checkoutQuote=await api('checkout/quote','POST',{items:bagPayload(),address:checkoutAddress});
+      case 'bag-quantity': {
+        const item=bag.find(line=>bagKey(line)===form.dataset.key);
+        if (!item) return;
+        const product=await api('products/'+item.id);
+        const sku=item.variant ? product.variants?.find(variant=>variant.id===item.variant) : product;
+        const quantity=Number(fields.quantity);
+        if (product.currency!=='SYP'||!sku||!Number.isSafeInteger(quantity)||quantity<1||quantity>Math.min(sku.stock,20)) throw new Error('product_unavailable');
+        Object.assign(item,{quantity,price:sku.price});
+        saveBag();
         await render();
         return;
+      }
+      case 'quote': {
+        checkoutQuote=null;
+        main.querySelector('[data-form="checkout"]')?.remove();
+        const quotedItems=bagPayload();
+        const quote=await api('checkout/quote','POST',{items:quotedItems,address:fields});
+        const latest=Object.fromEntries(new FormData(form));
+        if (JSON.stringify(latest)!==JSON.stringify(fields)||!form.isConnected||JSON.stringify(quotedItems)!==JSON.stringify(bagPayload())) return;
+        checkoutAddress=fields;
+        checkoutQuote=quote;
+        await render();
+        return;
+      }
       case 'checkout': {
         if (!checkoutQuote) return;
         requestId ||= crypto.randomUUID();
@@ -789,6 +871,9 @@ main.addEventListener('submit', event => {
         location.assign(tourPath(withLang('/orders')));
         return;
       }
+      case 'pilot-order':
+        await api('admin/orders/'+form.dataset.id,'PATCH',{state:fields.state,note:fields.note,restock:fields.restock==='yes'});
+        break;
       case 'ship':
         await api('seller/orders/'+form.dataset.id,'PATCH',{state:'shipped',tracking:fields.tracking});
         break;

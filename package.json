@@ -6,7 +6,8 @@
     "build": "node scripts/build.mjs",
     "test": "node --test",
     "migrate:vercel": "node scripts/migrate-vercel.mjs",
-    "test:postgres": "node test/marketplace.test.js --postgres"
+    "test:postgres": "node test/marketplace.test.js --postgres",
+    "pilot": "npm run build && node scripts/pilot.mjs"
   },
   "engines": {
     "node": ">=22.13"

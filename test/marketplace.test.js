@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync,readdirSync } from 'node:fs';
 import worker from '../worker/index.js';
 import { postgresDatabase } from '../server/postgres.js';
 
@@ -22,8 +22,9 @@ async function postgresFixture() {
   const { PGlite } = await import('@electric-sql/pglite');
   const pg = new PGlite();
   engines.push(() => pg.close());
-  const migration = readFileSync('supabase/migrations/20261218105141_marketplace.sql', 'utf8');
-  await pg.transaction(tx => tx.exec(migration));
+  for (const name of readdirSync('supabase/migrations').filter(name=>name.endsWith('.sql')).sort()) {
+    await pg.transaction(tx => tx.exec(readFileSync('supabase/migrations/'+name,'utf8')));
+  }
   return postgresDatabase(run => pg.transaction(async tx => {
     await tx.exec('SET LOCAL search_path = momty, pg_catalog');
     return run({
@@ -38,23 +39,22 @@ async function postgresFixture() {
 function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   engines.push(() => sqlite.close());
-  sqlite.exec(readFileSync('drizzle/0000_marketplace.sql','utf8'));
-  sqlite.exec(readFileSync('drizzle/0001_shop_slugs.sql','utf8'));
-  sqlite.exec(readFileSync('drizzle/0002_business.sql','utf8'));
-  sqlite.exec(readFileSync('drizzle/0003_syria_pilot.sql','utf8'));
+  for (const name of readdirSync('drizzle').filter(name=>name.endsWith('.sql')).sort()) {
+    sqlite.exec(readFileSync('drizzle/'+name,'utf8'));
+  }
   function prepare(sql, params = []) {
     const statement = sqlite.prepare(sql);
     return {
       bind: (...values) => prepare(sql, values),
       first: async () => statement.get(...params) || null,
       all: async () => ({ results: statement.all(...params) }),
-      run: async () => ({ meta: statement.run(...params) })
+      run: () => ({ meta: statement.run(...params) })
     };
   }
   async function batch(statements) {
     sqlite.exec('BEGIN');
     try {
-      for (const statement of statements) await statement.run();
+      for (const statement of statements) statement.run();
       sqlite.exec('COMMIT');
     } catch (error) {
       sqlite.exec('ROLLBACK');
@@ -230,7 +230,7 @@ test('Momty verified email session is single-use and revocable', async () => {
 });
 
 test('Syria pilot completes a two-seller order, preserves variant stock and reconciles a return',async()=>{
-  const request=await setup({env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500'}});
+  const request=await setup({env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500',MOMTY_PILOT_GOVERNORATE:'Damascus'}});
   const listingIds=[];
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' pilot shop'}))[0],201);
@@ -239,41 +239,75 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
     assert.equal(status,201);
     listingIds.push(listing.id);
     assert.equal((await request('seller/products/'+listing.id+'/variants','POST',account,{label:'Sage, 6 months',stock:3,price:25000}))[0],200);
+    assert.equal((await request('seller/products/'+listing.id+'/variants','POST',account,{label:'Sold out',stock:0,price:1000}))[0],200);
     assert.equal((await request('seller/products/'+listing.id,'PATCH',account,{state:'submit'}))[0],200);
     assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
   }
   const products=await Promise.all(listingIds.map(async id=>(await request('products/'+id))[1]));
   assert.equal(products[0].currency,'SYP');
+  assert.equal(products[0].price,25000);
   const items=products.map(item=>({id:item.id,variant:item.variants[0].id,quantity:1,price:25000}));
   await request('admin/commission','PATCH',admin,{bps:1000});
   const [quoted,quote]=await request('checkout/quote','POST',buyer,{address,items});
   assert.equal(quoted,200);
-  assert.deepEqual(quote,{mode:'test',subtotal:50000,delivery:100000,total:150000,currency:'SYP'});
+  assert.deepEqual(quote,{mode:'test',subtotal:50000,delivery:100000,total:150000,currency:'SYP',
+    shipments:[{seller:'seller pilot shop',delivery:50000},{seller:'other pilot shop',delivery:50000}]});
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:{...address,governorate:'Aleppo'},items}),
+    [409,{error:'outside_delivery_area'}]);
   const data={id:crypto.randomUUID(),address,items,delivery:quote.delivery,mode:'test'};
   assert.equal((await request('orders','POST',buyer,data))[0],201);
   assert.equal((await request('orders','POST',buyer,data))[0],200);
+  assert.deepEqual(await request('orders','POST',buyer,{...data,address:{...address,address:'Different street, Building 2'}}),
+    [409,{error:'checkout_conflict'}]);
   const [a]=(await request('seller/dashboard','GET',seller))[1].orders;
   const [b]=(await request('seller/dashboard','GET',other))[1].orders;
   assert.notEqual(a.id,b.id);
   assert.equal(JSON.parse(a.shipping_address).governorate,'Damascus');
   assert.equal((await request('seller/orders/'+a.id,'PATCH',other,{state:'accepted'}))[0],409);
   assert.equal((await request('orders/'+b.id,'PATCH',other,{action:'cancel'}))[0],409);
-  assert.equal((await request('orders/'+b.id,'PATCH',buyer,{action:'cancel'}))[0],200);
-  assert.equal((await request('orders/'+b.id,'PATCH',buyer,{action:'cancel'}))[0],409);
-  for (const state of ['accepted','shipped','completed']) {
-    assert.equal((await request('seller/orders/'+a.id,'PATCH',seller,{state,tracking:'SY-PILOT-001'}))[0],200);
+  for (const [line,merchant] of [[a,seller],[b,other]]) {
+    for (const state of ['accepted','shipped']) {
+      assert.equal((await request('seller/orders/'+line.id,'PATCH',merchant,{state,tracking:'SY-PILOT-001'}))[0],200);
+    }
   }
-  assert.equal((await request('admin','GET',admin))[1].totals.commission,2500);
+  const move=(line,state,actor=admin)=>request('admin/orders/'+line.id,'PATCH',actor,{state,note:'Pilot delivery simulation'});
+  assert.equal((await move(b,'failed',buyer))[0],403);
+  assert.equal((await move(b,'failed'))[0],200);
+  assert.equal((await move(b,'failed'))[0],409);
+  assert.equal((await move(b,'retry'))[0],200);
+  assert.equal((await request('seller/orders/'+b.id,'PATCH',other,{state:'shipped',tracking:'SY-PILOT-002'}))[0],200);
+  for (const [line,merchant] of [[a,seller],[b,other]]) {
+    assert.equal((await request('seller/orders/'+line.id,'PATCH',merchant,{state:'completed'}))[0],200);
+  }
+  assert.equal((await request('admin','GET',admin))[1].totals.commission,5000);
   const history=(await request('orders','GET',buyer))[1];
   assert.equal(history.find(item=>item.id===a.id).tracking,'SY-PILOT-001');
-  assert.equal(history.find(item=>item.id===b.id).fulfillment,'cancelled');
+  assert.equal(history.find(item=>item.id===b.id).fulfillment,'delivered');
   assert.equal((await request('orders/'+a.id,'PATCH',buyer,{action:'return'}))[0],200);
-  assert.equal((await request('seller/orders/'+a.id,'PATCH',seller,{state:'return_approved'}))[0],200);
   assert.equal((await request('seller/orders/'+a.id,'PATCH',seller,{state:'return_approved'}))[0],409);
-  for (const id of listingIds) assert.equal((await request('products/'+id))[1].variants[0].stock,3);
+  const refund={state:'refund',restock:true,note:'Inspected and returned to sellable stock'};
+  assert.equal((await request('admin/orders/'+a.id,'PATCH',admin,refund))[0],200);
+  assert.equal((await request('admin/orders/'+a.id,'PATCH',admin,refund))[0],409);
+  const [inventoryA,inventoryB]=await Promise.all(listingIds.map(async id=>(await request('products/'+id))[1].variants[0].stock));
+  assert.deepEqual([inventoryA,inventoryB],[3,2]);
+  const refundHistory=(await request('orders','GET',buyer))[1];
+  const returned=refundHistory.find(item=>item.id===a.id);
+  assert.equal(returned.refund_amount,25000);
+  assert.ok(returned.refund_recorded_at);
+  assert.equal(Object.hasOwn(returned,'operation_actor'),false);
+  assert.equal(refundHistory.find(item=>item.id===b.id).refund_amount,null);
   const dashboard=(await request('admin','GET',admin))[1];
-  assert.equal(dashboard.totals.commission,0);
+  assert.equal(dashboard.totals.commission,2500);
+  assert.equal(dashboard.audit.filter(entry=>entry.target===a.id&&entry.decision==='return_approved').length,1);
   assert.equal(dashboard.audit.some(entry=>entry.actor===admin[1]&&entry.decision==='approved'),true);
+
+  const lastStock=[{...items[1],quantity:2}];
+  const results=await Promise.all([
+    request('orders','POST',buyer,{...data,id:crypto.randomUUID(),items:lastStock,delivery:50000}),
+    request('orders','POST',['buyer-two','buyer-two@momty.test'],{...data,id:crypto.randomUUID(),items:lastStock,delivery:50000})
+  ]);
+  assert.deepEqual(results.map(([code])=>code).sort(),[201,409]);
+  assert.equal((await request('products/'+listingIds[1]))[1].stock,0);
 });
 
 test('Supabase password registration requires verified email and issues only a server session', async () => {

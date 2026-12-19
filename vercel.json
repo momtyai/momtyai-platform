@@ -1,5 +1,6 @@
 {
   "framework": null,
+  "git": { "deploymentEnabled": { "momty-pilot": false } },
   "buildCommand": "npm run build",
   "rewrites": [
     { "source": "/", "destination": "/api/momty?__momty_path=" },
