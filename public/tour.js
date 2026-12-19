@@ -1,3 +1,4 @@
+import { starterCategories } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 
 // This sandbox has no network access, server privileges or live identity.
@@ -12,6 +13,8 @@ export function createTour(role, storage) {
   const initial={sellers,products,orders:[order(products[0],0),order(products[1],1)],favorites:[products[0].id],agreements:[{id:'tour-agreement',seller_id:sellers[0].id,seller:sellers[0].name,title:'Example seller agreement',body:'Illustrative marketplace agreement for preview only. Not a legal contract.',created_at:timestamp,signed_at:null}],commission:1000,audit:[{kind:'seller',decision:'approved',actor:'staff@example.invalid',target:sellers[0].id,created_at:timestamp,note:'Example review'}]};
   let state=initial;
   try {const saved=JSON.parse(storage.getItem(key));if(saved?.products&&saved?.sellers&&saved?.orders)state=saved;} catch {}
+  state.categories ??= starterCategories.map(item=>({...item}));
+  const categories=()=>[...state.categories].sort((a,b)=>a.sort_order-b.sort_order||a.slug.localeCompare(b.slug));
   const persist=()=>{try{storage.setItem(key,JSON.stringify(state));}catch{}};
   const visible=()=>state.products.filter(p=>p.state==='active'&&state.sellers.some(s=>s.id===p.seller_id&&s.state==='approved'));
   const own=()=>state.sellers.find(s=>s.id==='tour-seller-0');
@@ -23,6 +26,8 @@ export function createTour(role, storage) {
     if (method==='GET') {
       if(path==='me')return {signedIn:true,admin:role==='admin',seller:role==='seller'?own():role==='applicant'?state.sellers.find(s=>s.id==='tour-applicant')||null:null,email:role+'@example.invalid',native:true};
       if(path==='auth/options')return {password:true,google:false,email:false,legacy:false};
+      if(path==='categories')return categories().filter(item=>item.active&&(!item.parent_slug||state.categories.some(parent=>parent.slug===item.parent_slug&&parent.active)));
+      if(path==='admin/categories'&&role==='admin')return categories();
       if(path==='products')return visible();
       if(area==='products')return visible().find(p=>p.id===section)||missing();
       if(path==='stores')return state.sellers.filter(s=>s.state==='approved').map(s=>({...s,slug:s.shop_slug}));
@@ -53,6 +58,18 @@ export function createTour(role, storage) {
     else if(area==='admin'&&role==='admin'){
       if(section==='sellers'){const s=state.sellers.find(s=>s.id===id);if(!s)return missing();s.state=data.state;audit('seller',data.state,id);}
       else if(section==='products'){const p=state.products.find(p=>p.id===id);if(!p)return missing();if(data.state==='approve'){p.state='active';p.review_state='approved';}else if(data.state==='reject'){p.state='draft';p.review_state='rejected';p.review_note=data.note;}else p.state=data.state;audit('product',data.state,id);}
+      else if(section==='categories'){
+        const {name_en,name_ar,sort_order,active,in_navigation}=data;
+        const fields={name_en,name_ar,sort_order,active:Number(active),in_navigation:Number(in_navigation)};
+        if(method==='POST'){
+          if(state.categories.some(item=>item.slug===data.slug)) throw new Error('category_exists');
+          state.categories.push({slug:data.slug,parent_slug:data.parent_slug||null,...fields});
+        }else{
+          const item=state.categories.find(item=>item.slug===id);
+          if(!item)return missing();
+          Object.assign(item,fields);
+        }
+      }
       else if(section==='commission')state.commission=data.bps;
       else if(section==='agreements'){if(method==='POST'){const seller=state.sellers.find(s=>s.id===data.seller_id);state.agreements.push({...data,id:crypto.randomUUID(),seller:seller?.name,created_at:timestamp});}else{const a=state.agreements.find(a=>a.id===id);if(!a)return missing();a.withdrawn_at=timestamp;}}
       else return reject();
