@@ -1,6 +1,9 @@
 import { syria } from '../public/market.js';
 
-const categories = ['newborn', 'feeding', 'bath'];
+const categorySlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const categoryQuery = `SELECT c.* FROM catalog_categories c
+  LEFT JOIN catalog_categories parent ON parent.slug=c.parent_slug`;
+const activeCategory = 'c.active=1 AND (c.parent_slug IS NULL OR parent.active=1)';
 const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
@@ -52,6 +55,18 @@ function integer(value, min, max) {
   return value;
 }
 
+function validCategorySlug(value) {
+  const slug = text(value, 1, 64);
+  if (!categorySlug.test(slug)) fail(400, 'invalid_fields');
+  return slug;
+}
+
+function categoryFields(data) {
+  if (typeof data.active !== 'boolean' || typeof data.in_navigation !== 'boolean') fail(400, 'invalid_fields');
+  return [text(data.name_en, 2, 80), text(data.name_ar, 2, 80), integer(data.sort_order, 0, 9999),
+    Number(data.active), Number(data.in_navigation)];
+}
+
 function productFields(data) {
   const photo = text(data.photo,10,220000);
   const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo);
@@ -59,11 +74,10 @@ function productFields(data) {
   let url;
   try { url = new URL(photo); } catch { fail(400, 'invalid_fields'); }
   if (!uploaded && (url.protocol !== 'https:' || url.username || url.password)) fail(400, 'invalid_fields');
-  if (!categories.includes(data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
-    data.category, url.href, integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data)
+    validCategorySlug(data.category), url.href, integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data)
   ];
 }
 
@@ -380,6 +394,9 @@ async function api(request, env, path) {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: 'momty' });
   }
+  if (method === 'GET' && path === '/api/categories') {
+    return json(await rows(db, categoryQuery + ' WHERE ' + activeCategory + ' ORDER BY c.sort_order,c.slug'));
+  }
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
@@ -418,6 +435,28 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (path === '/api/admin/categories' && method === 'GET') {
+      return json(await rows(db, categoryQuery + ' ORDER BY c.sort_order,c.slug'));
+    }
+    if (path === '/api/admin/categories' && method === 'POST') {
+      const slug = validCategorySlug(data.slug);
+      const parent = data.parent_slug ? validCategorySlug(data.parent_slug) : null;
+      if (parent && !await statement(db, 'SELECT slug FROM catalog_categories WHERE slug=? AND parent_slug IS NULL', parent).first()) {
+        fail(400, 'invalid_category_parent');
+      }
+      const result = await statement(db, `INSERT INTO catalog_categories
+        (slug,parent_slug,name_en,name_ar,sort_order,active,in_navigation) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT (slug) DO NOTHING`, slug,parent,...categoryFields(data)).run();
+      if (!result.meta.changes) fail(409, 'category_exists');
+      return json({slug}, 201);
+    }
+    if (method === 'PATCH' && path.startsWith('/api/admin/categories/')) {
+      const slug = validCategorySlug(path.slice('/api/admin/categories/'.length));
+      const result = await statement(db, `UPDATE catalog_categories SET
+        name_en=?,name_ar=?,sort_order=?,active=?,in_navigation=? WHERE slug=?`, ...categoryFields(data),slug).run();
+      if (!result.meta.changes) fail(404, 'not_found');
+      return json({ok:true});
+    }
     if (method === 'GET' && path === '/api/admin') {
       const [sellers, products, orders, agreements, commission, totals, audit] = await Promise.all([
         rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
@@ -586,8 +625,11 @@ async function api(request, env, path) {
   }
   if (path === '/api/seller/products' && method === 'POST') {
     const id = crypto.randomUUID();
-    await statement(db, `INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency)
-      SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP' FROM sellers WHERE id=? AND state='approved'`, id, ...productFields(data), user.id).run();
+    const result = await statement(db, `INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency)
+      SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP' FROM sellers WHERE id=? AND state='approved'
+      AND EXISTS (${categoryQuery} WHERE c.slug=? AND ${activeCategory})`,
+      id, ...productFields(data), user.id, data.category.trim()).run();
+    if (!result.meta.changes) fail(409, 'category_unavailable');
     return json({ id }, 201);
   }
   const sellerProduct = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)$/i)?.[1];
@@ -604,8 +646,10 @@ async function api(request, env, path) {
         integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
     } else {
       result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
-        state='draft',review_state='draft',review_note='' WHERE id=? AND ${enabled} AND stock=? AND price=?`,
-        ...productFields(data),sellerProduct,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+        state='draft',review_state='draft',review_note='' WHERE id=? AND ${enabled} AND stock=? AND price=?
+        AND (category=? OR EXISTS (${categoryQuery} WHERE c.slug=? AND ${activeCategory}))`,
+        ...productFields(data),sellerProduct,user.id,integer(data.expected_stock,0,100000),
+        integer(data.expected_price,1,1000000000),data.category.trim(),data.category.trim()).run();
     }
     if (!result.meta.changes) fail(409, 'listing_changed');
     return json({ ok: true });

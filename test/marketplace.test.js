@@ -346,3 +346,38 @@ test('Supabase password registration requires verified email and issues only a s
     assert.ok(calls.includes('/auth/v1/user'));
   } finally {globalThis.fetch=previous;}
 });
+
+test('staff-managed categories flow into listings and preserve existing products when disabled', async () => {
+  const request = await setup();
+  const bottles = {slug:'bottles',parent_slug:'feeding',name_en:'Bottles',name_ar:'رضّاعات',
+    sort_order:5,active:true,in_navigation:true};
+  assert.deepEqual((await request('categories'))[1].map(item=>item.slug),['newborn','feeding','bath']);
+  assert.equal((await request('admin/categories','GET',buyer))[0],403);
+  assert.equal((await request('admin/categories','POST',seller,bottles))[0],403);
+  assert.equal((await request('admin/categories','POST',admin,bottles))[0],201);
+  assert.equal((await request('admin/categories','POST',admin,bottles))[0],409);
+  assert.equal((await request('admin/categories','POST',admin,{...bottles,slug:'nipples',parent_slug:'bottles'}))[0],400);
+  assert.equal((await request('categories'))[1][0].name_ar,'رضّاعات');
+
+  await request('seller/register','POST',seller,{name:'Category test shop'});
+  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  const listing = {...product,category:'bottles'};
+  const [created,{id}] = await request('seller/products','POST',seller,listing);
+  assert.equal(created,201);
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'submit'}))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('products/'+id))[1].category,'bottles');
+
+  const parent = (await request('admin/categories','GET',admin))[1].find(item=>item.slug==='feeding');
+  assert.equal((await request('admin/categories/feeding','PATCH',admin,{...parent,active:false,in_navigation:true}))[0],200);
+  assert.deepEqual((await request('categories'))[1].map(item=>item.slug),['newborn','bath']);
+  assert.equal((await request('seller/products','POST',seller,listing))[0],409);
+  assert.equal((await request('products/'+id))[0],200);
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,{...listing,expected_stock:listing.stock,expected_price:listing.price}))[0],200);
+
+  assert.equal((await request('admin/categories/feeding','PATCH',admin,{...parent,active:true,in_navigation:true}))[0],200);
+  assert.equal((await request('admin/categories/bottles','PATCH',admin,{...bottles,name_en:'Baby bottles',in_navigation:false}))[0],200);
+  const updated = (await request('categories'))[1].find(item=>item.slug==='bottles');
+  assert.equal(updated.name_en,'Baby bottles');
+  assert.equal(updated.in_navigation,0);
+});

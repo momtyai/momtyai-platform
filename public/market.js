@@ -1,3 +1,9 @@
+export const starterCategories = [
+  {slug:'newborn',name_en:'Newborn',name_ar:'حديثو الولادة',parent_slug:null,sort_order:10,active:1,in_navigation:1},
+  {slug:'feeding',name_en:'Feeding',name_ar:'الإطعام',parent_slug:null,sort_order:20,active:1,in_navigation:1},
+  {slug:'bath',name_en:'Bath time',name_ar:'وقت الاستحمام',parent_slug:null,sort_order:30,active:1,in_navigation:1}
+];
+
 export const syria = [
  ['Damascus','دمشق'], ['Rif Dimashq','ريف دمشق'], ['Aleppo','حلب'], ['Homs','حمص'], ['Hama','حماة'],
  ['Latakia','اللاذقية'], ['Tartus','طرطوس'], ['Idlib','إدلب'], ['Daraa','درعا'], ['As-Suwayda','السويداء'],

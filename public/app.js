@@ -1,4 +1,4 @@
-import { syria, normalizeSearch, requestedFilters, listingReview, listingDraft } from './market.js';
+import { syria, normalizeSearch, requestedFilters, listingReview, listingDraft, starterCategories } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 
@@ -31,8 +31,12 @@ document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
 const t = (en, ar) => lang === 'ar' ? ar : en;
 const localized = (item, field = 'name') => html(item[field + '_' + lang]);
 const money = (price, currency = 'SYP') => new Intl.NumberFormat(t('en-TR', 'ar'), { style: 'currency', currency }).format(price / 100);
-const categoryNames = { newborn: ['Newborn','حديثو الولادة'], feeding: ['Feeding','الإطعام'], bath: ['Bath time','وقت الاستحمام'] };
-const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
+let categories = starterCategories;
+const roots = () => categories.filter(item => !item.parent_slug);
+const children = slug => categories.filter(item => item.parent_slug === slug);
+const categoryLabel = key => (categories.find(item => item.slug === key) || starterCategories.find(item => item.slug === key))?.['name_' + lang] || key;
+const category = key => html(categoryLabel(key));
+const categoryPath = slug => '/shop?category=' + encodeURIComponent(slug);
 const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
   delivery_failed:['Delivery failed','تعذّر التسليم'],
@@ -46,6 +50,8 @@ const status = value => '<span class="status">' + (states[value] ? t(...states[v
 const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
   bag: '<path d="M5 8h14l1 13H4L5 8Z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/>',
   account: '<circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  heart: '<path d="M12 20S3 15 3 9a4.5 4.5 0 0 1 9-1 4.5 4.5 0 0 1 9 1c0 6-9 11-9 11Z"/>',
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
   newborn: '<path d="M17 11c0 4-5 7.5-5 7.5S7 15 7 11a2.7 2.7 0 0 1 5-1 2.7 2.7 0 0 1 5 1Z"/><circle cx="12" cy="12" r="9"/>',
   feeding: '<path d="M5 3v5a3 3 0 0 0 6 0V3M8 3v17m10-17c-2 3-3 5-3 8h4m0-8v17"/>',
@@ -76,6 +82,9 @@ function errorText(code) {
     weak_password:['Use 8–72 characters for your password.','استخدم ٨–٧٢ حرفًا لكلمة المرور.'],
     auth_request_failed:['The request could not be completed. Try again or contact support.','تعذّر إكمال الطلب. حاول مجدداً أو تواصل مع الدعم.'],
     sign_in_required: ['Sign in to continue.', 'سجّل الدخول للمتابعة.'],
+    category_exists: ['That category URL already exists.','رابط هذا القسم مستخدم بالفعل.'],
+    invalid_category_parent: ['Choose a main category as the parent.','اختر قسماً رئيسياً كقسم أعلى.'],
+    category_unavailable: ['This category is no longer available. Refresh and choose another.','هذا القسم غير متاح. حدّث الصفحة واختر قسماً آخر.'],
     invalid_fields: ['Check the fields and try again.', 'تحقّق من الحقول وحاول مجددًا.'],
     store_exists: ['Your seller account already exists.', 'لديك حساب بائع بالفعل.'],
     store_approval_required: ['Your store needs Momty approval.', 'يحتاج متجرك إلى موافقة مومتي.'],
@@ -130,24 +139,56 @@ function scopeTourLinks(root) {
     if(!form.querySelector('[name=tour]')) {const input=document.createElement('input');input.type='hidden';input.name='tour';input.value=tour;form.append(input);}
   }
 }
+const header = $('#header');
+header.addEventListener('keydown',event=>{
+  if (event.key !== 'Escape') return;
+  const details = event.target.closest('details[open]');
+  if (details) {
+    details.open = false;
+    details.querySelector('summary').focus();
+  }
+});
+document.addEventListener('click',event=>{
+  header.querySelectorAll('details[open]').forEach(menu=>{
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+});
+
 function shell() {
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
   $('.skip').textContent = t('Skip to content','انتقل إلى المحتوى');
-  $('#top').textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
-  $('#header').innerHTML = `${brand}<nav class="nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
-    <a href="/shop">${t('Shop all','تسوّق الكل')}</a>
-    ${Object.keys(categoryNames).map(key => `<a href="/shop?category=${key}">${category(key)}</a>`).join('')}
-    <a href="/stores">${t('Shops','المتاجر')}</a>
-  </nav><div class="tools">
-    <a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>
-    <a class="icon-btn" href="/shop#search" aria-label="${t('Search','بحث')}">${icon('search')}</a>
-    <a class="plain sell-link" href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
-    ${me.admin ? '<a class="plain sell-link" href="/admin">'+t('Staff workspace','مساحة الإدارة')+'</a>' : ''}
-    ${!me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
-    <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
-    <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
-  </div>`;
+  $('#top').hidden = !tour;
+  $('#top').textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : '';
+  const navigation = `<a href="/shop">${t('Shop all','تسوّق الكل')}</a>${roots().filter(item=>item.in_navigation).map(item=>{
+    const subcategories = children(item.slug).filter(child=>child.in_navigation);
+    if (!subcategories.length) return `<a href="${categoryPath(item.slug)}">${category(item.slug)}</a>`;
+    return `<details class="nav-group"><summary>${category(item.slug)}</summary><div class="nav-dropdown">
+      <a href="${categoryPath(item.slug)}">${t('View all','عرض الكل')} · ${category(item.slug)}</a>
+      ${subcategories.map(child=>`<a href="${categoryPath(child.slug)}">${category(child.slug)}</a>`).join('')}
+    </div></details>`;
+  }).join('')}<a href="/stores">${t('Shops','المتاجر')}</a>`;
+  const navLabel = t('Shop categories','أقسام التسوّق');
+  const searchText = t('Search products','ابحث عن المنتجات');
+  const language = t('العربية','English');
+  const languageCode = t('ar','en');
+  $('#header').innerHTML = `${brand}
+    <form class="header-search" action="/shop" method="get" role="search">
+      <input type="hidden" name="lang" value="${lang}">
+      <input type="search" name="q" aria-label="${searchText}" placeholder="${searchText}" maxlength="100" value="${html(route==='/shop' ? pageUrl.searchParams.get('q') : '')}">
+      <button class="icon-btn" aria-label="${t('Search','بحث')}">${icon('search')}</button>
+    </form>
+    <div class="tools">
+      <a class="plain header-language" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${languageCode}" aria-label="${language}">${languageCode.toUpperCase()}</a>
+      <a class="icon-btn" href="${me.signedIn ? '/account' : withLang('/login')}" aria-label="${me.signedIn?t('My account','حسابي'):t('Sign in','دخول')}">${icon('account')}</a>
+      <a class="icon-btn" href="/favorites" aria-label="${t('Favorites','المفضلة')}">${icon('heart')}</a>
+      <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
+    </div>
+    <nav class="nav desktop-nav" aria-label="${navLabel}">${navigation}</nav>
+    <details class="mobile-nav">
+      <summary class="icon-btn" aria-label="${navLabel}">${icon('menu')}</summary>
+      <nav class="mobile-nav-panel" aria-label="${navLabel}">${navigation}</nav>
+    </details>`;
   $('#footer').innerHTML = `${brand}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
@@ -158,8 +199,14 @@ function shell() {
   scopeTourLinks($('#header'));scopeTourLinks($('#footer'));
 }
 
-const categoryOptions = (selected, all = false) => (all ? '<option value="">' + t('All categories','كل الأقسام') + '</option>' : '') + Object.keys(categoryNames)
-  .map(key => `<option value="${key}" ${selected === key ? 'selected' : ''}>${category(key)}</option>`).join('');
+function categoryOptions(selected, all = false) {
+  const first = all ? t('All categories','كل الأقسام') : t('Choose a category','اختر قسماً');
+  const option = (slug,label) => `<option value="${html(slug)}" ${selected === slug ? 'selected' : ''}>${label}</option>`;
+  return option('',first)
+    + roots().flatMap(item => [option(item.slug,category(item.slug)), ...children(item.slug)
+      .map(child=>option(child.slug,category(item.slug)+' / '+category(child.slug)))]).join('')
+    + (selected && !categories.some(item=>item.slug===selected) ? option(selected,category(selected)) : '');
+}
 const empty = text => `<p class="empty">${text}</p>`;
 function cards(products) {
   if (!products.length) return empty(t('No products match this search.','لا توجد منتجات تطابق البحث.'));
@@ -226,7 +273,7 @@ function home() {
       ${button(t('Open a shop','افتح متجرك'), '/seller/signup')}</div></div>
     <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
   </section><nav class="categories" aria-label="${t('Shop by category','تسوّق حسب القسم')}">
-    ${Object.keys(categoryNames).map(key => `<a class="category" href="/shop?category=${key}">${icon(key)}${category(key)}</a>`).join('')}
+    ${roots().filter(item=>item.in_navigation).map(item => `<a class="category" href="${categoryPath(item.slug)}">${category(item.slug)}</a>`).join('')}
   </nav><section class="section">
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
@@ -236,6 +283,7 @@ function home() {
 
 function shop() {
   const selected = pageUrl.searchParams.get('category') || '';
+  const selectedCategories = new Set([selected,...children(selected).map(item=>item.slug)]);
   const q = (pageUrl.searchParams.get('q') || '').trim().slice(0,100);
   const interpreted=requestedFilters(q);
   const selectedAge=pageUrl.searchParams.get('age')||'';
@@ -245,8 +293,8 @@ function shop() {
   const onlyStock=pageUrl.searchParams.get('stock')==='1'||interpreted.inStock||interpreted.interpreted;
   const matchesSearch=item=>{
     const facts=readFacts(item);
-    const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,category(item.category)].join(' '));
-    return (!selected||selected===item.category) && search.includes(interpreted.keyword) &&
+    const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,categoryLabel(item.category)].join(' '));
+    return (!selected||selectedCategories.has(item.category)) && search.includes(interpreted.keyword) &&
       (age===null||facts.age_months===age) && (max===null||(item.currency==='SYP'&&item.price<=max*100)) &&
       (!onlyStock||item.stock>0);
   };
@@ -489,7 +537,7 @@ function productForm(item) {
       ${field('name_ar',t('Product name in Arabic','اسم المنتج بالعربية'),120)}
       ${field('description_en',t('Description in English','الوصف بالإنجليزية'),2400,true)}
       ${field('description_ar',t('Description in Arabic','الوصف بالعربية'),2400,true)}
-      <label>${t('Category','القسم')}<select name="category">${categoryOptions(item?.category)}</select></label>
+      <label>${t('Category','القسم')}<select name="category" required>${categoryOptions(item?.category)}</select></label>
       <label>${t('Upload product photo','ارفع صورة المنتج')}<input name="upload" type="file" accept="image/jpeg,image/png,image/webp"></label>
       <label>${t('Or use an HTTPS image URL','أو استخدم رابط صورة HTTPS')}<input name="photo" type="url" maxlength="900" value="${item?.photo.startsWith('https:')?html(item.photo):''}"></label>
       ${item?.photo.startsWith('data:')?`<input name="old_photo" type="hidden" value="${html(item.photo)}">`:''}
@@ -631,17 +679,48 @@ async function sellerPage() {
   return workspace(title,html(me.seller.name),tabs('/seller',labels,selected) + content + (selected==='overview'&&approved?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
 }
 
+function categoryManager(items) {
+  const fields = item => `<div class="fields">
+    <label>${t('English name','الاسم بالإنجليزية')}<input name="name_en" lang="en" dir="ltr" minlength="2" maxlength="80" value="${html(item.name_en)}" required></label>
+    <label>${t('Arabic name','الاسم بالعربية')}<input name="name_ar" lang="ar" dir="rtl" minlength="2" maxlength="80" value="${html(item.name_ar)}" required></label>
+    <label>${t('Sort order','الترتيب')}<input type="number" name="sort_order" min="0" max="9999" value="${item.sort_order ?? 0}" required></label>
+  </div><div class="actions">
+    <label class="check"><input type="checkbox" name="active" ${item.active ? 'checked' : ''}>${t('Active','مفعّل')}</label>
+    <label class="check"><input type="checkbox" name="in_navigation" ${item.in_navigation ? 'checked' : ''}>${t('Show in storefront menu','أظهره في قائمة المتجر')}</label>
+  </div>`;
+  const name = item => localized(item);
+  const add = `<form data-form="category"><div class="fields">
+    <label>${t('URL slug','معرّف الرابط')}<input name="slug" dir="ltr" autocapitalize="off" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="bottles" required></label>
+    <label>${t('Parent category','القسم الأعلى')}<select name="parent_slug"><option value="">${t('None (main category)','بدون (قسم رئيسي)')}</option>
+       ${items.filter(item=>!item.parent_slug).map(item=>`<option value="${html(item.slug)}">${name(item)}</option>`).join('')}
+    </select></label></div>${fields({active:1,in_navigation:1,sort_order:10})}
+    <button class="btn primary">${t('Create category','أنشئ قسماً')}</button></form>`;
+  const existing = items.map(item=>{
+    const parent = items.find(option=>option.slug===item.parent_slug);
+    const title = parent ? name(parent)+' / '+name(item) : name(item);
+    return `<details class="category-editor"><summary>${title} <span class="status">${item.active && (!parent || parent.active) ? t('Active','مفعّل') : t('Inactive','غير مفعّل')}</span></summary>
+      <form data-form="category" data-slug="${html(item.slug)}">${fields(item)}
+      <button class="btn primary">${t('Save category','احفظ القسم')}</button></form></details>`;
+  }).join('');
+  return panel(t('Add a category','إضافة قسم'),add) + panel(t('Manage categories','إدارة الأقسام'),
+    `<p class="muted">${t('Inactive categories disappear from navigation and new listing choices. Existing products stay published and can be reassigned.','الأقسام غير المفعّلة تختفي من القائمة ومن خيارات المنتجات الجديدة. تظلّ منتجاتها المنشورة متاحة ويمكن نقلها لقسم آخر.')}</p>`+existing);
+}
+
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
   if (!me.signedIn) return workspace(title,hint,signInPanel(withLang('/admin')));
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
-  const {sellers,products,orders,agreements,commission,totals,audit} = await api('admin');
   const labels = {overview:t('Overview','نظرة عامة'),sellers:t('Seller applications','طلبات البائعين'),
-    products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),
+    products:t('Product approvals','مراجعة المنتجات'),categories:t('Product categories','أقسام المنتجات'),orders:t('Orders','الطلبات'),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
+  if (selected === 'categories') {
+    const items = await api('admin/categories');
+    return workspace(title,'',tabs('/admin',labels,selected)+categoryManager(items));
+  }
+  const {sellers,products,orders,agreements,commission,totals,audit} = await api('admin');
   let content;
   if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
@@ -925,6 +1004,14 @@ main.addEventListener('submit', event => {
       case 'reject':
         await api('admin/products/'+form.dataset.id,'PATCH',{state:'reject',note:fields.note,revision:Number(form.dataset.revision)});
         break;
+      case 'category': {
+        const slug = form.dataset.slug;
+        await api('admin/categories'+(slug ? '/'+encodeURIComponent(slug) : ''),slug ? 'PATCH' : 'POST',{
+          ...fields,sort_order:Number(fields.sort_order),active:fields.active==='on',in_navigation:fields.in_navigation==='on'
+        });
+        categories = await api('categories');
+        break;
+      }
       case 'commission':
         await api('admin/commission','PATCH',{bps:Math.round(Number(fields.rate)*100)});
         break;
@@ -1012,7 +1099,10 @@ async function start() {
   shell();
   main.innerHTML = `<p class="notice">${t('Loading…','جارٍ التحميل…')}</p>`;
   try {
-    const tasks = [api('me').then(value => { me = value; }).catch(() => {})];
+    const tasks = [
+      api('me').then(value => { me = value; }).catch(() => {}),
+      api('categories').then(value => { categories = value; }).catch(() => {})
+    ];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
       throw new Error('catalog_unavailable');
     }));
