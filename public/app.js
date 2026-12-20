@@ -14,6 +14,12 @@ const tourPath = path => {
   return url.pathname+url.search+url.hash;
 };
 const route = pageUrl.pathname.replace(/\/$/, '') || '/';
+const authPage = route === '/login' || route === '/signup';
+const requestedDestination = pageUrl.searchParams.get('next') || '';
+const authDestination = /^\/(account|favorites|orders|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
+const workspaceRoute = (authPage ? authDestination : route).split('?')[0];
+const workspacePath = workspaceRoute === '/admin' ? '/admin'
+  : workspaceRoute === '/seller' || workspaceRoute === '/seller/signup' ? '/seller' : '';
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -51,7 +57,7 @@ const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
   feeding: '<path d="M5 3v5a3 3 0 0 0 6 0V3M8 3v17m10-17c-2 3-3 5-3 8h4m0-8v17"/>',
   bath: '<path d="M3 12h18v2a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5Zm4 7-1 2m11-2 1 2M6 12V6a3 3 0 0 1 6 0"/>'
 })[name] + '</svg>';
-const brand = '<a class="brand" href="/" aria-label="Momty"><img src="/assets/mark.png" alt=""><img src="/assets/word.png" alt="Momty"></a>';
+const brand = (href = '/') => `<a class="brand" href="${href}" aria-label="Momty"><img src="/assets/mark.png" alt=""><img src="/assets/word.png" alt="Momty"></a>`;
 let me = { signedIn: false };
 let bag = read('momty-market-bag', []);
 if (!Array.isArray(bag)) bag = [];
@@ -133,14 +139,29 @@ function scopeTourLinks(root) {
 function shell() {
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
+  const header = $('#header');
+  const footer = $('#footer');
+  const top = $('#top');
+  const languageLink = `<a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>`;
+  const logout = me.signedIn ? `<button type="button" class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : '';
   $('.skip').textContent = t('Skip to content','انتقل إلى المحتوى');
-  $('#top').textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
-  $('#header').innerHTML = `${brand}<nav class="nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
+  top.hidden = Boolean(workspacePath && !tour);
+  top.textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
+  header.classList.toggle('workspace-bar', Boolean(workspacePath));
+  if (workspacePath) {
+    const label = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة') : t('Seller center','مركز البائع');
+    header.innerHTML = `<div class="workspace-brand">${brand(workspacePath)}<span>${label}</span></div>
+      <div class="tools">${languageLink}${logout}</div>`;
+    footer.innerHTML = `<small>Momty · ${label}</small>`;
+    scopeTourLinks(header);
+    return;
+  }
+  header.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
     <a href="/shop">${t('Shop all','تسوّق الكل')}</a>
     ${Object.keys(categoryNames).map(key => `<a href="/shop?category=${key}">${category(key)}</a>`).join('')}
     <a href="/stores">${t('Shops','المتاجر')}</a>
   </nav><div class="tools">
-    <a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>
+    ${languageLink}
     <a class="icon-btn" href="/shop#search" aria-label="${t('Search','بحث')}">${icon('search')}</a>
     <a class="plain sell-link" href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
     ${me.admin ? '<a class="plain sell-link" href="/admin">'+t('Staff workspace','مساحة الإدارة')+'</a>' : ''}
@@ -148,14 +169,15 @@ function shell() {
     <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
     <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
   </div>`;
-  $('#footer').innerHTML = `${brand}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
+  footer.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
     <a href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
-    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a><button class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
+    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a>${logout}` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
     ${me.admin ? `<a href="/admin">${t('Staff workspace','مساحة فريق مومتي')}</a>` : ''}
   </nav>`;
-  scopeTourLinks($('#header'));scopeTourLinks($('#footer'));
+  scopeTourLinks(header);
+  scopeTourLinks(footer);
 }
 
 const categoryOptions = (selected, all = false) => (all ? '<option value="">' + t('All categories','كل الأقسام') + '</option>' : '') + Object.keys(categoryNames)
@@ -314,8 +336,7 @@ const signInPanel = (returnTo = withLang('/account'), label = t('Sign in','سج�
 async function loginPage(signup = false) {
   const opts = await api('auth/options');
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
-  const next = pageUrl.searchParams.get('next') || withLang('/account');
-  const destination = /^\/(account|favorites|orders|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(next) ? next : withLang('/account');
+  const destination = authDestination || withLang('/account');
   const title = signup ? t('Create a Momty account','أنشئ حساب مومتي') : t('Sign in to Momty','سجّل الدخول إلى مومتي');
   if (token && /^[\w-]{43}$/.test(token)) return workspace(title,t('Confirm to sign in.','أكّد تسجيل الدخول.'),
     panel(t('Verify your email','تحقّق من بريدك الإلكتروني'),`<form data-form="verify-auth" data-token="${html(token)}"><button class="btn primary">${t('Confirm sign-in','أكّد تسجيل الدخول')}</button></form>`));
@@ -331,7 +352,7 @@ async function loginPage(signup = false) {
       <label class="field">${t('Password','كلمة المرور')}<input name="password" type="password" autocomplete="${signup?'new-password':'current-password'}" minlength="8" maxlength="72" required></label>
       ${signup?`<label class="field">${t('Confirm password','أكّد كلمة المرور')}<input name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label><p class="muted">${t('Verify your email before your first sign-in.','أكّد بريدك الإلكتروني قبل تسجيل دخولك الأول.')}</p>`:''}
       <button class="btn primary auth-submit">${signup?t('Create account','إنشاء حساب'):t('Sign in','تسجيل الدخول')}</button>
-      ${signup?'':`<a class="link" href="/login?recover=1&lang=${lang}">${t('Forgot password?','نسيت كلمة المرور؟')}</a>`}
+      ${signup?'':`<a class="link" href="/login?recover=1&lang=${lang}&next=${encodeURIComponent(destination)}">${t('Forgot password?','نسيت كلمة المرور؟')}</a>`}
     </form>`;
   const email = opts.email ? `<form data-form="email-auth" data-next="${html(destination)}">
     <label class="field">${t('Email address','البريد الإلكتروني')}<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
@@ -340,12 +361,17 @@ async function loginPage(signup = false) {
   const legacy = opts.legacy ? button(t('Use existing ChatGPT access','استخدم دخول ChatGPT الحالي'),signin(destination),false,'target="_top"') : '';
   const error = pageUrl.searchParams.has('auth_error') ? '<p class="notice">'+t('Google sign-in did not finish. Try again or use your email.','لم يكتمل تسجيل الدخول بحساب Google. حاول مجددًا أو استخدم بريدك.')+'</p>' : '';
   const verification = fragment.get('type')==='signup' ? '<p class="notice">'+t('Email confirmation returned. Sign in with your password.','تم تأكيد البريد. سجّل الدخول بكلمة المرور.')+'</p>' : '';
-  return `<section class="auth-layout"><div class="auth-image"><img src="/assets/hero.webp" alt=""><div><h2>${t('Welcome to Momty','أهلاً بك في مومتي')}</h2><p>${t('A place for parents, little ones and local sellers.','مكان للأهل والصغار والبائعين المحليين.')}</p></div></div><div class="auth-card">
+  const intro = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة')
+    : workspacePath === '/seller' ? t('Seller center','مركز البائع') : t('Welcome to Momty','أهلاً بك في مومتي');
+  const accountLinks = signup
+    ? t('Already have an account?','لديك حساب بالفعل؟') + ' <a class="link" href="' + html(authLink) + '">' + t('Sign in','سجّل الدخول') + '</a>'
+    : t('New to Momty?','جديد على مومتي؟') + ' <a class="link" href="' + html(authLink) + '">' + t('Create an account','أنشئ حسابًا') + '</a>';
+  return `<section class="auth-layout"><div class="auth-image"><img src="/assets/hero.webp" alt=""><div><h2>${intro}</h2></div></div><div class="auth-card">
     <h1>${recoveryToken?t('Choose a new password','اختر كلمة مرور جديدة'):recovery?t('Recover your account','استعد حسابك'):title}</h1>
     ${error}${verification}${opts.password?form:'<p class="notice">'+t('Email and password registration is not available in this deployment yet.','التسجيل بالبريد وكلمة المرور غير متاح في هذه النسخة بعد.')+'</p>'}
     <div class="actions auth-actions">${!recovery&&!recoveryToken?google+legacy:''}</div>${!recovery&&!recoveryToken?email:''}
-    <p>${recovery||recoveryToken?button(t('Back to sign in','العودة لتسجيل الدخول'),'/login'):signup?t('Already have an account?','لديك حساب بالفعل؟')+' <a class="link" href="'+html(authLink)+'">'+t('Sign in','سجّل الدخول')+'</a>':t('New to Momty?','جديد على مومتي؟')+' <a class="link" href="'+html(authLink)+'">'+t('Create an account','أنشئ حسابًا')+'</a>'}</p>
-    <a class="link" href="/seller/signup">${t('Interested in selling?','هل تريد البيع؟')}</a>
+    ${recovery||recoveryToken?`<p>${signInPanel(destination,t('Back to sign in','العودة لتسجيل الدخول'))}</p>`:workspacePath==='/admin'?'':`<p>${accountLinks}</p>`}
+    ${workspacePath?'':`<a class="link" href="/seller/signup">${t('Interested in selling?','هل تريد البيع؟')}</a>`}
   </div></section>`;
 
 }
@@ -649,7 +675,7 @@ async function adminPage() {
       return `<li><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
         <div class="actions">${status(seller.state)}${seller.state === 'approved' ? action(t('Suspend','إيقاف'),path,'suspended')
           : action(t('Approve','موافقة'),path,'approved')}</div></li>`;
-    })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p>${button(t('Open seller sign-up','عرض تسجيل البائعين'),'/seller/signup',true)}</div>`;
+    })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p></div>`;
     content = panel(labels.sellers,queue);
   } else if (selected === 'products') {
     const queue = products.length ? list(products.map(item => {
@@ -978,7 +1004,7 @@ document.addEventListener('click', event => {
     if (control.hasAttribute('data-logout')) {
       if(tour){location.assign('/tour');return;}
       const result = await api('auth/logout','POST',{});
-      const next = route === '/admin' ? withLang('/admin') : withLang('/');
+      const next = withLang(workspacePath || '/');
       location.assign(result.legacy ? signout(next) : next);
     } else if (control.dataset.favorite) {
       await api('favorites/'+control.dataset.favorite,'PATCH',{saved:control.dataset.saved!=='true'});
@@ -1022,7 +1048,7 @@ async function start() {
     if (location.hash === '#product-editor') $('#product-editor')?.scrollIntoView();
   } catch (error) {
     main.removeAttribute('aria-busy');
-    const recovery = error.message === 'catalog_unavailable'
+    const recovery = workspacePath || error.message === 'catalog_unavailable'
       ? button(t('Try again','حاول مجددًا'), pageUrl.pathname + pageUrl.search, true)
       : button(t('Return to the shop','العودة إلى المتجر'),'/shop');
     main.innerHTML = workspace(t('Momty','مومتي'), errorText(error.message), recovery);
