@@ -17,7 +17,7 @@ const tourPath = path => {
 const route = pageUrl.pathname.replace(/\/$/, '') || '/';
 const authPage = route === '/login' || route === '/signup';
 const requestedDestination = pageUrl.searchParams.get('next') || '';
-const authDestination = /^\/(account|favorites|orders|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
+const authDestination = /^\/(account|favorites|orders|notifications|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
 const workspaceRoute = (authPage ? authDestination : route).split('?')[0];
 const workspacePath = workspaceRoute === '/admin' ? '/admin'
   : workspaceRoute === '/seller' || workspaceRoute === '/seller/signup' ? '/seller' : '';
@@ -53,6 +53,7 @@ const status = value => '<span class="status">' + (states[value] ? t(...states[v
 const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
   bag: '<path d="M5 8h14l1 13H4L5 8Z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/>',
   account: '<circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
   heart: '<path d="M12 20.5 4.2 13a4.8 4.8 0 0 1 6.8-6.8l1 1 1-1a4.8 4.8 0 0 1 6.8 6.8Z"/>',
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
   newborn: '<path d="M17 11c0 4-5 7.5-5 7.5S7 15 7 11a2.7 2.7 0 0 1 5-1 2.7 2.7 0 0 1 5 1Z"/><circle cx="12" cy="12" r="9"/>',
@@ -61,6 +62,7 @@ const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
 })[name] + '</svg>';
 const brand = (href = '/') => `<a class="brand" href="${href}" aria-label="Momty"><img src="/assets/mark.png" alt=""><img src="/assets/word.png" alt="Momty"></a>`;
 let me = { signedIn: false };
+let unreadNotifications = 0;
 const favoriteIds = new Set();
 let reviewData;
 let reviewPage = 1;
@@ -144,6 +146,32 @@ function scopeTourLinks(root) {
     if(!form.querySelector('[name=tour]')) {const input=document.createElement('input');input.type='hidden';input.name='tour';input.value=tour;form.append(input);}
   }
 }
+function notificationLabel() {
+  const label=t('Notifications','الإشعارات');
+  return unreadNotifications ? label+' · '+unreadNotifications+' '+t('unread','غير مقروءة') : label;
+}
+
+function notificationBell() {
+  return me.signedIn && !tour
+    ? `<a class="icon-btn notification-bell" href="${withLang('/notifications')}" aria-label="${notificationLabel()}">
+      ${icon('bell')}<span class="count" aria-hidden="true" ${unreadNotifications?'':'hidden'}>${unreadNotifications>99?'99+':unreadNotifications}</span></a>` : '';
+}
+
+function setNotificationCount(unread) {
+  unreadNotifications = Number(unread)||0;
+  const bell=$('.notification-bell');
+  if (!bell) return;
+  bell.setAttribute('aria-label',notificationLabel());
+  const badge=bell.querySelector('.count');
+  badge.hidden=!unreadNotifications;
+  badge.textContent=unreadNotifications>99?'99+':unreadNotifications;
+}
+
+async function refreshNotificationCount() {
+  if (document.hidden || !me.signedIn || tour || route==='/notifications') return;
+  try { setNotificationCount((await api('notifications?count=1')).unread); } catch { /* Keep the last count. */ }
+}
+
 function shell() {
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
@@ -159,7 +187,7 @@ function shell() {
   if (workspacePath) {
     const label = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة') : t('Seller center','مركز البائع');
     header.innerHTML = `<div class="workspace-brand">${brand(workspacePath)}<span>${label}</span></div>
-      <div class="tools">${languageLink}${logout}</div>`;
+      <div class="tools">${languageLink}${notificationBell()}${logout}</div>`;
     footer.innerHTML = `<small>Momty · ${label}</small>`;
     scopeTourLinks(header);
     return;
@@ -170,6 +198,7 @@ function shell() {
     <a href="/stores">${t('Shops','المتاجر')}</a>
   </nav><div class="tools">
     ${languageLink}
+    ${notificationBell()}
     <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
     <a class="plain sell-link" href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
     ${me.admin ? '<a class="plain sell-link" href="/admin">'+t('Staff workspace','مساحة الإدارة')+'</a>' : ''}
@@ -599,7 +628,7 @@ async function historyWorkspace(mode, demoOrders) {
         : states[event.decision] ? t(...states[event.decision]) : html(event.decision);
       return `<li><time>${orderDate(event.created_at)}</time> · ${label}</li>`;
     }).join('');
-    return `<section class="panel order-record">
+    return `<section class="panel order-record" id="notice-order-${html(id)}">
       <div class="heading-row"><h3><a class="link" href="${html(historyLink(new URLSearchParams({ref:id})))}">${t('Order','الطلب')} #${html(id.slice(0,8))}</a></h3><time>${orderDate(first.created_at)}</time></div>
       ${mode==='admin'?'<p>'+t('Buyer email','بريد المشتري')+' · '+html(first.buyer_email)+'</p>':''}
       ${orderRows(lines.map(line=>mode==='admin'?{...line,buyer_email:null}:line),mode)}
@@ -780,7 +809,7 @@ function listingStatus(item) {
 }
 
 function agreementsList(agreements, admin = false) {
-  return list(agreements.map(record => `<li class="agreement"><div>
+  return list(agreements.map(record => `<li class="agreement" id="notice-agreement-${html(record.id)}"><div>
     <strong>${html(record.title)}</strong>
     ${admin ? `<small>${html(record.seller)}</small>` : ''}
     <small>${html(record.created_at)}</small>
@@ -826,7 +855,7 @@ async function sellerPage() {
       ${button(t('View public shop','عرض صفحة المتجر'),storePath(me.seller.shop_slug))}
     </form>`);
   } else {
-    const {products,orders,variants} = await api('seller/dashboard');
+    const {products,orders,variants} = await api(focusedApi('seller/dashboard'));
     if (selected === 'new') {content=productForm();}
     else if (selected === 'listings') {
       const edit = products.find(item => item.id === pageUrl.searchParams.get('edit') && item.state !== 'hidden');
@@ -838,7 +867,7 @@ async function sellerPage() {
         const buttons = item.state === 'hidden' ? '' : button(t('Edit','تعديل'),tabLink('/seller','listings') + '&edit='+item.id+'#product-editor') +
           (item.state === 'active' || item.review_state === 'pending' ? action(t('Move to draft','أعد إلى المسودة'),path,'draft',item.review_revision)
             : action(t('Submit for approval','أرسل للمراجعة'),path,'submit',item.review_revision));
-        return `<li><div><strong>${localized(item)}</strong><small>${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
+        return `<li id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
           <div class="actions">${listingStatus(item)}${buttons}</div></li>`;
       })));
     } else if (selected === 'inventory') {
@@ -874,7 +903,7 @@ async function adminPage() {
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
   if (!me.signedIn) return workspace(title,hint,signInPanel(withLang('/admin')));
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
-  const {sellers,products,orders,agreements,commission,totals,audit,variants} = await api('admin');
+  const {sellers,products,orders,agreements,commission,totals,audit,variants} = await api(focusedApi('admin'));
   const labels = {overview:t('Overview','نظرة عامة'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
@@ -884,7 +913,7 @@ async function adminPage() {
   if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
-      return `<li><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
+      return `<li id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
         <div class="actions">${status(seller.state)}${seller.state === 'approved' ? action(t('Suspend','إيقاف'),path,'suspended')
           : action(t('Approve','موافقة'),path,'approved')}</div></li>`;
     })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p></div>`;
@@ -897,8 +926,8 @@ async function adminPage() {
       const options=(variants||[]).filter(option=>option.product_id===item.id);
       const warning=listingReview(readFacts(item),item.description_en+' '+item.description_ar);
       const fieldLabels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care','العناية'),age_months:t('age','العمر')};
-      return `<li class="moderation-item"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>
-        <details><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
+      return `<li class="moderation-item" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>
+        <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
           ${photos.length<3&&!tour?`<p class="notice">${t('Three photos are required before approval.','الموافقة تتطلب ثلاث صور للمنتج.')}</p>`:''}
           ${options.length?`<ul>${options.map(option=>`<li>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</li>`).join('')}</ul>`:''}
@@ -951,7 +980,8 @@ async function myOrders() {
   const title = t('Purchase history','سجل المشتريات');
   const copy = t('See your order requests and each seller’s progress.','تابع طلبات الشراء وحالة كل بائع.');
   if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/orders')));
-  const orders = await api('orders');
+  const ref = pageUrl.searchParams.get('ref');
+  const orders = await api('orders'+(ref&&!tour?'?ref='+encodeURIComponent(ref):''));
   const groups = new Map();
   for (const item of orders) {
     if (!groups.has(item.order_id)) groups.set(item.order_id,[]);
@@ -965,9 +995,79 @@ async function myOrders() {
     }
     const content=[...shipments.values()].map(lines=>`<section class="order-shipment">
       <h3>${t('Shipment from','شحنة من')} ${html(lines[0].seller)}</h3>${orderRows(lines,'buyer')}</section>`).join('');
-    return panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),content);
+    return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),content)}</section>`;
   }).join('');
   return workspace(title,copy,history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
+}
+
+const notificationMessages = {
+  admin_store_review:['New shop application','طلب متجر جديد للمراجعة'],
+  admin_product_review:['Listing submitted for review','منتج بانتظار المراجعة'],
+  admin_order_new:['New order request','طلب شراء جديد'],
+  admin_cancellation_requested:['Cancellation request needs attention','طلب إلغاء يحتاج متابعة'],
+  admin_agreement_signed:['Seller signed an agreement','البائع وقّع اتفاقية'],
+  seller_store_approved:['Your shop was approved','تمت الموافقة على متجرك'],
+  seller_store_suspended:['Your shop was suspended','تم إيقاف متجرك'],
+  seller_product_approved:['Your listing was approved','تمت الموافقة على منتجك'],
+  seller_product_rejected:['Your listing needs changes','منتجك يحتاج تعديلات'],
+  seller_agreement_requested:['An agreement needs your signature','اتفاقية بانتظار توقيعك'],
+  seller_order_new:['New order for your shop','طلب جديد لمتجرك'],
+  seller_order_cancelled:['An order item was cancelled','تم إلغاء عنصر من الطلب'],
+  seller_return_requested:['New return request','طلب إرجاع جديد'],
+  buyer_order_received:['Your order request was received','تم استلام طلبك'],
+  buyer_order_preparing:['The seller is preparing your order','البائع عم يجهّز طلبك'],
+  buyer_order_accepted:['The seller accepted your order','البائع وافق على طلبك'],
+  buyer_order_shipped:['Your order was shipped','تم شحن طلبك'],
+  buyer_order_delivered:['Your order was delivered','تم تسليم طلبك'],
+  buyer_order_completed:['Your order was completed','اكتمل طلبك'],
+  buyer_order_cancelled:['An item in your order was cancelled','تم إلغاء عنصر من طلبك'],
+  buyer_order_declined:['The seller declined an item','البائع رفض عنصرًا من طلبك'],
+  buyer_order_delivery_failed:['Delivery needs follow-up','توصيل طلبك يحتاج متابعة'],
+  buyer_return_approved:['Your return was approved','تمت الموافقة على الإرجاع'],
+  buyer_return_rejected:['Your return was declined','تم رفض طلب الإرجاع']
+};
+
+function focusedApi(path) {
+  const focus=pageUrl.searchParams.get('focus');
+  return focus&&!tour ? path+'?focus='+encodeURIComponent(focus) : path;
+}
+
+function notificationDestination(item) {
+  const {kind,target_id:target}=item;
+  const id=encodeURIComponent(target);
+  const order='#notice-order-'+id;
+  if (kind.startsWith('buyer_')) return withLang('/orders')+'&ref='+id+order;
+  if (kind.startsWith('admin_order_') || kind==='admin_cancellation_requested') return tabLink('/admin','orders')+'&ref='+id+order;
+  if (kind.startsWith('seller_order_') || kind.startsWith('seller_return_')) return tabLink('/seller','orders')+'&ref='+id+order;
+  if (kind.startsWith('admin_product_')) return tabLink('/admin','products')+'&focus='+id+'#notice-product-'+id;
+  if (kind.startsWith('seller_product_')) return tabLink('/seller','listings')+'&focus='+id+'#notice-product-'+id;
+  if (kind.startsWith('admin_store_')) return tabLink('/admin','sellers')+'&focus='+id+'#notice-store-'+id;
+  if (kind.startsWith('seller_store_')) return tabLink('/seller','overview');
+  if (kind.includes('_agreement_')) return tabLink(kind.startsWith('admin_')?'/admin':'/seller','agreements')+'&focus='+id+'#notice-agreement-'+id;
+  return withLang('/notifications');
+}
+
+async function notificationsPage() {
+  const title=t('Notifications','الإشعارات');
+  const copy='';
+  if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/notifications')));
+  const page=Math.max(1,Math.min(1000,Number.parseInt(pageUrl.searchParams.get('page'),10)||1));
+  const {items,unread,has_next}=await api('notifications?page='+page);
+  setNotificationCount(unread);
+  const rows=items.map(item=>{
+    const label=notificationMessages[item.kind]||[ 'Marketplace update','تحديث من مومتي'];
+    const href=notificationDestination(item);
+    return `<li class="${item.is_read?'':'unread'}"><a href="${html(href)}" data-notification="${html(item.id)}" data-unread="${!item.is_read}">
+      <strong>${t(...label)}</strong>
+      ${item.is_read?'':`<span class="status">${t('Unread','غير مقروء')}</span>`}
+      <time>${orderDate(item.created_at)}</time></a></li>`;
+  });
+  const pager=(page>1||has_next)?`<nav class="actions" aria-label="${title}">
+    ${page>1?button(t('Previous','السابق'),withLang('/notifications')+'&page='+(page-1)):''}
+    ${has_next?button(t('Next','التالي'),withLang('/notifications')+'&page='+(page+1)):''}</nav>`:'';
+  return workspace(title,copy,`<div class="panel notification-inbox">
+    ${unread?`<div class="actions"><button type="button" class="btn small" data-notifications-read-all>${t('Mark all as read','علّم الكل كمقروء')}</button></div>`:''}
+    ${rows.length?`<ul class="notification-list">${rows.join('')}</ul>`:empty(t('No notifications yet.','لا توجد إشعارات بعد.'))}${pager}</div>`);
 }
 
 let currentProduct;
@@ -995,6 +1095,7 @@ async function render() {
   else if (route === '/seller') content = await sellerPage();
   else if (route === '/admin') content = await adminPage();
   else if (route === '/orders') content = await myOrders();
+  else if (route === '/notifications') content = await notificationsPage();
   else if (route.startsWith('/product/')) {
     const id = route.split('/')[2];
     currentProduct = publicDemos && demoProducts.find(product => product.id === id);
@@ -1295,7 +1396,15 @@ document.addEventListener('click', event => {
     message.textContent=t('Empty descriptions were drafted from your facts. Review and edit before saving.','تمت تعبئة الأوصاف الفارغة من بياناتك. راجعها وعدّلها قبل الحفظ.');
     return;
   }
-  const control = event.target.closest('[data-action],[data-remove],[data-favorite],[data-logout],[data-quick-add],[data-review-page],#refresh-bag');
+  const notice=event.target.closest('a[data-notification]');
+  if (notice) {
+    if (notice.dataset.unread==='true' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      api('notifications','PATCH',{id:notice.dataset.notification}).catch(()=>{}).finally(()=>location.assign(notice.href));
+    }
+    return;
+  }
+  const control = event.target.closest('[data-action],[data-remove],[data-favorite],[data-logout],[data-quick-add],[data-review-page],[data-notifications-read-all],#refresh-bag');
   if (!control) return;
   update(control, async () => {
     if (control.hasAttribute('data-logout')) {
@@ -1303,6 +1412,9 @@ document.addEventListener('click', event => {
       const result = await api('auth/logout','POST',{});
       const next = withLang(workspacePath || '/');
       location.assign(result.legacy ? signout(next) : next);
+    } else if (control.hasAttribute('data-notifications-read-all')) {
+      await api('notifications','PATCH',{all:true});
+      await render();
     } else if (control.dataset.favorite) {
       const id=control.dataset.favorite;
       const saved=!favoriteIds.has(id);
@@ -1366,6 +1478,16 @@ async function start() {
       for (const id of await api('favorite-ids').catch(()=>[])) favoriteIds.add(id);
     }
     await render();
+    if (me.signedIn && !tour && route!=='/notifications') {
+      refreshNotificationCount();
+      setInterval(refreshNotificationCount,45000);
+      document.addEventListener('visibilitychange',refreshNotificationCount);
+    }
+    if (location.hash.startsWith('#notice-')) {
+      let target;
+      try { target=document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch {}
+      target?.scrollIntoView({block:'center'});
+    }
     if (location.hash === '#search') $('.header-search input[type=search]')?.focus();
     if (['#reviews','#buy'].includes(location.hash)) $(location.hash)?.scrollIntoView();
     if (location.hash === '#product-editor' || location.hash.startsWith('#inventory-')) {

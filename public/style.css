@@ -243,3 +243,13 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
 .reviews-list p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width:700px) { .header-search { grid-row: 3; } }
+
+.notification-bell { flex: none; }
+.notification-bell .count[hidden] { display: none; }
+.notification-list { list-style: none; padding: 0; margin-block: 10px; }
+.notification-list li { border-block-end: 1px solid var(--line); }
+.notification-list a { display: flex; flex-wrap: wrap; align-items: center; min-height: 46px; gap: 8px 14px; padding: 12px; }
+.notification-list a:hover, .notification-list a:focus-visible, .notification-list .unread { background: var(--soft); }
+.notification-list time { margin-inline-start: auto; color: var(--muted); font-size: .85rem; }
+[id^="notice-"]:target { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+@media (max-width: 480px) { .notification-list time { flex-basis: 100%; margin-inline-start: 0; } }

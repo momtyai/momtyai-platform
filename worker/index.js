@@ -221,7 +221,7 @@ function accountPassword(value) {
 const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOOGLE_CLIENT_SECRET);
 
 function authDestination(value) {
-  if (typeof value !== 'string' || !/^\/(account|favorites|orders|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
+  if (typeof value !== 'string' || !/^\/(account|favorites|orders|notifications|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
   return value;
 }
 
@@ -515,18 +515,42 @@ async function api(request, env, path) {
     fail(405, 'method_not_allowed');
   }
 
+  if (path === '/api/notifications' && method === 'GET') {
+    const scope = '(n.recipient_id=? OR (n.recipient_id IS NULL AND ?=1))';
+    const params = [user.id,user.id,user.admin?1:0];
+    const join = 'FROM notifications n LEFT JOIN notification_reads r ON r.notification_id=n.id AND r.account_id=?';
+    const count = await statement(db,`SELECT COUNT(*) AS unread ${join} WHERE ${scope} AND r.notification_id IS NULL`,...params).first();
+    if (new URL(request.url).searchParams.get('count')==='1') return json(count);
+    const page = integer(Number(new URL(request.url).searchParams.get('page')||1),1,1000);
+    const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read
+      ${join} WHERE ${scope} ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET ?`,...params,(page-1)*30);
+    return json({...count,items:feed.slice(0,30),has_next:feed.length>30});
+  }
+  if (path === '/api/notifications' && method === 'PATCH') {
+    if (data.all !== true && (typeof data.id!=='string' || !data.id.length || data.id.length>280)) {
+      fail(400,'invalid_fields');
+    }
+    const idFilter = data.all===true ? '' : ' AND id=?';
+    await statement(db,`INSERT INTO notification_reads(account_id,notification_id)
+      SELECT ?,id FROM notifications WHERE (recipient_id=? OR (recipient_id IS NULL AND ?=1))${idFilter}
+      ON CONFLICT(account_id,notification_id) DO NOTHING`,
+      user.id,user.id,user.admin?1:0,...(idFilter?[data.id]:[])).run();
+    return json({ok:true});
+  }
+
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
     if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
     if (method === 'GET' && path === '/api/admin') {
+      const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
       const [sellers, products, orders, agreements, commission, totals, audit, variants] = await Promise.all([
-        rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
-        rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.review_state='pending' THEN 0 ELSE 1 END,p.created_at DESC LIMIT 150"),
+        rows(db, 'SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 150',focus),
+        rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus),
         rows(db, `SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
           JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
           o.created_at DESC LIMIT 150`),
-        rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY a.created_at DESC LIMIT 150'),
+        rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC LIMIT 150',focus),
         statement(db, 'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first(),
         statement(db, `SELECT (SELECT COUNT(*) FROM orders) AS orders,
           (SELECT COUNT(*) FROM sellers WHERE state='pending') AS pending_sellers,
@@ -658,10 +682,11 @@ async function api(request, env, path) {
     return json({ok:true});
   }
   if (method === 'GET' && path === '/api/orders') {
+    const ref=(new URL(request.url).searchParams.get('ref')||'').slice(0,36);
     return json(await rows(db,
       `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
         ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
-        JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120`, user.id));
+        JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
   }
 
   if (reviewProduct && method === 'POST') {
@@ -719,9 +744,10 @@ async function api(request, env, path) {
     return json({ok:true});
   }
   if (path === '/api/seller/dashboard' && method === 'GET') {
+    const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
     const [products, orders, variants] = await Promise.all([
-      rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY created_at DESC LIMIT 150', user.id),
+      rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 150',user.id,focus),
       rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
       rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);
@@ -857,7 +883,7 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const route = /^\/(tour|shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(tour|shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|notifications|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;

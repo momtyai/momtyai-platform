@@ -317,6 +317,54 @@ test('product search and verified reviews work across the buyer journey', async 
   assert.equal((await request(path+'/reviews'))[0],404);
 });
 
+test('notifications are transactional, role-scoped, and independently marked read', async () => {
+  const request=await setup();
+  const feed=async account=>(await request('notifications','GET',account))[1];
+  const secondStaff=['second-staff',admin[1]];
+  assert.equal((await request('notifications'))[0],401);
+  await request('seller/register','POST',seller,{name:'Notification test shop'});
+  const [shopNotice]=(await feed(admin)).items;
+  assert.equal(shopNotice.kind,'admin_store_review');
+  assert.equal(shopNotice.target_id,seller[0]);
+  await request('notifications','PATCH',buyer,{id:shopNotice.id});
+  assert.equal((await feed(admin)).unread,1);
+  await request('notifications','PATCH',admin,{id:shopNotice.id});
+  assert.equal((await feed(admin)).unread,0);
+  assert.equal((await feed(secondStaff)).unread,1);
+  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await feed(seller)).items[0].kind,'seller_store_approved');
+  const [,first]=await request('seller/products','POST',seller,product);
+  const [,second]=await request('seller/products','POST',seller,{...product,name_en:'Second product'});
+  for (const listing of [first,second]) {
+    assert.ok((await feed(admin)).items.some(item=>item.kind==='admin_product_review'&&item.target_id===listing.id));
+    await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+  }
+  const order=checkoutData([first,second].map(({id})=>({id,quantity:1,price:product.price})));
+  const wrongOrder=checkoutData([{id:first.id,quantity:3,price:product.price}]);
+  assert.equal((await request('orders','POST',buyer,wrongOrder))[0],409);
+  assert.equal((await feed(buyer)).items.length,0);
+  assert.equal((await request('orders','POST',buyer,order))[0],201);
+  assert.equal((await feed(seller)).items.filter(item=>item.kind==='seller_order_new').length,1);
+  assert.equal((await feed(admin)).items.filter(item=>item.kind==='admin_order_new').length,1);
+  assert.deepEqual((await feed(other)).items,[]);
+  const [,orderItems]=await request('orders?ref='+order.id,'GET',buyer);
+  assert.equal(orderItems.length,2);
+  assert.deepEqual((await request('orders?ref='+order.id,'GET',other))[1],[]);
+  const item=orderItems[0];
+  await request('seller/orders/'+item.id,'PATCH',seller,{state:'accepted'});
+  await request('orders/'+item.id,'PATCH',buyer,{action:'request_cancellation'});
+  await request('orders/'+item.id,'PATCH',buyer,{action:'request_cancellation'});
+  assert.equal((await feed(admin)).items.filter(n=>n.kind==='admin_cancellation_requested').length,1);
+  assert.ok((await feed(buyer)).items.some(n=>n.kind==='buyer_order_preparing'&&n.target_id===order.id));
+  await request('admin/orders/'+item.id,'PATCH',admin,{state:'approve_cancellation'});
+  assert.ok((await feed(buyer)).items.some(n=>n.kind==='buyer_order_cancelled'));
+  await request('notifications','PATCH',other,{all:true});
+  assert.ok((await feed(seller)).unread>0);
+  await request('notifications','PATCH',seller,{all:true});
+  assert.equal((await request('notifications?count=1','GET',seller))[1].unread,0);
+  assert.ok((await feed(buyer)).unread>0);
+});
+
 test('Momty verified email session is single-use and revocable', async () => {
   const token = 'a'.repeat(43);
   const hash = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('base64url');
