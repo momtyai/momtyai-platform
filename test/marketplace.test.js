@@ -54,8 +54,9 @@ function sqliteFixture() {
   async function batch(statements) {
     sqlite.exec('BEGIN');
     try {
-      for (const statement of statements) statement.run();
+      const results=statements.map(statement=>statement.run());
       sqlite.exec('COMMIT');
+      return results;
     } catch (error) {
       sqlite.exec('ROLLBACK');
       throw error;
@@ -87,7 +88,8 @@ async function setup(options = {}) {
 const product = {
   name_en:'Baby bib',name_ar:'مريلة طفل',
   description_en:'Cotton baby feeding bib',description_ar:'مريلة قطنية لإطعام الطفل',
-  photo:'https://example.com/bib.webp',category:'feeding',price:19500,stock:2
+  photo:'https://example.com/bib.webp',
+  photos:['https://example.com/bib.webp','https://example.com/bib-side.webp','https://example.com/bib-back.webp'],category:'feeding',price:19500,stock:2
 };
 
 test('seller approval, scoping, moderation and buyer order lifecycle', async () => {
@@ -113,8 +115,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   const [,shops] = await request('stores');
   assert.deepEqual(shops.find(shop => shop.slug === shopSlug), {slug:shopSlug,name:'Test store'});
   assert.deepEqual((await request('stores/' + shopSlug))[1].products, []);
-  assert.equal((await request('seller/products/' + id,'PATCH',other,{state:'submit'}))[0],409);
-  assert.equal((await request('seller/products/' + id,'PATCH',seller,{state:'submit'}))[0],200);
+  assert.equal((await request('seller/products/' + id,'PATCH',other,{state:'submit',revision:1}))[0],409);
   assert.deepEqual(await request('products'),[200,[]]);
   assert.equal((await request('admin/products/' + id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
   const [,publicProduct] = await request('products/' + id);
@@ -127,7 +128,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   assert.equal((await request('orders','POST',buyer,checkout))[0],200);
   assert.equal((await request('orders','POST',other,{...checkout,id:crypto.randomUUID()}))[0],409);
   assert.equal((await request('products/' + id))[1].stock,0);
-  assert.equal((await request('seller/products/' + id,'PATCH',seller,{...product,expected_stock:2,expected_price:19500}))[0],409);
+  assert.equal((await request('seller/products/' + id,'PATCH',seller,{...product,revision:1,expected_stock:2,expected_price:19500}))[0],409);
   const [,dashboard] = await request('seller/dashboard','GET',seller);
   const item = dashboard.orders[0];
   assert.equal(item.buyer_email,buyer[1]);
@@ -171,7 +172,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   assert.equal((await request('products/'+id))[1].stock,2);
   assert.equal((await request('admin/products/' + id,'PATCH',admin,{state:'hidden'}))[0],200);
   assert.equal((await request('products/' + id))[0],404);
-  assert.equal((await request('seller/products/' + id,'PATCH',seller,{state:'submit'}))[0],409);
+  assert.equal((await request('seller/products/' + id,'PATCH',seller,{state:'submit',revision:1}))[0],409);
   assert.equal((await request('admin/sellers/' + seller[0],'PATCH',admin,{state:'suspended'}))[0],200);
   assert.equal((await request('stores/' + shopSlug))[0],404);
   assert.equal((await request('stores'))[1].some(shop => shop.slug === shopSlug),false);
@@ -184,7 +185,6 @@ test('the whole multi-product request rolls back when later stock is unavailable
   const [,first] = await request('seller/products','POST',seller,product);
   const [,second] = await request('seller/products','POST',seller,{...product,stock:0});
   for (const item of [first,second]) {
-    await request('seller/products/' + item.id,'PATCH',seller,{state:'submit'});
     await request('admin/products/' + item.id,'PATCH',admin,{state:'approve',revision:1});
   }
   const id = crypto.randomUUID();
@@ -209,16 +209,18 @@ test('agreements, listing moderation, inventory, favorites and commission enforc
   assert.equal((await request('seller/agreements/'+agreement.id,'PATCH',seller,signature))[0],409);
   assert.equal((await request('admin/sellers/seller','PATCH',admin,{state:'approved'}))[0],200);
   const {id} = (await request('seller/products','POST',seller,product))[1];
-  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'active'}))[0],400);
-  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'submit'}))[0],200);
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'active',revision:1}))[0],400);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'reject',note:'Update photo.',revision:1}))[0],200);
   assert.equal((await request('products/'+id))[0],404);
-  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'submit'}))[0],200);
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'submit',revision:1}))[0],200);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],200);
-  const inventory = {inventory:true,expected_stock:2,expected_price:19500,stock:5,price:20000};
+  const inventory = {inventory:true,revision:2,expected_stock:2,expected_price:19500,stock:5,price:20000};
   assert.equal((await request('seller/products/'+id,'PATCH',seller,inventory))[0],200);
   assert.equal((await request('seller/products/'+id,'PATCH',seller,inventory))[0],409);
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],409);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:3}))[0],200);
   assert.equal((await request('products/'+id))[1].stock,5);
   assert.equal((await request('favorites/'+id,'PATCH',buyer,{saved:true}))[0],200);
   assert.equal((await request('favorites','GET',buyer))[1][0].id,id);
@@ -236,6 +238,41 @@ test('agreements, listing moderation, inventory, favorites and commission enforc
   assert.equal(dashboard.totals.completed,1);
   assert.equal(dashboard.totals.commission,3000);
   assert.equal(dashboard.agreements[0].signed_name,'Pilot Seller');
+});
+
+test('listing photos and color changes require approval for the exact revision', async () => {
+  const request = await setup();
+  await request('seller/register','POST',seller,{name:'Color store'});
+  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  for (const photos of [product.photos.slice(0,2),[product.photos[0],product.photos[0],product.photos[2]]]) {
+    assert.deepEqual(await request('seller/products','POST',seller,{...product,photos}),[400,{error:'three_photos_required'}]);
+  }
+  assert.equal((await request('seller/products','POST',seller,{...product,photos:[...product.photos.slice(0,2),'http://example.com/not-https.webp']}))[0],400);
+  const color={label:'Blue',price:20000,stock:3};
+  const [created,{id}]=await request('seller/products','POST',seller,{...product,variants:[color]});
+  assert.equal(created,201);
+  const review=await request('admin','GET',admin);
+  assert.equal(review[1].products[0].review_state,'pending');
+  assert.equal(review[1].variants[0].label,'Blue');
+  const variant=review[1].variants[0].id;
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.deepEqual(JSON.parse((await request('products/'+id))[1].facts).photos,product.photos);
+  const revision1={revision:1,expected_stock:3,expected_price:20000};
+  assert.equal((await request('seller/products/'+id+'/variants/'+variant,'PATCH',seller,{...color,...revision1,expected_stock:4}))[0],409);
+  assert.equal((await request('products/'+id))[0],200);
+  assert.equal((await request('seller/products/'+id+'/variants','POST',seller,{...color,label:'blue',revision:1}))[0],409);
+  assert.equal((await request('products/'+id))[0],200);
+  assert.equal((await request('seller/products/'+id+'/variants/'+variant,'PATCH',seller,{...color,...revision1,label:'Navy',stock:4}))[0],200);
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
+  const edited={...product,revision:2,expected_stock:2,expected_price:19500,name_en:'Updated baby bib'};
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,edited))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],409);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:3}))[0],200);
+  const [,published]=await request('products/'+id);
+  assert.equal(published.name_en,'Updated baby bib');
+  assert.deepEqual(published.variants,[{id:variant,label:'Navy',stock:4,price:20000}]);
 });
 
 test('Momty verified email session is single-use and revocable', async () => {
@@ -268,12 +305,11 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' pilot shop'}))[0],201);
     assert.equal((await request('admin/sellers/'+account[0],'PATCH',admin,{state:'approved'}))[0],200);
-    const [status,listing]=await request('seller/products','POST',account,{...product,stock:0,age_months:'6',material:'cotton'});
+    const [status,listing]=await request('seller/products','POST',account,{...product,stock:0,age_months:'6',material:'cotton',variants:[
+      {label:'Sage, 6 months',stock:3,price:25000},{label:'Sold out',stock:0,price:1000}
+    ]});
     assert.equal(status,201);
     listingIds.push(listing.id);
-    assert.equal((await request('seller/products/'+listing.id+'/variants','POST',account,{label:'Sage, 6 months',stock:3,price:25000}))[0],200);
-    assert.equal((await request('seller/products/'+listing.id+'/variants','POST',account,{label:'Sold out',stock:0,price:1000}))[0],200);
-    assert.equal((await request('seller/products/'+listing.id,'PATCH',account,{state:'submit'}))[0],200);
     assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
   }
   const products=await Promise.all(listingIds.map(async id=>(await request('products/'+id))[1]));

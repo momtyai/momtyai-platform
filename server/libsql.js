@@ -11,7 +11,10 @@ export function database(client) {
       run:async()=>({meta:{changes:(await client.execute(query)).rowsAffected}})
     };
   }
-  return {prepare,batch: statements=>client.batch(statements.map(statement=>statement.query),'write')};
+  return {prepare,batch: async statements=>{
+    const results = await client.batch(statements.map(statement=>statement.query),'write');
+    return results.map(result=>({meta:{changes:result.rowsAffected}}));
+  }};
 }
 
 export function openDatabase(env) {

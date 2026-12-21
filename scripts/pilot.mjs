@@ -55,15 +55,17 @@ async function publishPilotListing() {
   },seller);
   const {seller:shop}=await (await pilotRequest('me','GET',undefined,seller)).json();
   await pilotRequest('admin/sellers/'+shop.id,'PATCH',{state:'approved'},staff);
-  const photo=await readFile(new URL('../public/assets/sample-swaddle.webp',import.meta.url));
+  const photos=await Promise.all(['swaddle','bibs','towel'].map(async name=>{
+    const image=await readFile(new URL('../public/assets/sample-'+name+'.webp',import.meta.url));
+    return 'data:image/webp;base64,'+image.toString('base64');
+  }));
   const {id}=await (await pilotRequest('seller/products','POST',{
     name_en:'Pilot cotton swaddle',name_ar:'لفافة قطنية للاختبار',
     description_en:'Cotton swaddle for a simulated Momty purchase.',
     description_ar:'لفافة قطنية مخصصة لتجربة الشراء على مومتي.',
-    category:'newborn',photo:'data:image/webp;base64,'+photo.toString('base64'),
+    category:'newborn',photos,
     price:42000,stock:12,material:'Cotton'
   },seller)).json();
-  await pilotRequest('seller/products/'+id,'PATCH',{state:'submit'},seller);
   const {products}=await (await pilotRequest('admin','GET',undefined,staff)).json();
   const {review_revision:revision}=products.find(product=>product.id===id);
   await pilotRequest('admin/products/'+id,'PATCH',{state:'approve',revision},staff);

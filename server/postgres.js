@@ -46,7 +46,11 @@ export function postgresDatabase(transaction) {
   return {
     prepare,
     batch: statements => transaction(async client => {
-      for (const statement of statements) await statement.execute(client);
+      const results = [];
+      for (const statement of statements) {
+        results.push({meta:{changes:(await statement.execute(client)).rowCount}});
+      }
+      return results;
     })
   };
 }

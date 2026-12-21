@@ -15,6 +15,9 @@ export function createTour(role, storage) {
   const persist=()=>{try{storage.setItem(key,JSON.stringify(state));}catch{}};
   const visible=()=>state.products.filter(p=>p.state==='active'&&state.sellers.some(s=>s.id===p.seller_id&&s.state==='approved'));
   const own=()=>state.sellers.find(s=>s.id==='tour-seller-0');
+  const variantRows=products=>products.flatMap(p=>(p.variants||[]).map(option=>({...option,product_id:p.id})));
+  const facts=(p,changes)=>JSON.stringify({...JSON.parse(p?.facts||'{}'),
+    ...Object.fromEntries(Object.entries(changes).filter(([key])=>['material','size','care','age_months','photos'].includes(key)))});
   const audit=(kind,decision,target)=>state.audit.unshift({kind,decision,target,actor:'staff@example.invalid',created_at:timestamp});
   const missing=()=>{throw new Error('not_found')};
   const reject=()=>{throw new Error('forbidden')};
@@ -29,9 +32,9 @@ export function createTour(role, storage) {
       if(area==='stores'){const store=state.sellers.find(s=>s.shop_slug===section&&s.state==='approved');if(!store)return missing();return {store:{...store,slug:store.shop_slug},products:visible().filter(p=>p.seller_id===store.id)};}
       if(path==='favorites')return visible().filter(p=>state.favorites.includes(p.id));
       if(path==='orders')return state.orders;
-      if(path==='seller/dashboard'&&role==='seller')return {products:state.products.filter(p=>p.seller_id===own().id),orders:state.orders.filter(o=>o.seller_id===own().id),variants:[]};
+      if(path==='seller/dashboard'&&role==='seller')return {products:state.products.filter(p=>p.seller_id===own().id),orders:state.orders.filter(o=>o.seller_id===own().id),variants:variantRows(state.products.filter(p=>p.seller_id===own().id))};
       if(path==='seller/agreements'&&['seller','applicant'].includes(role))return state.agreements.filter(a=>a.seller_id===(role==='seller'?own().id:'tour-applicant'));
-      if(path==='admin'&&role==='admin')return {...state,commission:{commission_bps:state.commission},totals:{orders:state.orders.length,open:state.orders.filter(o=>o.state!=='completed').length,completed:state.orders.filter(o=>o.state==='completed').length,pending_sellers:state.sellers.filter(s=>s.state==='pending').length,pending_products:state.products.filter(p=>p.review_state==='pending').length,pending_agreements:state.agreements.filter(a=>!a.signed_at).length,commission:0}};
+      if(path==='admin'&&role==='admin')return {...state,variants:variantRows(state.products),commission:{commission_bps:state.commission},totals:{orders:state.orders.length,open:state.orders.filter(o=>o.state!=='completed').length,completed:state.orders.filter(o=>o.state==='completed').length,pending_sellers:state.sellers.filter(s=>s.state==='pending').length,pending_products:state.products.filter(p=>p.review_state==='pending').length,pending_agreements:state.agreements.filter(a=>!a.signed_at).length,commission:0}};
       return reject();
     }
     if(path==='checkout/quote'&&role==='buyer'){
@@ -45,9 +48,30 @@ export function createTour(role, storage) {
     else if(path==='seller/register'&&role==='applicant'){state.sellers.push({id:'tour-applicant',name:data.name,state:'pending',email:'applicant@example.invalid',shop_slug:'tour-applicant',description:''});}
     else if(path==='seller/shop'&&role==='seller'){Object.assign(own(),{name:data.name,description:data.description});}
     else if(area==='seller'&&section==='products'&&role==='seller'){
-      if(path.includes('/variants'))throw new Error('tour_only');
-      if(method==='POST'){state.products.push({...data,id:crypto.randomUUID(),seller_id:own().id,seller:own().name,shop_slug:own().shop_slug,currency:'SYP',state:'draft',review_state:'none',review_revision:1,facts:JSON.stringify({material:data.material,size:data.size,care:data.care,age_months:data.age_months}),variants:[]});}
-      else {const p=state.products.find(p=>p.id===id&&p.seller_id===own().id);if(!p)return missing();if(data.state==='submit'){p.state='draft';p.review_state='pending';p.review_revision++;}else if(data.state==='draft'){p.state='draft';p.review_state='none';}else {const changes=Object.fromEntries(Object.entries(data).filter(([k])=>['name_en','name_ar','description_en','description_ar','photo','category','stock','price'].includes(k)));Object.assign(p,changes);}}
+      if (method==='POST'&&!id) {
+        state.products.push({...data,id:crypto.randomUUID(),seller_id:own().id,seller:own().name,shop_slug:own().shop_slug,
+          currency:'SYP',state:'draft',review_state:'pending',review_revision:1,photo:data.photos?.[0]||data.photo,
+          facts:facts(null,data),variants:(data.variants||[]).map(option=>({...option,id:crypto.randomUUID()}))});
+      } else {
+        const p=state.products.find(p=>p.id===id&&p.seller_id===own().id);
+        if(!p)return missing();
+        if (path.includes('/variants')) {
+          const variantId=path.split('/')[4];
+          const option={label:data.label,price:data.price,stock:data.stock};
+          if (variantId) {
+            const variant=p.variants.find(variant=>variant.id===variantId);
+            if (!variant) return missing();
+            Object.assign(variant,option);
+          } else p.variants.push({...option,id:crypto.randomUUID()});
+        } else if (!data.state) {
+          const changes=Object.fromEntries(Object.entries(data).filter(([key])=>['name_en','name_ar','description_en','description_ar','photo','category','stock','price'].includes(key)));
+          Object.assign(p,changes,{facts:facts(p,data),photo:data.photos?.[0]||data.photo||p.photo});
+        }
+        p.state='draft';
+        p.review_state=data.state==='draft'?'draft':'pending';
+        p.review_revision++;
+        p.review_note='';
+      }
     }else if(area==='seller'&&section==='orders'&&role==='seller'){const o=state.orders.find(o=>o.id===id&&o.seller_id===own().id);if(!o)return missing();if(data.state==='accepted'){o.state='accepted';o.fulfillment='preparing';}else if(data.state==='shipped'){o.fulfillment='shipped';o.tracking=data.tracking;}else if(data.state==='completed'){o.state='completed';o.fulfillment='delivered';}else if(data.state==='declined'){o.state='declined';o.fulfillment='cancelled';}else if(data.state.startsWith('return_'))o.return_state=data.state.slice(7);}
     else if(area==='seller'&&section==='agreements'&&role==='seller'){const a=state.agreements.find(a=>a.id===id&&a.seller_id===own().id);if(!a)return missing();a.signed_at=timestamp;a.signed_name=data.name;}
     else if(area==='admin'&&role==='admin'){

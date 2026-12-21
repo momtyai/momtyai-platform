@@ -53,18 +53,33 @@ function integer(value, min, max) {
   return value;
 }
 
-function productFields(data) {
-  const photo = text(data.photo,10,220000);
+function imageUrl(value) {
+  const photo = text(value,10,220000);
   const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo);
   if (!uploaded && photo.length>900) fail(400,'invalid_fields');
   let url;
   try { url = new URL(photo); } catch { fail(400, 'invalid_fields'); }
   if (!uploaded && (url.protocol !== 'https:' || url.username || url.password)) fail(400, 'invalid_fields');
+  return url.href;
+}
+
+function listingPhotos(values) {
+  if (!Array.isArray(values) || values.length < 3 || values.length > 5) fail(400,'three_photos_required');
+  const photos = values.map(imageUrl);
+  if (new Set(photos).size !== photos.length) fail(400,'three_photos_required');
+  return photos;
+}
+
+const savedPhotos = facts => JSON.parse(facts || '{}').photos;
+const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
+
+function productFields(data) {
+  const photos = listingPhotos(data.photos);
   if (!categories.includes(data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
-    data.category, url.href, integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data)
+    data.category, photos[0], integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data,photos)
   ];
 }
 
@@ -75,10 +90,10 @@ function deliveryAddress(data) {
   return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone };
 }
 
-function sellerFacts(data) {
+function sellerFacts(data,photos) {
   const optional = (key,max) => data[key] ? text(data[key],1,max) : '';
   const age = data.age_months === '' || data.age_months === undefined ? null : integer(Number(data.age_months),0,144);
-  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240)});
+  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),photos});
 }
 
 async function orderQuote(db,env,data) {
@@ -461,7 +476,7 @@ async function api(request, env, path) {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > 235000) fail(413, 'invalid_fields');
+    if (body.length > (path.startsWith('/api/seller/products') ? 1130000 : 235000)) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -472,9 +487,9 @@ async function api(request, env, path) {
     if (!user.admin) fail(403, 'forbidden');
     if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
     if (method === 'GET' && path === '/api/admin') {
-      const [sellers, products, orders, agreements, commission, totals, audit] = await Promise.all([
+      const [sellers, products, orders, agreements, commission, totals, audit, variants] = await Promise.all([
         rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
-        rows(db, 'SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY p.created_at DESC LIMIT 150'),
+        rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.review_state='pending' THEN 0 ELSE 1 END,p.created_at DESC LIMIT 150"),
         rows(db, `SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
           JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
@@ -490,9 +505,10 @@ async function api(request, env, path) {
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
           (SELECT CAST(COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
             WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first(),
-        rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100')
+        rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100'),
+        rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label")
       ]);
-      return json({ sellers, products, orders, agreements, commission, totals, audit });
+      return json({ sellers, products, orders, agreements, commission, totals, audit, variants });
     }
     if (method === 'PATCH' && path === '/api/admin/commission') {
       await statement(db, 'UPDATE marketplace_settings SET commission_bps=?,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1',
@@ -569,6 +585,11 @@ async function api(request, env, path) {
       };
       const args = data.state === 'reject' ? [text(data.note,3,500),user.email,id] : [user.email,id];
       if (['approve','reject'].includes(data.state)) args.push(integer(data.revision,1,Number.MAX_SAFE_INTEGER));
+      if (data.state === 'approve') {
+        const submission = await statement(db,"SELECT facts FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
+        if (!submission) fail(409,'listing_changed');
+        listingPhotos(savedPhotos(submission.facts));
+      }
       const result = await statement(db, 'UPDATE products SET ' + transitions[data.state] + ',moderation_actor=? WHERE id=?' + conditions[data.state], ...args).run();
       if (!result.meta.changes) fail(409,'listing_changed');
       return json({ ok:true });
@@ -668,42 +689,87 @@ async function api(request, env, path) {
   }
   if (path === '/api/seller/products' && method === 'POST') {
     const id = crypto.randomUUID();
-    await statement(db, `INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency)
-      SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP' FROM sellers WHERE id=? AND state='approved'`, id, ...productFields(data), user.id).run();
+    const fields = productFields(data);
+    const options = data.variants ?? [];
+    if (!Array.isArray(options) || options.length > 12) fail(400,'invalid_fields');
+    const variants = options.map(option => {
+      if (!option || typeof option !== 'object') fail(400,'invalid_fields');
+      return [text(option.label,1,80),integer(option.price,1,1000000000),integer(option.stock,0,100000)];
+    });
+    if (new Set(variants.map(([label])=>label.toLowerCase())).size !== variants.length) fail(400,'duplicate_color');
+    const results = await db.batch([
+      statement(db,`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency,review_state,review_revision)
+        SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP','pending',1 FROM sellers WHERE id=? AND state='approved'`,id,...fields,user.id),
+      ...variants.map(option=>statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
+        SELECT ?,id,?,?,? FROM products WHERE id=?`,crypto.randomUUID(),...option,id))
+    ]);
+    if (!results[0].meta.changes) fail(403,'store_approval_required');
     return json({ id }, 201);
   }
   const sellerProduct = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)$/i)?.[1];
+  const variantPath = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)\/variants(?:\/([a-f0-9-]+))?$/i);
+  const enabled = "seller_id=? AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
   if (sellerProduct && method === 'PATCH') {
-    const enabled = "seller_id=? AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
+    const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
+    const current=await statement(db,`SELECT facts FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
+    if (!current) fail(409,'listing_changed');
+    const scope=`WHERE id=? AND ${enabled} AND review_revision=?`;
+    const args=[sellerProduct,user.id,revision];
     let result;
     if (data.state === 'submit') {
-      result = await statement(db, "UPDATE products SET state='draft',review_state='pending',review_revision=review_revision+1,review_note='' WHERE id=? AND " + enabled + " AND state='draft'",sellerProduct,user.id).run();
+      listingPhotos(savedPhotos(current.facts));
+      result = await statement(db,`UPDATE products SET ${pendingReview} ${scope} AND state='draft' AND review_state<>'pending'`,...args).run();
     } else if (data.state === 'draft') {
-      result = await statement(db, "UPDATE products SET state='draft',review_state='draft',review_note='' WHERE id=? AND " + enabled,sellerProduct,user.id).run();
-    } else if (data.inventory === true) {
-      result = await statement(db,'UPDATE products SET price=?,stock=? WHERE id=? AND ' + enabled + ' AND stock=? AND price=?',
-        integer(data.price,1,1000000000),integer(data.stock,0,100000),sellerProduct,user.id,
-        integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+      result = await statement(db,`UPDATE products SET state='draft',review_state='draft',review_revision=review_revision+1,review_note='' ${scope}`,...args).run();
     } else {
-      result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
-        state='draft',review_state='draft',review_note='' WHERE id=? AND ${enabled} AND stock=? AND price=?`,
-        ...productFields(data),sellerProduct,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
+      const expected=[integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)];
+      if (data.inventory === true) {
+        listingPhotos(savedPhotos(current.facts));
+        result = await statement(db,`UPDATE products SET price=?,stock=?,${pendingReview} ${scope} AND stock=? AND price=?`,
+          integer(data.price,1,1000000000),integer(data.stock,0,100000),...args,...expected).run();
+      } else {
+        result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
+          ${pendingReview} ${scope} AND stock=? AND price=?`,...productFields(data),...args,...expected).run();
+      }
     }
-    if (!result.meta.changes) fail(409, 'listing_changed');
+    if (!result.meta.changes) fail(409,'listing_changed');
     return json({ ok: true });
   }
-  const variantPath=path.match(/^\/api\/seller\/products\/([a-f0-9-]+)\/variants(?:\/([a-f0-9-]+))?$/);
-  if (variantPath && ['POST','PATCH'].includes(method)) {
-    const [,productId,variantId]=variantPath;
-    const allowed = "SELECT id FROM products WHERE id=? AND seller_id=? AND currency='SYP' AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
+  if (variantPath && ((method==='POST' && !variantPath[2]) || (method==='PATCH' && variantPath[2]))) {
+    const [,id,variantId]=variantPath;
+    const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
+    const current=await statement(db,`SELECT facts,review_note,state,review_state FROM products WHERE id=? AND ${enabled} AND currency='SYP' AND review_revision=?`,id,user.id,revision).first();
+    if (!current) fail(409,'listing_changed');
+    listingPhotos(savedPhotos(current.facts));
     const price=integer(data.price,1,1000000000), stock=integer(data.stock,0,100000);
-    const result=method==='POST' && !variantId
-      ? await statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
-         SELECT ?,id,?,?,? FROM products WHERE id IN (${allowed} AND state='draft' AND review_state<>'pending') ON CONFLICT DO NOTHING`,
-        crypto.randomUUID(),text(data.label,1,80),price,stock,productId,user.id).run()
-      : await statement(db,`UPDATE product_variants SET price=?,stock=? WHERE id=? AND product_id IN (${allowed}) AND stock=? AND price=?`,
-        price,stock,variantId||'',productId,user.id,integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)).run();
-    if (!result.meta.changes) fail(409,'listing_changed');
+    const label=text(data.label,1,80);
+    const editedId=variantId || crypto.randomUUID();
+    const reserved=crypto.randomUUID();
+    const duplicate="NOT EXISTS (SELECT 1 FROM product_variants o WHERE o.product_id=? AND LOWER(o.label)=LOWER(?) AND o.id<>?)";
+    const expected=variantId
+      ? [integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)]
+      : [];
+    const variantGuard=variantId
+      ? " AND EXISTS (SELECT 1 FROM product_variants WHERE id=? AND product_id=products.id AND stock=? AND price=?)"
+      : "";
+    const guardArgs=variantId ? [variantId,...expected] : [];
+    // The temporary note reserves the parent row within this write batch.
+    // Moderation sees either the old listing or the complete new review revision.
+    const results=await db.batch([
+      statement(db,`UPDATE products SET review_note=? WHERE id=? AND ${enabled} AND review_revision=? AND state=? AND review_state=?${variantGuard}`,
+        reserved,id,user.id,revision,current.state,current.review_state,...guardArgs),
+      variantId
+        ? statement(db,`UPDATE product_variants SET label=?,price=?,stock=? WHERE id=? AND
+          product_id IN (SELECT id FROM products WHERE id=? AND review_note=?) AND stock=? AND price=? AND ${duplicate}`,
+          label,price,stock,editedId,id,reserved,...expected,id,label,editedId)
+        : statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
+           SELECT ?,id,?,?,? FROM products WHERE id=? AND review_note=? AND ${duplicate}
+           AND (SELECT COUNT(*) FROM product_variants WHERE product_id=?)<12`,editedId,label,price,stock,id,reserved,id,label,editedId,id),
+      statement(db,`UPDATE products SET ${pendingReview} WHERE id=? AND review_note=? AND
+        EXISTS (SELECT 1 FROM product_variants WHERE id=? AND product_id=? AND label=? AND price=? AND stock=?)`,id,reserved,editedId,id,label,price,stock),
+      statement(db,"UPDATE products SET review_note=? WHERE id=? AND review_note=?",current.review_note,id,reserved)
+    ]);
+    if (!results[2].meta.changes) fail(409,'listing_changed');
     return json({ok:true});
   }
   const orderItem = path.match(/^\/api\/seller\/orders\/([a-f0-9-]+)$/i)?.[1];
