@@ -5,7 +5,8 @@ import { createTour, tourRoles } from './tour.js';
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const pageUrl = new URL(location.href);
-const tour = tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
+const publicDemos = !document.querySelector('meta[name="momty-production"]');
+const tour = publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
 const tourApi = tour ? createTour(tour, sessionStorage) : null;
 const tourPath = path => {
   if (!tour || !path.startsWith('/') || path.startsWith('//') || path.startsWith('/api/') || path==='/tour') return path;
@@ -46,7 +47,7 @@ const states = {
   return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
   review: ['In review','قيد المراجعة'], rejected: ['Rejected','مرفوض'], pending: ['Pending approval','بانتظار الموافقة'], approved: ['Approved','معتمد'], suspended: ['Suspended','موقوف'],
   draft: ['Draft','مسودة'], active: ['Published','منشور'], hidden: ['Hidden by Momty','مخفي من مومتي'],
-  requested: ['Requested','قيد المراجعة'], accepted: ['Accepted','مقبول'], completed: ['Completed','مكتمل'], declined: ['Declined','مرفوض']
+  requested: ['Awaiting seller confirmation','بانتظار قبول البائع'], accepted: ['Accepted','مقبول'], completed: ['Completed','مكتمل'], declined: ['Declined','مرفوض']
 };
 const status = value => '<span class="status">' + (states[value] ? t(...states[value]) : '') + '</span>';
 const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
@@ -183,7 +184,7 @@ function shell() {
 const categoryOptions = (selected, all = false) => (all ? '<option value="">' + t('All categories','كل الأقسام') + '</option>' : '') + Object.keys(categoryNames)
   .map(key => `<option value="${key}" ${selected === key ? 'selected' : ''}>${category(key)}</option>`).join('');
 const empty = text => `<p class="empty">${text}</p>`;
-const checkoutTourLink = () => tour ? '' : button(
+const checkoutTourLink = () => !publicDemos || tour ? '' : button(
   t('Try a simulated order','جرّب طلبًا تجريبيًا'),'/shop?tour=buyer',true
 );
 const emptyMarketplace = () => empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
@@ -226,11 +227,11 @@ async function storesPage() {
   </a>`).join('') + '</div>';
   return workspace(t('Shops on Momty','متاجر مومتي'),t('Browse shops and see what each seller lists.','تصفّح المتاجر واكتشف منتجات كل بائع.'),
     `<h2>${t('Seller shops','متاجر البائعين')}</h2>${stores.length ? directory(stores) : empty(t('Seller shops will appear after Momty approves them.','تظهر متاجر البائعين بعد موافقة مومتي.'))}
-    <section class="sample-catalog"><h2>${t('Sample shops','متاجر تجريبية')}</h2>${directory(demoShops)}</section>`);
+    ${publicDemos ? `<section class="sample-catalog"><h2>${t('Sample shops','متاجر تجريبية')}</h2>${directory(demoShops)}</section>` : ''}`);
 }
 
 async function storePage(slug) {
-  const sample = demoShops.find(shop => shop.slug === slug);
+  const sample = publicDemos && demoShops.find(shop => shop.slug === slug);
   const { store, products } = sample
     ? { store: sample, products: demoProducts.filter(product => product.shop_slug === slug) }
     : await api('stores/' + encodeURIComponent(slug));
@@ -257,7 +258,7 @@ function home() {
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
     ${catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace()}
-    ${sampleCatalog(demoProducts)}</section>`;
+    ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>`;
 }
 
 function shop() {
@@ -277,7 +278,7 @@ function shop() {
       (!onlyStock||item.stock>0);
   };
   const matches = catalog.filter(matchesSearch);
-  const samples = demoProducts.filter(matchesSearch);
+  const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
   return `<section class="section"><div class="heading-row"><h2>${t('Shop baby essentials','تسوّق مستلزمات الأطفال')}</h2></div>
     <form class="filter" action="/shop" method="get" id="search">
       <input type="hidden" name="lang" value="${lang}">
@@ -288,7 +289,7 @@ function shop() {
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
       <button class="btn primary">${t('Search','بحث')}</button>
     </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length ? cards(matches) : emptyMarketplace()}
-    ${sampleCatalog(samples)}${!matches.length && !samples.length && !catalog.length && (q || selected) ? empty(t('No samples match your search.','لا توجد منتجات تجريبية تطابق بحثك.')) : ''}
+    ${sampleCatalog(samples)}
     </section>`;
 }
 
@@ -438,6 +439,8 @@ function pilotBalances(orders) {
 function orderRows(orders, mode) {
   return list(orders.map(item => {
     const path = 'seller/orders/' + item.id;
+    const cancellationPending = item.state==='accepted' && item.cancellation_requested;
+    const supportStatus = cancellationPending ? '<small>'+t('Cancellation request with Momty support','طلب الإلغاء عند دعم مومتي')+'</small>' : '';
     const shipping=item.shipping_address ? JSON.parse(item.shipping_address) : null;
     const shipForm = `<form class="actions" data-form="ship" data-id="${item.id}">
       <label>${t('Tracking reference','رقم التتبّع')}<input name="tracking" required minlength="2" maxlength="100"></label>
@@ -449,9 +452,14 @@ function orderRows(orders, mode) {
       ['requested','accepted'].includes(item.state) && !['shipped','delivery_failed'].includes(item.fulfillment) ? action(t('Cancel','إلغاء'),path,'declined') : '',
       item.return_state==='requested' && (item.payment_mode!=='test'||tour) ? action(t('Approve return','وافق على الإرجاع'),path,'return_approved') + action(t('Reject return','ارفض الإرجاع'),path,'return_rejected') : ''
     ].join('') : mode === 'buyer' ? [
-      item.state==='requested' ? action(t('Cancel item','ألغِ المنتج'),'orders/'+item.id,'cancel') : '',
+      item.state==='requested' ? action(t('Cancel item','إلغاء المنتج'),'orders/'+item.id,'cancel') : '',
+      item.state==='accepted' && !cancellationPending && !tour ? action(t('Ask support to cancel','اطلب الإلغاء من الدعم'),'orders/'+item.id,'request_cancellation') : '',
       item.fulfillment==='delivered' && !item.return_state ? action(t('Request return','اطلب الإرجاع'),'orders/'+item.id,'return') : ''
-    ].join('') : item.payment_mode==='test'&&!tour ? pilotOrderActions(item) : '';
+    ].join('') : [
+      cancellationPending && (!item.fulfillment || item.fulfillment==='preparing')
+        ? action(t('Approve cancellation','وافق على الإلغاء'),'admin/orders/'+item.id,'approve_cancellation') : '',
+      item.payment_mode==='test'&&!tour ? pilotOrderActions(item) : ''
+    ].join('');
     const gross=item.unit_price*item.quantity;
     const net=item.return_state==='approved' ? 0 : gross-Math.round(gross*item.commission_bps/10000);
     const state=item.return_state ? 'return_'+item.return_state : item.fulfillment || item.state;
@@ -459,6 +467,7 @@ function orderRows(orders, mode) {
     return `<li><div><strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
       <small>${money(gross,item.currency)} · ${html(item.buyer_email || item.seller || '')}</small>
       <small>${html(item.order_id.slice(0,8))} · ${html(item.created_at)}</small>
+      ${supportStatus}
       ${item.payment_mode==='test'?'<small>'+t('Test payment','دفع تجريبي')+'</small>':''}
       ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
       ${item.refund_recorded_at?`<small>${t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
@@ -478,7 +487,7 @@ function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
     <small>${item.variant_label?html(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
-    <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Update','حدّث')}</button></form>
+    <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||{};
   const governorates=syria.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
@@ -490,7 +499,7 @@ function bagPage() {
       <label>${t('Syrian phone number','رقم الهاتف السوري')}<input name="phone" type="tel" maxlength="20" value="${html(address.phone)}" required></label>
     </div>
     <button class="btn primary">${t('Review delivery and total','راجع التوصيل والإجمالي')}</button>
-    <button type="button" class="btn" id="refresh-bag">${t('Refresh stock and prices','حدّث المخزون والأسعار')}</button>
+    <button type="button" class="btn" id="refresh-bag" hidden>${t('Refresh bag','حدّث السلة')}</button>
   </form>` : signInPanel(withLang('/bag'));
   const shipmentQuotes=(checkoutQuote?.shipments || []).map(shipment=>`<li><span>${html(shipment.seller)}</span><b>${money(shipment.delivery)}</b></li>`).join('');
   const confirmation=checkoutQuote?`<form class="panel" data-form="checkout">
@@ -762,7 +771,7 @@ let currentProduct;
 async function render() {
   shell();
   let content;
-  if (route === '/tour') content = workspace(t('Explore Momty','استكشف مومتي'),t('Walk through the actual marketplace screens with fictional data. Nothing here touches the live database.','تصفّح شاشات السوق الفعلية ببيانات نموذجية لا تؤثر على قاعدة البيانات.'),'<div class="account-grid">'+[
+  if (route === '/tour' && publicDemos) content = workspace(t('Explore Momty','استكشف مومتي'),t('Walk through the actual marketplace screens with fictional data. Nothing here touches the live database.','تصفّح شاشات السوق الفعلية ببيانات نموذجية لا تؤثر على قاعدة البيانات.'),'<div class="account-grid">'+[
     ['buyer','/account',t('Buyer experience','تجربة المشتري'),t('Account, products, bag, checkout and orders.','الحساب والمنتجات والسلة والطلبات.')],
     ['applicant','/seller/signup',t('Seller application','طلب البائع'),t('Apply for a shop and see the review state.','قدّم طلباً وتابع حالة المراجعة.')],
     ['seller','/seller',t('Seller center','مركز البائع'),t('Listings, stock, sales and agreements.','المنتجات والمخزون والمبيعات والاتفاقيات.')],
@@ -785,7 +794,7 @@ async function render() {
   else if (route === '/orders') content = await myOrders();
   else if (route.startsWith('/product/')) {
     const id = route.split('/')[2];
-    currentProduct = demoProducts.find(product => product.id === id);
+    currentProduct = publicDemos && demoProducts.find(product => product.id === id);
     if (!currentProduct) {
       try { currentProduct = await api('products/' + encodeURIComponent(id)); }
       catch (error) {
@@ -820,7 +829,15 @@ function saveBag() {
 async function update(control, task) {
   if (control) control.disabled = true;
   try { await task(); }
-  catch (error) { toast(errorText(error.message)); }
+  catch (error) {
+    const refresh = $('#refresh-bag');
+    if (error.message === 'product_unavailable' && refresh) {
+      checkoutQuote = null;
+      main.querySelector('[data-form="checkout"]')?.remove();
+      refresh.hidden = false;
+    }
+    toast(errorText(error.message));
+  }
   finally { if (control) control.disabled = false; }
 }
 
@@ -1016,7 +1033,9 @@ document.addEventListener('click', event => {
     } else if (control.dataset.action) {
       await api(control.dataset.action,'PATCH',{state:control.dataset.state,action:control.dataset.state,revision:Number(control.dataset.revision) || undefined});
       await render();
-      toast(t('Updated.','تم التحديث.'));
+      toast(control.dataset.state==='request_cancellation'
+        ? t('Cancellation request sent to Momty support.','وصل طلب الإلغاء لدعم مومتي.')
+        : t('Updated.','تم التحديث.'));
     } else if (control.dataset.remove) {
       bag = bag.filter(item => bagKey(item) !== control.dataset.remove);
       saveBag();
@@ -1031,6 +1050,7 @@ document.addEventListener('click', event => {
         const entry=item.variant?product?.variants.find(variant=>variant.id===item.variant):product;
         return product?.currency==='SYP'&&entry?.stock ? [{...item,price:entry.price,quantity:Math.min(item.quantity,entry.stock)}] : [];
       });
+      checkoutAddress = Object.fromEntries(new FormData(control.form));
       saveBag();
       await render();
       toast(t('Bag updated.','تم تحديث السلة.'));

@@ -132,10 +132,30 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   const item = dashboard.orders[0];
   assert.equal(item.buyer_email,buyer[1]);
   assert.equal((await request('seller/dashboard','GET',other))[1].orders.length,0);
-  for (const state of ['accepted','declined']) assert.equal((await request('seller/orders/' + item.id,'PATCH',seller,{state}))[0],200);
+  assert.equal((await request('orders/'+item.id,'PATCH',buyer,{action:'request_cancellation'}))[0],409);
+  assert.equal((await request('seller/orders/'+item.id,'PATCH',seller,{state:'accepted'}))[0],200);
+  assert.equal((await request('orders/'+item.id,'PATCH',buyer,{action:'cancel'}))[0],409);
+  assert.equal((await request('orders/'+item.id,'PATCH',other,{action:'request_cancellation'}))[0],409);
+  for (let attempt=0;attempt<2;attempt++) {
+    assert.equal((await request('orders/'+item.id,'PATCH',buyer,{action:'request_cancellation'}))[0],200);
+  }
+  assert.ok((await request('orders','GET',buyer))[1][0].cancellation_requested);
+  const [,staffDashboard]=await request('admin','GET',admin);
+  assert.ok(staffDashboard.orders.find(order=>order.id===item.id).cancellation_requested);
+  assert.equal(staffDashboard.audit.filter(entry=>entry.kind==='cancellation_support'&&entry.target===item.id).length,1);
+  assert.equal((await request('admin/orders/'+item.id,'PATCH',seller,{state:'approve_cancellation'}))[0],403);
+  for (const expected of [200,409]) {
+    assert.equal((await request('admin/orders/'+item.id,'PATCH',admin,{state:'approve_cancellation'}))[0],expected);
+  }
   assert.equal((await request('seller/orders/' + item.id,'PATCH',seller,{state:'declined'}))[0],409);
   assert.equal((await request('products/' + id))[1].stock,2);
   assert.equal((await request('orders','GET',buyer))[1][0].state,'declined');
+  const unaccepted={...checkout,id:crypto.randomUUID()};
+  assert.equal((await request('orders','POST',buyer,unaccepted))[0],201);
+  const [,buyerOrders]=await request('orders','GET',buyer);
+  const waiting=buyerOrders.find(order=>order.order_id===unaccepted.id);
+  assert.equal((await request('orders/'+waiting.id,'PATCH',buyer,{action:'cancel'}))[0],200);
+  assert.equal((await request('products/'+id))[1].stock,2);
   assert.equal((await request('admin/products/' + id,'PATCH',admin,{state:'hidden'}))[0],200);
   assert.equal((await request('products/' + id))[0],404);
   assert.equal((await request('seller/products/' + id,'PATCH',seller,{state:'submit'}))[0],409);
@@ -270,6 +290,8 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
       assert.equal((await request('seller/orders/'+line.id,'PATCH',merchant,{state,tracking:'SY-PILOT-001'}))[0],200);
     }
   }
+  assert.equal((await request('orders/'+a.id,'PATCH',buyer,{action:'request_cancellation'}))[0],200);
+  assert.equal((await request('admin/orders/'+a.id,'PATCH',admin,{state:'approve_cancellation'}))[0],409);
   const move=(line,state,actor=admin)=>request('admin/orders/'+line.id,'PATCH',actor,{state,note:'Pilot delivery simulation'});
   assert.equal((await move(b,'failed',buyer))[0],403);
   assert.equal((await move(b,'failed'))[0],200);

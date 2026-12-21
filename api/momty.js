@@ -26,7 +26,11 @@ async function handle(request) {
         ? usePostgres(openPostgres(process.env))
         : database(openDatabase(process.env));
     }
-    return await worker.fetch(sanitized,{...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'0'});
+    const production=process.env.VERCEL_ENV==='production';
+    return await worker.fetch(sanitized,{
+      ...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'0',
+      ...(production ? {MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:'request'} : {})
+    });
   } catch (error) {
     console.error(error.message);
     return Response.json({error:'service_unavailable'},{status:503});

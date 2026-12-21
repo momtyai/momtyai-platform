@@ -8,6 +8,7 @@ const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_a
 const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
   i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
   i.refund_amount,i.refund_recorded_at`;
+const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='cancellation:' || i.id)";
 const visible = "p.state='active' AND s.state='approved'";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -422,7 +423,10 @@ async function api(request, env, path) {
       const [sellers, products, orders, agreements, commission, totals, audit] = await Promise.all([
         rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
         rows(db, 'SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY p.created_at DESC LIMIT 150'),
-        rows(db, 'SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id ORDER BY o.created_at DESC LIMIT 150'),
+        rows(db, `SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller,
+          ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
+          JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
+          o.created_at DESC LIMIT 150`),
         rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY a.created_at DESC LIMIT 150'),
         statement(db, 'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first(),
         statement(db, `SELECT (SELECT COUNT(*) FROM orders) AS orders,
@@ -457,6 +461,15 @@ async function api(request, env, path) {
       return json({ok:true});
     }
     const staffOrder = path.match(/^\/api\/admin\/orders\/([a-f0-9-]+)$/)?.[1];
+    if (method==='PATCH' && staffOrder && data.state==='approve_cancellation') {
+      const result=await statement(db,`UPDATE order_items SET state='declined',fulfillment='cancelled',
+        operation_actor=?,operation_note='Cancellation requested through support'
+        WHERE id=? AND state='accepted' AND (fulfillment='preparing' OR fulfillment IS NULL)
+          AND EXISTS (SELECT 1 FROM marketplace_audit WHERE id='cancellation:' || order_items.id)`,
+        user.email,staffOrder).run();
+      if (!result.meta.changes) fail(409,'order_changed');
+      return json({ok:true});
+    }
     if (method==='PATCH' && staffOrder && env.MOMTY_CHECKOUT_MODE==='test') {
       const moves = {
         failed: ["fulfillment='delivery_failed'", "state='accepted' AND fulfillment='shipped'"],
@@ -518,6 +531,17 @@ async function api(request, env, path) {
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
   if (method==='PATCH' && buyerItem) {
+    if (data.action==='request_cancellation') {
+      const ticketId='cancellation:'+buyerItem;
+      const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision)
+        SELECT ?,?,i.id,'cancellation_support','requested' FROM order_items i JOIN orders o ON o.id=i.order_id
+        WHERE i.id=? AND o.buyer_id=? AND i.state='accepted' ON CONFLICT(id) DO NOTHING`,
+        ticketId,user.email,buyerItem,user.id).run();
+      if (!result.meta.changes && !await statement(db,`SELECT 1 AS existing FROM marketplace_audit a
+        JOIN order_items i ON a.target=i.id JOIN orders o ON o.id=i.order_id WHERE a.id=? AND o.buyer_id=?`,
+        ticketId,user.id).first()) fail(409,'order_changed');
+      return json({ok:true});
+    }
     const update=data.action==='cancel'
       ? "state='declined',fulfillment='cancelled' WHERE state='requested'"
       : data.action==='return'
@@ -530,7 +554,9 @@ async function api(request, env, path) {
   }
   if (method === 'GET' && path === '/api/orders') {
     return json(await rows(db,
-      `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120`, user.id));
+      `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
+        ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
+        JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120`, user.id));
   }
 
   if (method === 'GET' && path === '/api/favorites') {
@@ -647,7 +673,8 @@ async function api(request, env, path) {
 
 export default {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const {pathname} = url;
     if (pathname.startsWith('/api/')) {
       try { return await api(request, env, pathname); }
       catch (error) {
@@ -657,11 +684,19 @@ export default {
       }
     }
     if (!['GET','HEAD'].includes(request.method)) return new Response(null, { status: 405 });
+    const publicDemos=env.MOMTY_PUBLIC_DEMOS!=='0';
+    if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
+      return new Response('Not found',{status:404});
+    }
     const route = /^\/(tour|shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
-    return new Response(request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0)), {
+    let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    if (content && route==='/' && !publicDemos) {
+      content = new TextDecoder().decode(content).replace('<head>','<head>\n  <meta name="momty-production" content="true">');
+    }
+    return new Response(content, {
       headers: {
         'Content-Type': type,
         'Cache-Control': route.startsWith('/assets/') ? 'public, max-age=86400' : 'no-cache',

@@ -8,6 +8,16 @@ Source: Momty-Marketplace-Audit.pdf, 18 December 2026. Pilot prices are in Syria
 - **Sandbox.** The Vercel role tour created a simulated order, showed the same reference in Buyer, Seller, and Admin, and reflected the seller's acceptance in purchase history. The local ready-to-buy runner exercises these roles with real application sessions and temporary Postgres data.
 - **Still open.** Verify signed-in production permissions, persistence, and fulfillment with authorized accounts and inventory. The production admin navigation reviewed for this audit did not expose category management. The tour also displayed two seed orders with the same shortened reference.
 
+### Storefront launch and cancellation
+
+| Role | Checked in isolated application tests | Production verification pending |
+| --- | --- | --- |
+| Buyer | Checkout, stock reservation, direct cancellation before seller acceptance, cancellation request after acceptance, and order status. The bag refresh is offered on product conflicts. | One real approved SYP listing, sign-in, and a persisted request from the public catalog. |
+| Seller | Application and approval, product submission, seller-scoped orders, acceptance, dispatch and delivery. | Receive and fulfill a real order using the intended seller account. |
+| Admin | Listing moderation, role checks, cancellation requests in the orders workspace, pre-dispatch cancellation, and one-time stock restoration. | Review an actual support request with the production staff account. A shipped cancellation needs manual fulfillment follow-up. |
+
+Production had one approved seller, zero buyable listings, and zero live orders at the catalog check. Public demo routes and samples are disabled by the Vercel production adapter. This leaves the public catalog empty until an approved shop publishes in-stock SYP inventory. Test data remains available in the isolated rehearsal.
+
 | Task | Priority | Acceptance |
 |---|---|---|
 | MOMTY-01 · Publish a purchasable Syrian pilot listing | P0 | Two sellers submit real checkout-enabled test products. An admin approves them. The buyer sees shop, SYP price, stock and Add to bag. Browsing samples stay out of checkout. |
