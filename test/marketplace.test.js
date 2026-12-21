@@ -143,6 +143,19 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   const [,staffDashboard]=await request('admin','GET',admin);
   assert.ok(staffDashboard.orders.find(order=>order.id===item.id).cancellation_requested);
   assert.equal(staffDashboard.audit.filter(entry=>entry.kind==='cancellation_support'&&entry.target===item.id).length,1);
+  const reference=checkout.id.slice(0,8);
+  const [,history]=await request('admin/order-history?ref='+reference,'GET',admin);
+  assert.equal(history.items[0].order_id,checkout.id);
+  assert.equal(history.items[0].buyer_email,buyer[1]);
+  assert.equal(history.items[0].photo,product.photo);
+  assert.ok(history.events.some(event=>event.kind==='cancellation_support'));
+  assert.equal((await request('admin/order-history?ref='+reference,'GET',buyer))[0],403);
+  assert.equal((await request('seller/order-history?ref='+reference,'GET',other))[1].items.length,0);
+  const date=history.items[0].created_at.slice(0,10);
+  const [,ledger]=await request('seller/order-history?state=preparing&from='+date+'&to='+date,'GET',seller);
+  assert.equal(ledger.items[0].order_id,checkout.id);
+  assert.deepEqual(ledger.events,[]);
+  assert.equal((await request('seller/order-history?from=2026-02-30','GET',seller))[0],400);
   assert.equal((await request('admin/orders/'+item.id,'PATCH',seller,{state:'approve_cancellation'}))[0],403);
   for (const expected of [200,409]) {
     assert.equal((await request('admin/orders/'+item.id,'PATCH',admin,{state:'approve_cancellation'}))[0],expected);

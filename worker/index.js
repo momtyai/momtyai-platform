@@ -373,6 +373,57 @@ async function authentication(request,env,path) {
   fail(503,'auth_unavailable');
 }
 
+async function orderHistory(db, request, sellerId) {
+  const params = new URL(request.url).searchParams;
+  const reference = (params.get('ref') || '').trim().toLowerCase().replace(/^#/, '');
+  const state = params.get('state') || '';
+  const from = params.get('from') || '';
+  const to = params.get('to') || '';
+  const page = Number(params.get('page') || 1);
+  const dateValid = value => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value);
+  if ((reference && !/^[0-9a-f]{8}$/.test(reference) && !uuid.test(reference)) ||
+      (state && !['requested','preparing','shipped','completed','declined'].includes(state)) ||
+      !dateValid(from) || !dateValid(to) || (from && to && from>to) ||
+      !Number.isSafeInteger(page) || page<1 || page>100000) fail(400,'invalid_fields');
+  const conditions = ['1=1'];
+  const args = [];
+  if (sellerId) {
+    conditions.push('i.seller_id=?');
+    args.push(sellerId);
+  }
+  if (reference) {
+    conditions.push(reference.length===8 ? 'o.id LIKE ?' : 'o.id=?');
+    args.push(reference.length===8 ? reference+'-%' : reference);
+  }
+  if (state) {
+    conditions.push(state==='preparing' || state==='shipped' ? 'i.fulfillment=?' : 'i.state=?');
+    args.push(state);
+  }
+  if (from) {
+    conditions.push('o.created_at>=?');
+    args.push(from);
+  }
+  if (to) {
+    conditions.push('o.created_at<?');
+    args.push(new Date(Date.parse(to)+86400000).toISOString().slice(0,10));
+  }
+  const pageSize = 12;
+  const items = await rows(db,`SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,
+    o.buyer_email,o.shipping_address,s.name AS seller,p.photo,
+    ${cancellationTicket} AS cancellation_requested
+    FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
+    LEFT JOIN products p ON p.id=i.product_id WHERE ${conditions.join(' AND ')}
+    ORDER BY o.created_at DESC,o.id DESC,i.id LIMIT ? OFFSET ?`,...args,pageSize+1,(page-1)*pageSize);
+  const hasNext = items.length>pageSize;
+  if (hasNext) items.pop();
+  const itemIds = items.map(item=>item.id);
+  const events = !sellerId && reference && itemIds.length ? await rows(db,`SELECT target,kind,decision,created_at
+    FROM marketplace_audit WHERE target IN (${itemIds.map(()=>'?').join(',')})
+      AND kind IN ('order','cancellation_support') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
+  return json({items,events,page,hasNext});
+}
+
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
@@ -419,6 +470,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
     if (method === 'GET' && path === '/api/admin') {
       const [sellers, products, orders, agreements, commission, totals, audit] = await Promise.all([
         rows(db, 'SELECT * FROM sellers ORDER BY created_at DESC LIMIT 150'),
@@ -583,6 +635,10 @@ async function api(request, env, path) {
     return json({ ok: true }, 201);
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
+  if (method==='GET' && path==='/api/seller/order-history') {
+    if (!seller) fail(403,'forbidden');
+    return orderHistory(db,request,user.id);
+  }
   if (seller && path === '/api/seller/agreements' && method === 'GET') {
     return json(await rows(db,'SELECT id,title,body,created_at,signed_name,signed_at,withdrawn_at FROM seller_agreements WHERE seller_id=? ORDER BY created_at DESC',user.id));
   }

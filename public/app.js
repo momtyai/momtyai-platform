@@ -464,7 +464,8 @@ function orderRows(orders, mode) {
     const net=item.return_state==='approved' ? 0 : gross-Math.round(gross*item.commission_bps/10000);
     const state=item.return_state ? 'return_'+item.return_state : item.fulfillment || item.state;
     const governorate = shipping && syria.find(([key])=>key===shipping.governorate);
-    return `<li><div><strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
+    return `<li><div class="order-line">${item.photo?'<img class="order-thumb" src="'+html(item.photo)+'" alt="" loading="lazy">':''}<div>
+      <strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
       <small>${money(gross,item.currency)} · ${html(item.buyer_email || item.seller || '')}</small>
       <small>${html(item.order_id.slice(0,8))} · ${html(item.created_at)}</small>
       ${supportStatus}
@@ -474,8 +475,70 @@ function orderRows(orders, mode) {
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
       ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}
-      </div><div class="actions">${status(state)}${controls}</div></li>`;
+      </div></div><div class="actions">${status(state)}${controls}</div></li>`;
   }));
+}
+
+const orderDate = value => {
+  const date = new Date(String(value).replace(' ','T').replace(/(\d\d:\d\d:\d\d)$/,'$1Z'));
+  return Number.isNaN(date.getTime()) ? html(value) : new Intl.DateTimeFormat(lang,{
+    dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Damascus'
+  }).format(date);
+};
+
+async function historyWorkspace(mode, demoOrders) {
+  if (tour) return orderRows(demoOrders,mode);
+  const filters = new URLSearchParams();
+  for (const key of ['ref','state','from','to','page']) {
+    if (pageUrl.searchParams.get(key)) filters.set(key,pageUrl.searchParams.get(key));
+  }
+  const base = '/'+mode;
+  const historyLink = query => tabLink(base,'orders') + (query.size?'&'+query.toString():'');
+  const field = key => html(filters.get(key)||'');
+  const statuses = [
+    ['',t('All statuses','كل الحالات')], ['requested',t(...states.requested)], ['preparing',t(...states.preparing)],
+    ['shipped',t(...states.shipped)], ['completed',t(...states.delivered)], ['declined',t('Cancelled or declined','ملغاة أو مرفوضة')]
+  ];
+  const search = `<form action="${base}" method="get" class="fields">
+    <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="tab" value="orders">
+    <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" pattern="#?([0-9a-fA-F]{8}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})" placeholder="b50a142d" value="${field('ref')}"></label>
+    <label>${t('Status','الحالة')}<select name="state">${statuses.map(([key,label])=>`<option value="${key}" ${key===(filters.get('state')||'')?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label>${t('From date','من تاريخ')}<input type="date" name="from" value="${field('from')}"></label>
+    <label>${t('To date','إلى تاريخ')}<input type="date" name="to" value="${field('to')}"></label>
+    <div class="actions"><button class="btn primary">${t('Find orders','ابحث بالطلبات')}</button>
+    ${button(t('Clear filters','امسح الفلاتر'),historyLink(new URLSearchParams()))}</div>
+  </form>`;
+  const {items,events,page,hasNext} = await api(mode+'/order-history?'+filters.toString());
+  if (!items.length) return search+empty(t('No matching orders.','ما في طلبات مطابقة.'));
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.order_id)) groups.set(item.order_id,[]);
+    groups.get(item.order_id).push(item);
+  }
+  const content = [...groups].map(([id,lines])=>{
+    const [first] = lines;
+    const itemIds = new Set(lines.map(line=>line.id));
+    const timeline = events.filter(event=>itemIds.has(event.target)).map(event=>{
+      const label = event.kind==='cancellation_support'
+        ? t('Cancellation requested through support','طُلب الإلغاء من الدعم')
+        : states[event.decision] ? t(...states[event.decision]) : html(event.decision);
+      return `<li><time>${orderDate(event.created_at)}</time> · ${label}</li>`;
+    }).join('');
+    return `<section class="panel order-record">
+      <div class="heading-row"><h3><a class="link" href="${html(historyLink(new URLSearchParams({ref:id})))}">${t('Order','الطلب')} #${html(id.slice(0,8))}</a></h3><time>${orderDate(first.created_at)}</time></div>
+      ${mode==='admin'?'<p>'+t('Buyer email','بريد المشتري')+' · '+html(first.buyer_email)+'</p>':''}
+      ${orderRows(lines.map(line=>mode==='admin'?{...line,buyer_email:null}:line),mode)}
+      ${timeline?'<h4>'+t('Order activity','سجل حركة الطلب')+'</h4><ul class="order-events">'+timeline+'</ul>':''}
+    </section>`;
+  }).join('');
+  const pageLink = number => {
+    const query = new URLSearchParams(filters);
+    query.set('page',number);
+    return historyLink(query);
+  };
+  const pages = `<div class="actions">${page>1?button(t('Previous','السابق'),pageLink(page-1)):''}
+    ${hasNext?button(t('Next','التالي'),pageLink(page+1)):''}</div>`;
+  return search+content+((page>1||hasNext)?pages:'');
 }
 
 let checkoutQuote=null;
@@ -658,7 +721,7 @@ async function sellerPage() {
         return `<li><div><strong>${localized(item)}</strong>${optionsList}${add}</div></li>`;
       })));
     } else if (selected === 'orders') {
-      content = panel(labels.orders,orders.length ? orderRows(orders,'seller') : `<div class="empty-state"><p>${t('No orders for your shop yet. New buyer requests will appear here.','لا توجد طلبات لمتجرك بعد. ستظهر هنا طلبات المشترين الجديدة.')}</p>${button(t('Review your listings','راجع منتجاتك'),tabLink('/seller','listings'),true)}</div>`);
+      content = panel(t('Order history','سجل الطلبات'),await historyWorkspace('seller',orders));
     } else {
       content = metrics([
         [t('Published listings','المنتجات المنشورة'),products.filter(item=>item.state==='active').length],
@@ -711,7 +774,7 @@ async function adminPage() {
     content = panel(labels.products,queue);
   } else if (selected === 'orders') {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
-      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order items by seller','عناصر الطلبات حسب البائع'),orders.length ? orderRows(orders,'admin') : `<div class="empty-state"><p>${t('No orders yet. Orders appear after a buyer submits a request from the bag.','لا توجد طلبات بعد. ستظهر الطلبات بعد أن يرسل المشتري طلبه من السلة.')}</p>${button(t('View product approvals','مراجعة المنتجات'),tabLink('/admin','products'))}</div>`) + pilotBalances(orders);
+      [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order management','إدارة الطلبات'),await historyWorkspace('admin',orders)) + pilotBalances(orders);
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
       <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}">${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>

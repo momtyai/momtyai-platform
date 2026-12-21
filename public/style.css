@@ -23,6 +23,10 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 img { width: 100%; display: block; }
 [hidden] { display: none !important; }
+.order-record { margin-block-start: 1rem; }
+.order-line { display: flex; align-items: flex-start; gap: .75rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.order-thumb { flex: none; inline-size: 56px; block-size: 56px; border-radius: 8px; object-fit: cover; }
+.order-events { padding-inline-start: 1.25rem; }
 .wrap { width: min(1260px, calc(100% - 88px)); margin-inline: auto; }
 .skip { position: fixed; inset-inline-start: 15px; top: 0; padding: 10px 14px; background: var(--paper); translate: 0 -110%; z-index: 5; }
 .skip:focus { translate: 0; }
