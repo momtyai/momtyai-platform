@@ -14,6 +14,8 @@ The release goal is one bilingual, mobile-friendly transaction from a Syrian buy
 
 With Node 22 or newer, run `npm ci` and `npm run pilot`. It opens http://localhost:4173 with a temporary embedded Postgres database and prints one-time sign-in URLs for the five test roles. Open each in a separate browser profile. Create both seller applications, issue and sign the agreements, approve the shops, add and moderate the listings, then place the order with a Damascus fixture address. The simulated delivery fee is 500 SYP per shop. Restarting the server clears the test records and gives you fresh sign-in links.
 
+Run `npm run pilot -- --ready-to-buy` to start at checkout instead. The runner approves one test seller and publishes an in-stock listing through the application APIs. Open the buyer's sign-in link, add the swaddle to the bag, and enter a test address in Damascus. Confirm the simulated order and compare its reference and status in purchase history, Seller Center, and Admin. The buyer, seller A, and staff links use separate accounts. The default runner is available to audit applications and moderation from an empty database.
+
 ## Release
 
 The pilot branch skips automatic Vercel builds. Use the local rehearsal to verify trial orders. The live marketplace keeps its existing Vercel deployment and its existing Supabase database. A future live release needs the checked-in migration applied through the normal production release workflow.

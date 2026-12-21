@@ -183,6 +183,10 @@ function shell() {
 const categoryOptions = (selected, all = false) => (all ? '<option value="">' + t('All categories','كل الأقسام') + '</option>' : '') + Object.keys(categoryNames)
   .map(key => `<option value="${key}" ${selected === key ? 'selected' : ''}>${category(key)}</option>`).join('');
 const empty = text => `<p class="empty">${text}</p>`;
+const checkoutTourLink = () => tour ? '' : button(
+  t('Try a simulated order','جرّب طلبًا تجريبيًا'),'/shop?tour=buyer',true
+);
+const emptyMarketplace = () => empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
 function cards(products) {
   if (!products.length) return empty(t('No products match this search.','لا توجد منتجات تطابق البحث.'));
   return '<div class="grid">' + products.map(product => `<article class="card">
@@ -252,7 +256,7 @@ function home() {
   </nav><section class="section">
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
-    ${catalog.length ? cards(catalog.slice(0, 8)) : empty(t('Products from approved sellers will appear here as their shops publish them.','تظهر هنا منتجات البائعين المعتمدين عندما تنشرها متاجرهم.'))}
+    ${catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace()}
     ${sampleCatalog(demoProducts)}</section>`;
 }
 
@@ -283,7 +287,7 @@ function shop() {
       <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
       <button class="btn primary">${t('Search','بحث')}</button>
-    </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length ? cards(matches) : empty(t('Products from approved sellers will appear here as their shops publish them.','تظهر هنا منتجات البائعين المعتمدين عندما تنشرها متاجرهم.'))}
+    </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length ? cards(matches) : emptyMarketplace()}
     ${sampleCatalog(samples)}${!matches.length && !samples.length && !catalog.length && (q || selected) ? empty(t('No samples match your search.','لا توجد منتجات تجريبية تطابق بحثك.')) : ''}
     </section>`;
 }
@@ -302,7 +306,7 @@ function details(product) {
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
     <p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
-    ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>`
+    ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : product.stock ? `<form class="actions" data-form="bag-add">
         ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${html(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}

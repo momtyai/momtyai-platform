@@ -24,12 +24,60 @@ const env={
   MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500'
 };
 const destinations={buyer:'/shop','buyer-two':'/shop','seller-a':'/seller/signup','seller-b':'/seller/signup',staff:'/admin'};
-const links=[];
-for (const [role,path] of Object.entries(destinations)) {
+async function signInToken(role, path) {
   const token=randomBytes(32).toString('base64url');
   const hash=createHash('sha256').update(token).digest('base64url');
   await DB.prepare('INSERT INTO momty_email_links(token,email,destination,expires) VALUES(?,?,?,?)')
     .bind(hash,role+'@momty.test',path+'?lang=en',Math.floor(Date.now()/1000)+3600).run();
+  return token;
+}
+
+async function pilotRequest(path, method, body, cookie) {
+  const response=await worker.fetch(new Request(origin+'/api/'+path,{
+    method,headers:{origin,'content-type':'application/json',...(cookie?{cookie}:{})},
+    body:body===undefined?undefined:JSON.stringify(body)
+  }),env);
+  if (!response.ok) throw new Error(`Pilot setup: ${method} ${path} returned ${response.status}`);
+  return response;
+}
+
+async function pilotSession(role) {
+  const token=await signInToken(role,destinations[role]);
+  const response=await pilotRequest('auth/verify','POST',{token});
+  return response.headers.getSetCookie()[0].split(';',1)[0];
+}
+
+async function publishPilotListing() {
+  const seller=await pilotSession('seller-a');
+  const staff=await pilotSession('staff');
+  await pilotRequest('seller/register','POST',{
+    name:'Momty Pilot Test Shop',description:'Test-only shop for the Momty checkout rehearsal.'
+  },seller);
+  const {seller:shop}=await (await pilotRequest('me','GET',undefined,seller)).json();
+  await pilotRequest('admin/sellers/'+shop.id,'PATCH',{state:'approved'},staff);
+  const photo=await readFile(new URL('../public/assets/sample-swaddle.webp',import.meta.url));
+  const {id}=await (await pilotRequest('seller/products','POST',{
+    name_en:'Pilot cotton swaddle',name_ar:'لفافة قطنية للاختبار',
+    description_en:'Cotton swaddle for a simulated Momty purchase.',
+    description_ar:'لفافة قطنية مخصصة لتجربة الشراء على مومتي.',
+    category:'newborn',photo:'data:image/webp;base64,'+photo.toString('base64'),
+    price:42000,stock:12,material:'Cotton'
+  },seller)).json();
+  await pilotRequest('seller/products/'+id,'PATCH',{state:'submit'},seller);
+  const {products}=await (await pilotRequest('admin','GET',undefined,staff)).json();
+  const {review_revision:revision}=products.find(product=>product.id===id);
+  await pilotRequest('admin/products/'+id,'PATCH',{state:'approve',revision},staff);
+  const {stock}=await (await pilotRequest('products/'+id,'GET')).json();
+  if (stock!==12) throw new Error('Pilot listing stock was not published');
+  destinations.buyer='/product/'+id;
+  destinations['seller-a']='/seller';
+}
+
+if (process.argv.includes('--ready-to-buy')) await publishPilotListing();
+
+const links=[];
+for (const [role,path] of Object.entries(destinations)) {
+  const token=await signInToken(role,path);
   links.push([role,origin+'/login?lang=en#token='+token]);
 }
 const server=createServer(async (incoming,outgoing)=>{

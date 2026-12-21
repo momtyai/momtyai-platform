@@ -2,6 +2,12 @@
 
 Source: Momty-Marketplace-Audit.pdf, 18 December 2026. Pilot prices are in Syrian pounds (SYP). Historical TRY records retain their currency. Pilot addresses and payments are test data and are isolated from live commerce.
 
+## Vercel follow-up · 21 December 2026
+
+- **P0 · Public purchase blocked.** The public catalog showed four display samples and no buyable listing. The selected Supabase production project had one approved seller and one listing, marked draft and rejected. Ask the seller to resolve the moderation feedback and resubmit, or onboard a new eligible listing. Verify the approved SYP listing from a fresh session through a saved order request and matching status in all three roles.
+- **Sandbox.** The Vercel role tour created a simulated order, showed the same reference in Buyer, Seller, and Admin, and reflected the seller's acceptance in purchase history. The local ready-to-buy runner exercises these roles with real application sessions and temporary Postgres data.
+- **Still open.** Verify signed-in production permissions, persistence, and fulfillment with authorized accounts and inventory. The production admin navigation reviewed for this audit did not expose category management. The tour also displayed two seed orders with the same shortened reference.
+
 | Task | Priority | Acceptance |
 |---|---|---|
 | MOMTY-01 · Publish a purchasable Syrian pilot listing | P0 | Two sellers submit real checkout-enabled test products. An admin approves them. The buyer sees shop, SYP price, stock and Add to bag. Browsing samples stay out of checkout. |
