@@ -363,6 +363,17 @@ test('notifications are transactional, role-scoped, and independently marked rea
   await request('notifications','PATCH',seller,{all:true});
   assert.equal((await request('notifications?count=1','GET',seller))[1].unread,0);
   assert.ok((await feed(buyer)).unread>0);
+  const scoped=async (account,area)=>(await request('notifications?workspace='+area,'GET',account))[1];
+  assert.ok((await scoped(admin,'admin')).items.every(n=>n.kind.startsWith('admin_')));
+  assert.ok((await scoped(seller,'seller')).items.every(n=>n.kind.startsWith('seller_')));
+  assert.ok((await scoped(buyer,'buyer')).items.every(n=>n.kind.startsWith('buyer_')));
+  assert.equal((await request('notifications?workspace=admin','GET',buyer))[0],403);
+  const staffOrder=checkoutData([{id:first.id,quantity:1,price:product.price}]);
+  assert.equal((await request('orders','POST',admin,staffOrder))[0],201);
+  assert.equal((await scoped(admin,'buyer')).unread,1);
+  await request('notifications?workspace=admin','PATCH',admin,{all:true});
+  assert.equal((await scoped(admin,'admin')).unread,0);
+  assert.equal((await scoped(admin,'buyer')).unread,1);
 });
 
 test('Momty verified email session is single-use and revocable', async () => {

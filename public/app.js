@@ -5,7 +5,7 @@ import { createTour, tourRoles } from './tour.js';
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const pageUrl = new URL(location.href);
-const publicDemos = !document.querySelector('meta[name="momty-production"]');
+const publicDemos = document.querySelector('meta[name="momty-demos"]')?.content==='true';
 const tour = publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
 const tourApi = tour ? createTour(tour, sessionStorage) : null;
 const tourPath = path => {
@@ -17,10 +17,14 @@ const tourPath = path => {
 const route = pageUrl.pathname.replace(/\/$/, '') || '/';
 const authPage = route === '/login' || route === '/signup';
 const requestedDestination = pageUrl.searchParams.get('next') || '';
-const authDestination = /^\/(account|favorites|orders|notifications|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
+const authDestination = /^\/(account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
 const workspaceRoute = (authPage ? authDestination : route).split('?')[0];
-const workspacePath = workspaceRoute === '/admin' ? '/admin'
-  : workspaceRoute === '/seller' || workspaceRoute === '/seller/signup' ? '/seller' : '';
+const workspacePath = ['/admin','/admin/notifications'].includes(workspaceRoute) ? '/admin'
+  : ['/seller','/seller/signup','/seller/notifications'].includes(workspaceRoute) ? '/seller' : '';
+const notificationArea = workspacePath.slice(1) || 'buyer';
+const notificationPath = workspacePath + '/notifications';
+const notificationRoute = route === notificationPath;
+const notificationApi = 'notifications?workspace=' + notificationArea;
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -152,8 +156,9 @@ function notificationLabel() {
 }
 
 function notificationBell() {
-  return me.signedIn && !tour
-    ? `<a class="icon-btn notification-bell" href="${withLang('/notifications')}" aria-label="${notificationLabel()}">
+  const canOpen = notificationArea === 'admin' ? me.admin : notificationArea === 'seller' ? me.seller : me.signedIn;
+  return canOpen && !tour
+    ? `<a class="icon-btn notification-bell" href="${withLang(notificationPath)}" aria-label="${notificationLabel()}">
       ${icon('bell')}<span class="count" aria-hidden="true" ${unreadNotifications?'':'hidden'}>${unreadNotifications>99?'99+':unreadNotifications}</span></a>` : '';
 }
 
@@ -168,8 +173,8 @@ function setNotificationCount(unread) {
 }
 
 async function refreshNotificationCount() {
-  if (document.hidden || !me.signedIn || tour || route==='/notifications') return;
-  try { setNotificationCount((await api('notifications?count=1')).unread); } catch { /* Keep the last count. */ }
+  if (document.hidden || !$('.notification-bell') || notificationRoute) return;
+  try { setNotificationCount((await api(notificationApi+'&count=1')).unread); } catch { /* Keep the last count. */ }
 }
 
 function shell() {
@@ -200,8 +205,6 @@ function shell() {
     ${languageLink}
     ${notificationBell()}
     <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
-    <a class="plain sell-link" href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
-    ${me.admin ? '<a class="plain sell-link" href="/admin">'+t('Staff workspace','مساحة الإدارة')+'</a>' : ''}
     ${!me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
     <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
     <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
@@ -1044,15 +1047,18 @@ function notificationDestination(item) {
   if (kind.startsWith('admin_store_')) return tabLink('/admin','sellers')+'&focus='+id+'#notice-store-'+id;
   if (kind.startsWith('seller_store_')) return tabLink('/seller','overview');
   if (kind.includes('_agreement_')) return tabLink(kind.startsWith('admin_')?'/admin':'/seller','agreements')+'&focus='+id+'#notice-agreement-'+id;
-  return withLang('/notifications');
+  return withLang(notificationPath);
 }
 
 async function notificationsPage() {
   const title=t('Notifications','الإشعارات');
   const copy='';
-  if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/notifications')));
+  if (!me.signedIn) return workspace(title,copy,signInPanel(withLang(notificationPath)));
+  if ((notificationArea==='admin'&&!me.admin) || (notificationArea==='seller'&&!me.seller)) {
+    return workspace(title,copy,empty(t('You do not have access to this workspace.','ما عندك صلاحية لهالمساحة.')));
+  }
   const page=Math.max(1,Math.min(1000,Number.parseInt(pageUrl.searchParams.get('page'),10)||1));
-  const {items,unread,has_next}=await api('notifications?page='+page);
+  const {items,unread,has_next}=await api(notificationApi+'&page='+page);
   setNotificationCount(unread);
   const rows=items.map(item=>{
     const label=notificationMessages[item.kind]||[ 'Marketplace update','تحديث من مومتي'];
@@ -1063,8 +1069,8 @@ async function notificationsPage() {
       <time>${orderDate(item.created_at)}</time></a></li>`;
   });
   const pager=(page>1||has_next)?`<nav class="actions" aria-label="${title}">
-    ${page>1?button(t('Previous','السابق'),withLang('/notifications')+'&page='+(page-1)):''}
-    ${has_next?button(t('Next','التالي'),withLang('/notifications')+'&page='+(page+1)):''}</nav>`:'';
+    ${page>1?button(t('Previous','السابق'),withLang(notificationPath)+'&page='+(page-1)):''}
+    ${has_next?button(t('Next','التالي'),withLang(notificationPath)+'&page='+(page+1)):''}</nav>`:'';
   return workspace(title,copy,`<div class="panel notification-inbox">
     ${unread?`<div class="actions"><button type="button" class="btn small" data-notifications-read-all>${t('Mark all as read','علّم الكل كمقروء')}</button></div>`:''}
     ${rows.length?`<ul class="notification-list">${rows.join('')}</ul>`:empty(t('No notifications yet.','لا توجد إشعارات بعد.'))}${pager}</div>`);
@@ -1095,7 +1101,7 @@ async function render() {
   else if (route === '/seller') content = await sellerPage();
   else if (route === '/admin') content = await adminPage();
   else if (route === '/orders') content = await myOrders();
-  else if (route === '/notifications') content = await notificationsPage();
+  else if (notificationRoute) content = await notificationsPage();
   else if (route.startsWith('/product/')) {
     const id = route.split('/')[2];
     currentProduct = publicDemos && demoProducts.find(product => product.id === id);
@@ -1400,7 +1406,7 @@ document.addEventListener('click', event => {
   if (notice) {
     if (notice.dataset.unread==='true' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      api('notifications','PATCH',{id:notice.dataset.notification}).catch(()=>{}).finally(()=>location.assign(notice.href));
+      api(notificationApi,'PATCH',{id:notice.dataset.notification}).catch(()=>{}).finally(()=>location.assign(notice.href));
     }
     return;
   }
@@ -1413,7 +1419,7 @@ document.addEventListener('click', event => {
       const next = withLang(workspacePath || '/');
       location.assign(result.legacy ? signout(next) : next);
     } else if (control.hasAttribute('data-notifications-read-all')) {
-      await api('notifications','PATCH',{all:true});
+      await api(notificationApi,'PATCH',{all:true});
       await render();
     } else if (control.dataset.favorite) {
       const id=control.dataset.favorite;
@@ -1478,7 +1484,7 @@ async function start() {
       for (const id of await api('favorite-ids').catch(()=>[])) favoriteIds.add(id);
     }
     await render();
-    if (me.signedIn && !tour && route!=='/notifications') {
+    if ($('.notification-bell') && !notificationRoute) {
       refreshNotificationCount();
       setInterval(refreshNotificationCount,45000);
       document.addEventListener('visibilitychange',refreshNotificationCount);

@@ -221,7 +221,7 @@ function accountPassword(value) {
 const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOOGLE_CLIENT_SECRET);
 
 function authDestination(value) {
-  if (typeof value !== 'string' || !/^\/(account|favorites|orders|notifications|bag|seller(?:\/signup)?|admin|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
+  if (typeof value !== 'string' || !/^\/(account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
   return value;
 }
 
@@ -515,27 +515,34 @@ async function api(request, env, path) {
     fail(405, 'method_not_allowed');
   }
 
-  if (path === '/api/notifications' && method === 'GET') {
-    const scope = '(n.recipient_id=? OR (n.recipient_id IS NULL AND ?=1))';
-    const params = [user.id,user.id,user.admin?1:0];
-    const join = 'FROM notifications n LEFT JOIN notification_reads r ON r.notification_id=n.id AND r.account_id=?';
-    const count = await statement(db,`SELECT COUNT(*) AS unread ${join} WHERE ${scope} AND r.notification_id IS NULL`,...params).first();
-    if (new URL(request.url).searchParams.get('count')==='1') return json(count);
-    const page = integer(Number(new URL(request.url).searchParams.get('page')||1),1,1000);
-    const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read
-      ${join} WHERE ${scope} ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET ?`,...params,(page-1)*30);
-    return json({...count,items:feed.slice(0,30),has_next:feed.length>30});
-  }
-  if (path === '/api/notifications' && method === 'PATCH') {
-    if (data.all !== true && (typeof data.id!=='string' || !data.id.length || data.id.length>280)) {
-      fail(400,'invalid_fields');
+  if (path === '/api/notifications') {
+    const query = new URL(request.url).searchParams;
+    const workspace = query.get('workspace');
+    if (workspace !== null && !['buyer','seller','admin'].includes(workspace)) fail(400,'invalid_fields');
+    if (workspace==='admin' && !user.admin) fail(403,'forbidden');
+    const workspaceFilter = workspace ? " AND n.kind LIKE ? ESCAPE '!'" : '';
+    const scope = '(n.recipient_id=? OR (n.recipient_id IS NULL AND ?=1))'+workspaceFilter;
+    const scopeParams = [user.id,user.admin?1:0,...(workspace?[workspace+'!_%']:[])];
+    if (method === 'GET') {
+      const params = [user.id,...scopeParams];
+      const join = 'FROM notifications n LEFT JOIN notification_reads r ON r.notification_id=n.id AND r.account_id=?';
+      const count = await statement(db,`SELECT COUNT(*) AS unread ${join} WHERE ${scope} AND r.notification_id IS NULL`,...params).first();
+      if (query.get('count')==='1') return json(count);
+      const page = integer(Number(query.get('page')||1),1,1000);
+      const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read
+        ${join} WHERE ${scope} ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET ?`,...params,(page-1)*30);
+      return json({...count,items:feed.slice(0,30),has_next:feed.length>30});
     }
-    const idFilter = data.all===true ? '' : ' AND id=?';
-    await statement(db,`INSERT INTO notification_reads(account_id,notification_id)
-      SELECT ?,id FROM notifications WHERE (recipient_id=? OR (recipient_id IS NULL AND ?=1))${idFilter}
-      ON CONFLICT(account_id,notification_id) DO NOTHING`,
-      user.id,user.id,user.admin?1:0,...(idFilter?[data.id]:[])).run();
-    return json({ok:true});
+    if (method === 'PATCH') {
+      if (data.all !== true && (typeof data.id!=='string' || !data.id.length || data.id.length>280)) fail(400,'invalid_fields');
+      const idFilter = data.all===true ? '' : ' AND n.id=?';
+      await statement(db,`INSERT INTO notification_reads(account_id,notification_id)
+        SELECT ?,n.id FROM notifications n WHERE ${scope}${idFilter}
+        ON CONFLICT(account_id,notification_id) DO NOTHING`,
+        user.id,...scopeParams,...(idFilter?[data.id]:[])).run();
+      return json({ok:true});
+    }
+    fail(405,'method_not_allowed');
   }
 
   if (path.startsWith('/api/admin')) {
@@ -883,13 +890,13 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const route = /^\/(tour|shop|stores|seller(\/signup)?|signup|login|account|favorites|admin|orders|notifications|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
     let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
-    if (content && route==='/' && !publicDemos) {
-      content = new TextDecoder().decode(content).replace('<head>','<head>\n  <meta name="momty-production" content="true">');
+    if (content && route==='/' && publicDemos) {
+      content = new TextDecoder().decode(content).replace('<head>','<head>\n  <meta name="momty-demos" content="true">');
     }
     return new Response(content, {
       headers: {
