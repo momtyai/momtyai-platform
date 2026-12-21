@@ -30,6 +30,7 @@ export function createTour(role, storage) {
       if(area==='products')return visible().find(p=>p.id===section)||missing();
       if(path==='stores')return state.sellers.filter(s=>s.state==='approved').map(s=>({...s,slug:s.shop_slug}));
       if(area==='stores'){const store=state.sellers.find(s=>s.shop_slug===section&&s.state==='approved');if(!store)return missing();return {store:{...store,slug:store.shop_slug},products:visible().filter(p=>p.seller_id===store.id)};}
+      if(path==='favorite-ids')return state.favorites;
       if(path==='favorites')return visible().filter(p=>state.favorites.includes(p.id));
       if(path==='orders')return state.orders;
       if(path==='seller/dashboard'&&role==='seller')return {products:state.products.filter(p=>p.seller_id===own().id),orders:state.orders.filter(o=>o.seller_id===own().id),variants:variantRows(state.products.filter(p=>p.seller_id===own().id))};

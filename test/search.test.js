@@ -7,6 +7,8 @@ test('Arabic discovery uses explicit age, budget and availability without inferr
   assert.deepEqual(filters,{age:6,max:12000,inStock:true,keyword:'',interpreted:true});
   assert.equal(normalizeSearch('الإِطعام'),'الاطعام');
   assert.equal(requestedFilters('مريلة').keyword,'مريلة');
+  assert.equal(requestedFilters('مريلة أقل من ١٢٠٠٠').keyword,'مريلة');
+  assert.equal(requestedFilters('cotton bib under 1000').keyword,'cotton bib');
 });
 
 test('listing assistance uses seller facts and flags claims for review',()=>{

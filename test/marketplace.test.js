@@ -275,6 +275,48 @@ test('listing photos and color changes require approval for the exact revision',
   assert.deepEqual(published.variants,[{id:variant,label:'Navy',stock:4,price:20000}]);
 });
 
+test('product search and verified reviews work across the buyer journey', async () => {
+  const request=await setup();
+  await request('seller/register','POST',seller,{name:'Omar Baby Store'});
+  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  const [,listing]=await request('seller/products','POST',seller,product);
+  const path='products/'+listing.id;
+  const search=q=>'products?q='+encodeURIComponent(q);
+  const review={rating:5,comment:'ممتازة للاستعمال اليومي'};
+  assert.deepEqual((await request(search('cotton bib')))[1],[]);
+  await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+  for (const query of ['Cotton bib','مَرْيَلَة','Omar']) assert.equal((await request(search(query)))[1][0].id,listing.id);
+  assert.deepEqual((await request(search('cotton bib')+'&category=bath'))[1],[]);
+  assert.deepEqual((await request(search('%_')))[1],[]);
+  assert.deepEqual((await request('favorite-ids','GET',buyer))[1],[]);
+  await request('favorites/'+listing.id,'PATCH',buyer,{saved:true});
+  assert.deepEqual((await request('favorite-ids','GET',buyer))[1],[listing.id]);
+  assert.deepEqual((await request('favorite-ids','GET',other))[1],[]);
+  assert.equal((await request(path+'/reviews','POST',buyer,review))[0],403);
+  const order=checkoutData([{id:listing.id,quantity:1,price:product.price}]);
+  assert.equal((await request('checkout/quote','POST',buyer,order))[0],200);
+  assert.equal((await request('orders','POST',buyer,order))[0],201);
+  assert.equal((await request(path+'/reviews','POST',buyer,review))[0],403);
+  const [,orders]=await request('orders','GET',buyer);
+  for (const state of ['accepted','shipped','completed']) {
+    assert.equal((await request('seller/orders/'+orders[0].id,'PATCH',seller,{state,tracking:'DAM-120'}))[0],200);
+  }
+  assert.equal((await request(path+'/reviews','GET',buyer))[1].eligible,true);
+  assert.equal((await request(path+'/reviews','POST',other,review))[0],403);
+  assert.equal((await request(path+'/reviews','POST',buyer,{rating:6}))[0],400);
+  assert.equal((await request(path+'/reviews','POST',buyer,review))[0],200);
+  assert.equal((await request(search('bib')))[1][0].rating_total,5);
+  const publicReview=(await request(path+'/reviews'))[1].reviews[0];
+  assert.deepEqual(Object.keys(publicReview).sort(),['comment','rating','updated_at']);
+  assert.equal(publicReview.comment,review.comment);
+  assert.equal((await request(path+'/reviews','POST',buyer,{rating:4}))[0],200);
+  assert.equal((await request(path))[1].review_count,1);
+  assert.equal((await request(path))[1].rating_total,4);
+  assert.deepEqual((await request(path+'/reviews','GET',buyer))[1].own,{rating:4,comment:''});
+  await request('admin/products/'+listing.id,'PATCH',admin,{state:'hidden'});
+  assert.equal((await request(path+'/reviews'))[0],404);
+});
+
 test('Momty verified email session is single-use and revocable', async () => {
   const token = 'a'.repeat(43);
   const hash = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('base64url');

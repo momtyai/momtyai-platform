@@ -53,6 +53,7 @@ const status = value => '<span class="status">' + (states[value] ? t(...states[v
 const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
   bag: '<path d="M5 8h14l1 13H4L5 8Z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/>',
   account: '<circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  heart: '<path d="M12 20.5 4.2 13a4.8 4.8 0 0 1 6.8-6.8l1 1 1-1a4.8 4.8 0 0 1 6.8 6.8Z"/>',
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
   newborn: '<path d="M17 11c0 4-5 7.5-5 7.5S7 15 7 11a2.7 2.7 0 0 1 5-1 2.7 2.7 0 0 1 5 1Z"/><circle cx="12" cy="12" r="9"/>',
   feeding: '<path d="M5 3v5a3 3 0 0 0 6 0V3M8 3v17m10-17c-2 3-3 5-3 8h4m0-8v17"/>',
@@ -60,6 +61,9 @@ const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
 })[name] + '</svg>';
 const brand = (href = '/') => `<a class="brand" href="${href}" aria-label="Momty"><img src="/assets/mark.png" alt=""><img src="/assets/word.png" alt="Momty"></a>`;
 let me = { signedIn: false };
+const favoriteIds = new Set();
+let reviewData;
+let reviewPage = 1;
 let bag = read('momty-market-bag', []);
 if (!Array.isArray(bag)) bag = [];
 let toastTimer;
@@ -99,6 +103,7 @@ function errorText(code) {
     checkout_conflict: ['An order already exists for this attempt. Check My orders before starting another checkout.', 'يوجد طلب لهذه المحاولة. راجع طلباتك قبل البدء بطلب جديد.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
+    review_purchase_required:['You can review this product after receiving it.','يمكنك تقييم هذا المنتج بعد استلامه.'],
     duplicate_color:['Give each color a different name.','استخدم اسمًا مختلفًا لكل لون.'],
     photo_invalid:['Choose a valid JPG, PNG or WebP image.','اختر صورة JPG أو PNG أو WebP صالحة.'],
     forbidden: ['You do not have access to this action.', 'ليست لديك صلاحية لهذا الإجراء.'],
@@ -165,13 +170,19 @@ function shell() {
     <a href="/stores">${t('Shops','المتاجر')}</a>
   </nav><div class="tools">
     ${languageLink}
-    <a class="icon-btn" href="/shop#search" aria-label="${t('Search','بحث')}">${icon('search')}</a>
+    <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
     <a class="plain sell-link" href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
     ${me.admin ? '<a class="plain sell-link" href="/admin">'+t('Staff workspace','مساحة الإدارة')+'</a>' : ''}
     ${!me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
     <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
     <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
-  </div>`;
+  </div>
+  <form class="header-search" action="/shop" method="get" role="search">
+    <input type="hidden" name="lang" value="${lang}">
+    <input type="search" name="q" maxlength="100" aria-label="${t('Search products','ابحث عن المنتجات')}" placeholder="${t('Search products or shops','ابحث عن منتج أو متجر')}"
+      value="${route==='/shop'?html(pageUrl.searchParams.get('q')||''):''}">
+    <button class="icon-btn" aria-label="${t('Search','بحث')}">${icon('search')}</button>
+  </form>`;
   footer.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
@@ -179,6 +190,7 @@ function shell() {
     ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a>${logout}` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
     ${me.admin ? `<a href="/admin">${t('Staff workspace','مساحة فريق مومتي')}</a>` : ''}
   </nav>`;
+  if (tour) header.querySelector('.header-search').insertAdjacentHTML('beforeend',`<input type="hidden" name="tour" value="${tour}">`);
   scopeTourLinks(header);
   scopeTourLinks(footer);
 }
@@ -190,6 +202,24 @@ const checkoutTourLink = () => !publicDemos || tour ? '' : button(
   t('Try a simulated order','جرّب طلبًا تجريبيًا'),'/shop?tour=buyer',true
 );
 const emptyMarketplace = () => empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
+const favoriteLabel = saved => saved ? t('Remove from favorites','أزل من المفضّلة') : t('Save to favorites','احفظ في المفضّلة');
+function favoriteButton(product,compact=false) {
+  if (product.demo) return '';
+  const saved=favoriteIds.has(product.id);
+  const body=icon('heart')+(compact?'':` <span>${favoriteLabel(saved)}</span>`);
+  const classes=compact?'icon-btn card-heart':'btn small product-heart';
+  return me.signedIn
+    ? `<button type="button" class="${classes}" data-favorite="${html(product.id)}" aria-pressed="${saved}" aria-label="${favoriteLabel(saved)}">${body}</button>`
+    : `<a class="${classes}" href="/login?lang=${lang}&next=${encodeURIComponent(withLang(productPath(product)))}" aria-label="${t('Sign in to save','سجّل الدخول للحفظ')}">${icon('heart')}${compact?'':` <span>${t('Sign in to save','سجّل الدخول للحفظ')}</span>`}</a>`;
+}
+function ratingSummary(product) {
+  const count=Number(product.review_count)||0;
+  if (!count) return `<span class="rating-summary muted">${t('No ratings yet','لا تقييمات بعد')}</span>`;
+  const format=new Intl.NumberFormat(lang,{maximumFractionDigits:1,numberingSystem:lang==='ar'?'arab':'latn'});
+  const average=format.format(Number(product.rating_total)/count);
+  return `<span class="rating-summary" aria-label="${t('Rating','التقييم')} ${average} ${t('out of five','من خمس نجوم')}"><span aria-hidden="true">★</span> ${average} <small>(${format.format(count)})</small></span>`;
+}
+
 function cards(products) {
   if (!products.length) return empty(t('No products match this search.','لا توجد منتجات تطابق البحث.'));
   return '<div class="grid">' + products.map(product => `<article class="card">
@@ -199,7 +229,14 @@ function cards(products) {
       <h3>${localized(product)}</h3>
       <strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
     </a>
+    ${favoriteButton(product,true)}
+    ${product.demo?'':`<a class="card-rating" href="${productPath(product)}#reviews">${ratingSummary(product)}</a>`}
     ${product.shop_slug ? `<a class="card-shop link" href="${storePath(product.shop_slug)}">${sellerName(product)}</a>` : ''}
+    ${!product.demo && product.stock>0 && product.currency==='SYP'
+      ? product.has_variants || product.variants?.length
+        ? button(t('Choose an option','اختر اللون أو المقاس'),productPath(product)+'#buy')
+        : `<button type="button" class="btn small" data-quick-add="${html(product.id)}">${t('Add to bag','أضف إلى السلة')}</button>`
+      : ''}
   </article>`).join('') + '</div>';
 }
 
@@ -244,7 +281,12 @@ async function storePage(slug) {
 }
 
 async function loadCatalog() {
-  catalog = await api('products');
+  const search = new URLSearchParams();
+  if (route==='/shop' && !tour) for (const key of ['q','category']) {
+    const value=pageUrl.searchParams.get(key);
+    if (value) search.set(key,value);
+  }
+  catalog = await api('products'+(search.size?'?'+search:''));
 }
 
 function home() {
@@ -274,8 +316,8 @@ function shop() {
   const onlyStock=pageUrl.searchParams.get('stock')==='1'||interpreted.inStock||interpreted.interpreted;
   const matchesSearch=item=>{
     const facts=readFacts(item);
-    const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,category(item.category)].join(' '));
-    return (!selected||selected===item.category) && search.includes(interpreted.keyword) &&
+    const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,...(categoryNames[item.category]||[])].join(' '));
+    return (!selected||selected===item.category) && interpreted.keyword.split(/\s+/).every(term=>search.includes(term)) &&
       (age===null||facts.age_months===age) && (max===null||(item.currency==='SYP'&&item.price<=max*100)) &&
       (!onlyStock||item.stock>0);
   };
@@ -284,13 +326,14 @@ function shop() {
   return `<section class="section"><div class="heading-row"><h2>${t('Shop baby essentials','تسوّق مستلزمات الأطفال')}</h2></div>
     <form class="filter" action="/shop" method="get" id="search">
       <input type="hidden" name="lang" value="${lang}">
-      <input type="search" name="q" value="${html(q)}" maxlength="100" placeholder="${t('Search baby essentials','ابحث عن مستلزمات الأطفال')}" aria-label="${t('Search products','ابحث عن المنتجات')}">
+      <input type="hidden" name="q" value="${html(q)}">
+      ${tour?`<input type="hidden" name="tour" value="${tour}">`: ''}
       <select name="category" aria-label="${t('Category','القسم')}">${categoryOptions(selected,true)}</select>
       <label>${t('Age in months','العمر بالأشهر')}<input name="age" type="number" min="0" max="144" value="${html(age)}"></label>
       <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
-      <button class="btn primary">${t('Search','بحث')}</button>
-    </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length ? cards(matches) : emptyMarketplace()}
+      <button class="btn primary">${t('Apply filters','طبّق الفلاتر')}</button>
+    </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length || q || selected ? cards(matches) : emptyMarketplace()}
     ${sampleCatalog(samples)}
     </section>`;
 }
@@ -320,15 +363,13 @@ function details(product) {
     <p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
-      : product.stock ? `<form class="actions" data-form="bag-add">
+      : product.stock ? `<form class="actions" id="buy" data-form="bag-add">
         ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${html(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
         <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
-        <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form>`
+        <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form><div id="bag-added" hidden></div>`
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
     ${product.demo?'':`<p class="stock-line">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+product.stock:t('Currently unavailable','غير متوفر حالياً')}</p>`}
-    ${product.demo ? '' : `<div class="actions favorite-action">${me.signedIn
-      ? `<button class="btn small" data-favorite="${product.id}" data-saved="${Boolean(product.saved)}">${product.saved ? t('Remove from favorites','أزل من المفضّلة') : t('Save to favorites','احفظ في المفضّلة')}</button>`
-      : signInPanel(withLang(productPath(product)),t('Sign in to save','سجّل الدخول للحفظ'))}</div>`}
+    ${product.demo?'':`<div class="actions favorite-action">${favoriteButton(product)}${!tour?`<a class="link" href="#reviews">${ratingSummary(product)}</a>`:''}</div>`}
     ${product.demo?'':`<p class="notice">${t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
     <section class="product-description" aria-labelledby="description-heading">
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
@@ -340,6 +381,29 @@ function details(product) {
     </section>
     ${product.demo ? '' : `<div class="trust">${t('Request this item through Momty. The seller confirms fulfilment.','اطلب المنتج عبر مومتي، ويؤكّد البائع إمكانية تجهيز الطلب.')}</div>`}
     </div></article>`;
+}
+
+function productReviews(product) {
+  if (product.demo || tour) return '';
+  if (!reviewData) return `<section id="reviews" class="panel"><h2>${t('Ratings and reviews','التقييمات والتعليقات')}</h2>
+    <p>${t('Reviews are temporarily unavailable.','التقييمات غير متاحة مؤقتًا.')}</p></section>`;
+  const {reviews,has_next,eligible,own}=reviewData;
+  return `<section id="reviews" class="panel product-reviews" aria-labelledby="reviews-title">
+    <div class="heading-row"><h2 id="reviews-title">${t('Ratings and reviews','التقييمات والتعليقات')}</h2>${ratingSummary(product)}</div>
+    ${eligible?`<form data-form="product-review">
+      <fieldset class="review-scores"><legend>${t('Your rating','تقييمك')}</legend>${[1,2,3,4,5].map(score=>`<label><input type="radio" name="rating" value="${score}" required ${score===own?.rating?'checked':''}> ${score} ★</label>`).join('')}</fieldset>
+      <label class="field">${t('Your comment (optional)','تعليقك (اختياري)')}<textarea name="comment" maxlength="1000" rows="3">${html(own?.comment)}</textarea></label>
+      <button class="btn primary">${own?t('Update review','حدّث تقييمك'):t('Post review','انشر تقييمك')}</button>
+    </form>`:`<p class="muted">${t('You can leave a review after receiving this product.','يمكنك إضافة تقييم بعد استلام هذا المنتج.')}</p>
+      ${me.signedIn?'':signInPanel(withLang(productPath(product)))}`}
+    ${reviews.length?'<ul class="reviews-list">'+reviews.map(review=>`<li>
+      <div><strong>${review.rating} <span aria-hidden="true">★</span><span class="visually-hidden"> ${t('out of five','من خمس نجوم')}</span></strong>
+      <span class="muted">${t('Verified buyer','مشترٍ موثّق')}</span>
+      <small class="muted">${orderDate(review.updated_at)}</small></div>
+      ${review.comment?`<p dir="auto">${html(review.comment)}</p>`:''}</li>`).join('')+'</ul>':empty(t('No reviews yet.','لا توجد تقييمات بعد.'))}
+    ${reviewPage>1||has_next?`<div class="actions">${reviewPage>1?`<button type="button" class="btn small" data-review-page="${reviewPage-1}">${t('Previous reviews','التقييمات السابقة')}</button>`:''}
+      ${has_next?`<button type="button" class="btn small" data-review-page="${reviewPage+1}">${t('More reviews','المزيد من التقييمات')}</button>`:''}</div>`:''}
+  </section>`;
 }
 
 function workspace(title, copy, content) {
@@ -880,7 +944,7 @@ async function favoritesPage() {
   const copy = t('Keep the products you want to revisit in one place.','احتفظ بالمنتجات التي تريد الرجوع إليها في مكان واحد.');
   if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/favorites')));
   const saved = await api('favorites');
-  return workspace(title,copy,saved.length ? cards(saved) : `<div class="empty-state"><p>${t('You have not saved any products yet. Use the heart on a product page to keep it here.','لم تحفظ أي منتجات بعد. استخدم زر المفضّلة في صفحة المنتج لإضافته هنا.')}</p>${button(t('Explore the catalog','استكشف المنتجات'),'/shop',true)}</div>`);
+  return workspace(title,copy,saved.length ? cards(saved) : `<div class="empty-state"><p>${t('You have not saved any products yet. Tap the heart on a product to save it here.','لم تحفظ أي منتجات بعد. اضغط القلب على أي منتج ليظهر هنا.')}</p>${button(t('Explore the catalog','استكشف المنتجات'),'/shop',true)}</div>`);
 }
 
 async function myOrders() {
@@ -942,10 +1006,10 @@ async function render() {
       }
     }
     if (currentProduct) {
-      if (me.signedIn && !currentProduct.demo) currentProduct.saved = (await api('favorites')).some(item=>item.id===id);
+      if (!currentProduct.demo && !tour) reviewData=await api('products/'+id+'/reviews?page='+reviewPage).catch(()=>null);
       const related = currentProduct.demo ? demoProducts : await api('products');
       const similar=related.filter(p=>p.id!==id).sort((a,b)=>Number(b.category===currentProduct.category)-Number(a.category===currentProduct.category)).slice(0,4);
-      content = details(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
+      content = details(currentProduct)+productReviews(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
       document.title = currentProduct['name_' + lang] + ' | Momty';
     }
   }
@@ -963,6 +1027,22 @@ function saveBag() {
   requestId = null;
   checkoutQuote = null;
   write('momty-request-id',null);
+}
+
+async function addToBag(id,variantId,quantity) {
+  const product=await api('products/'+id);
+  const variant=product.variants?.find(item=>item.id===variantId);
+  if (product.demo || product.currency!=='SYP' || (product.variants?.length && !variant)) throw new Error('product_unavailable');
+  const existing=bag.find(item=>item.id===product.id&&(item.variant||'')===(variant?.id||''));
+  const next=(existing?.quantity||0)+quantity;
+  if (!Number.isSafeInteger(quantity)||quantity<1||next>Math.min(variant?.stock??product.stock,20)||(!existing&&bag.length>=20)) throw new Error('product_unavailable');
+  const price=variant?.price??product.price;
+  if (existing) Object.assign(existing,{quantity:next,price});
+  else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,variant_label:variant?.label});
+  saveBag();
+  const count=$('#header .count');
+  if (count) count.textContent=bag.reduce((total,item)=>total+item.quantity,0);
+  toast(t('Added to your bag.','أُضيف إلى سلتك.'));
 }
 
 async function update(control, task) {
@@ -1007,22 +1087,21 @@ main.addEventListener('submit', event => {
   update(control, async () => {
     switch (form.dataset.form) {
       case 'bag-add': {
-        const product=currentProduct;
-        if (!product || product.demo || product.currency!=='SYP') throw new Error('product_unavailable');
-        const variant=(product.variants||[]).find(item=>item.id===fields.variant);
-        if (product.variants?.length&&!variant) throw new Error('product_unavailable');
-        const quantity=Number(fields.quantity);
-        const existing=bag.find(item=>item.id===product.id&&(item.variant||'')===(variant?.id||''));
-        const next=(existing?.quantity||0)+quantity;
-        if (!Number.isSafeInteger(quantity)||quantity<1||next>Math.min(variant?.stock??product.stock,20)||(!existing&&bag.length>=20)) throw new Error('product_unavailable');
-        const price=variant?.price??product.price;
-        if (existing) Object.assign(existing,{quantity:next,price});
-        else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,variant_label:variant?.label});
-        saveBag();
-        shell();
-        toast(t('Added to your bag.','أُضيف إلى سلتك.'));
+        await addToBag(currentProduct.id,fields.variant,Number(fields.quantity));
+        const status=$('#bag-added');
+        if (status) {
+          status.innerHTML=`<p role="status">${t('Added to your bag.','أُضيف إلى سلتك.')}</p>`+button(t('View bag','اعرض السلة'),withLang('/bag'),true);
+          status.hidden=false;
+        }
         return;
       }
+      case 'product-review':
+        await api('products/'+currentProduct.id+'/reviews','POST',{rating:Number(fields.rating),comment:fields.comment});
+        reviewPage=1;
+        await render();
+        $('#reviews-title')?.scrollIntoView({block:'nearest'});
+        toast(t('Your review was saved.','تم حفظ تقييمك.'));
+        return;
       case 'bag-quantity': {
         const item=bag.find(line=>bagKey(line)===form.dataset.key);
         if (!item) return;
@@ -1216,7 +1295,7 @@ document.addEventListener('click', event => {
     message.textContent=t('Empty descriptions were drafted from your facts. Review and edit before saving.','تمت تعبئة الأوصاف الفارغة من بياناتك. راجعها وعدّلها قبل الحفظ.');
     return;
   }
-  const control = event.target.closest('[data-action],[data-remove],[data-favorite],[data-logout],#refresh-bag');
+  const control = event.target.closest('[data-action],[data-remove],[data-favorite],[data-logout],[data-quick-add],[data-review-page],#refresh-bag');
   if (!control) return;
   update(control, async () => {
     if (control.hasAttribute('data-logout')) {
@@ -1225,8 +1304,27 @@ document.addEventListener('click', event => {
       const next = withLang(workspacePath || '/');
       location.assign(result.legacy ? signout(next) : next);
     } else if (control.dataset.favorite) {
-      await api('favorites/'+control.dataset.favorite,'PATCH',{saved:control.dataset.saved!=='true'});
+      const id=control.dataset.favorite;
+      const saved=!favoriteIds.has(id);
+      await api('favorites/'+id,'PATCH',{saved});
+      if (saved) favoriteIds.add(id); else favoriteIds.delete(id);
+      if (route==='/favorites') await render();
+      else for (const target of main.querySelectorAll('[data-favorite]')) {
+        if (target.dataset.favorite!==id) continue;
+        target.setAttribute('aria-pressed',String(saved));
+        target.setAttribute('aria-label',favoriteLabel(saved));
+        const label=target.querySelector('span');
+        if (label) label.textContent=favoriteLabel(saved);
+      }
+    } else if (control.dataset.quickAdd) {
+      await addToBag(control.dataset.quickAdd,undefined,1);
+      if (!control.nextElementSibling?.hasAttribute('data-added-link')) {
+        control.insertAdjacentHTML('afterend',button(t('View bag','اعرض السلة'),withLang('/bag'),false,'data-added-link'));
+      }
+    } else if (control.dataset.reviewPage) {
+      reviewPage=Number(control.dataset.reviewPage);
       await render();
+      $('#reviews-title')?.scrollIntoView({block:'start'});
     } else if (control.dataset.action) {
       await api(control.dataset.action,'PATCH',{state:control.dataset.state,action:control.dataset.state,revision:control.hasAttribute('data-revision') ? Number(control.dataset.revision) : undefined});
       await render();
@@ -1264,8 +1362,12 @@ async function start() {
       throw new Error('catalog_unavailable');
     }));
     await Promise.all(tasks);
+    if (me.signedIn && !workspacePath) {
+      for (const id of await api('favorite-ids').catch(()=>[])) favoriteIds.add(id);
+    }
     await render();
-    if (location.hash === '#search') $('#search input[type=search]')?.focus();
+    if (location.hash === '#search') $('.header-search input[type=search]')?.focus();
+    if (['#reviews','#buy'].includes(location.hash)) $(location.hash)?.scrollIntoView();
     if (location.hash === '#product-editor' || location.hash.startsWith('#inventory-')) {
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
     }

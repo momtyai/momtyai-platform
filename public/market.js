@@ -14,11 +14,14 @@ export function requestedFilters(query) {
   const plain=normalizeSearch(query);
   const age=plain.match(/(\d{1,3})\s*(?:اشهر|شهور|شهر|months?)/);
   const budget=plain.match(/(?:حدود|ضمن|اقل من|تحت|ميزانية|under|budget|up to)\s*([\d,٬]+)/);
-  const general=/هدية|لبيبي|للبيبي|baby gift|baby aged/.test(plain);
-  const inStock=/متوفر|متاح|بالمخزون|in stock/.test(plain);
-  const structured=age||budget||general||inStock;
+  const general=/هدية|لبيبي|للبيبي|baby gift|baby aged/g;
+  const availability=/(?:وتكون\s+)?(?:متوفر[ةه]?|متاح[ةه]?|بالمخزون|in stock)/;
+  const stock=plain.match(availability);
+  const structured=age||budget||stock||plain.match(general);
+  const keyword=[age,budget,stock].filter(Boolean).reduce((value,match)=>value.replace(match[0],' '),plain)
+    .replace(general,' ').trim().replace(/\s+/g,' ');
   return {age:age?Number(age[1]):null,max:budget?Number(budget[1].replace(/[,٬]/g,'')):null,
-    inStock,keyword:structured?'':plain,interpreted:Boolean(structured)};
+    inStock:Boolean(stock),keyword,interpreted:Boolean(structured)};
 }
 
 export function listingReview(facts, descriptions) {

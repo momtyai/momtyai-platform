@@ -1,14 +1,23 @@
-import { syria } from '../public/market.js';
+import { syria, requestedFilters } from '../public/market.js';
 
 const categories = ['newborn', 'feeding', 'bath'];
 const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
-  COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock) AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug`;
+  COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock) AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug,
+  (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
+  (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
+  EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
 const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
   i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
   i.refund_amount,i.refund_recorded_at`;
 const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='cancellation:' || i.id)";
+const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
+  WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode='request'))`;
+const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_ar','s.name',
+  "CASE p.category WHEN 'newborn' THEN 'newborn حديثو الولادة' WHEN 'feeding' THEN 'feeding الاطعام' ELSE 'bath time الاستحمام' END"];
+const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
+  `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
 const visible = "p.state='active' AND s.state='approved'";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -447,11 +456,34 @@ async function api(request, env, path) {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: 'momty' });
   }
+  const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
+  if (reviewProduct && method === 'GET') {
+    const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible}`,reviewProduct).first();
+    if (!product) fail(404,'not_found');
+    const user = await accountIdentity(request,env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request,env));
+    const page = integer(Number(new URL(request.url).searchParams.get('page') || 1),1,1000);
+    const [reviews,own] = await Promise.all([
+      rows(db,`SELECT rating,comment,updated_at FROM product_reviews WHERE product_id=?
+        ORDER BY updated_at DESC,buyer_id LIMIT 11 OFFSET ?`,reviewProduct,(page-1)*10),
+      user && statement(db,`SELECT r.rating,r.comment,${verifiedPurchase} AS eligible FROM products p
+        LEFT JOIN product_reviews r ON r.product_id=p.id AND r.buyer_id=? WHERE p.id=?`,user.id,user.id,reviewProduct).first()
+    ]);
+    return json({reviews:reviews.slice(0,10),has_next:reviews.length>10,own:own?.rating ? {rating:own.rating,comment:own.comment} : null,eligible:Boolean(own?.eligible)});
+  }
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
     const projection = `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible}`;
-    if (!productId) return json(await rows(db, projection + ' ORDER BY p.created_at DESC LIMIT 120'));
+    if (!productId) {
+      const search = new URL(request.url).searchParams;
+      const category = search.get('category');
+      const terms = requestedFilters((search.get('q') || '').slice(0,100)).keyword.split(/\s+/).filter(Boolean);
+      const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
+      const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
+      if (categories.includes(category)) { conditions.push('p.category=?'); args.push(category); }
+      const where = conditions.length ? ' AND ' + conditions.join(' AND ') : '';
+      return json(await rows(db,projection + where + ' ORDER BY p.created_at DESC,p.id LIMIT 120',...args));
+    }
     const product = await statement(db, projection + ' AND p.id=?', productId).first();
     if (!product) return json({error:'not_found'},404);
     product.variants = await rows(db,'SELECT id,label,price,stock FROM product_variants WHERE product_id=? ORDER BY label',productId);
@@ -632,6 +664,21 @@ async function api(request, env, path) {
         JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? ORDER BY o.created_at DESC LIMIT 120`, user.id));
   }
 
+  if (reviewProduct && method === 'POST') {
+    const rating = integer(data.rating,1,5);
+    const comment = data.comment === undefined ? '' : text(data.comment,0,1000);
+    const result = await statement(db,`INSERT INTO product_reviews(product_id,buyer_id,rating,comment)
+      SELECT p.id,?,?,? FROM products p JOIN sellers s ON s.id=p.seller_id
+      WHERE p.id=? AND ${visible} AND ${verifiedPurchase}
+      ON CONFLICT(product_id,buyer_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=CURRENT_TIMESTAMP`,
+      user.id,rating,comment,reviewProduct,user.id).run();
+    if (!result.meta.changes) fail(403,'review_purchase_required');
+    return json({ok:true});
+  }
+  if (method === 'GET' && path === '/api/favorite-ids') {
+    const saved = await rows(db,'SELECT product_id FROM favorites WHERE buyer_id=?',user.id);
+    return json(saved.map(row=>row.product_id));
+  }
   if (method === 'GET' && path === '/api/favorites') {
     return json(await rows(db, `SELECT ${publicColumns} FROM favorites f JOIN products p ON p.id=f.product_id
       JOIN sellers s ON s.id=p.seller_id WHERE f.buyer_id=? AND ${visible} ORDER BY f.created_at DESC`,user.id));
