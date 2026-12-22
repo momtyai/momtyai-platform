@@ -907,7 +907,8 @@ async function sellerPage() {
           ${ready?optionsList+add:`<p>${t('Add three photos before updating this listing.','أضف ثلاث صور قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
       })));
     } else if (selected === 'orders') {
-      const shipments=me.deliveryOperations?await api('seller/shipments'):[];
+      const ref=pageUrl.searchParams.get('ref');
+      const shipments=me.deliveryOperations?await api('seller/shipments'+(ref?'?ref='+encodeURIComponent(ref):'')):[];
       content = (shipments.length?panel(t('Shipments','الشحنات'),list(shipments.map(sellerShipmentCard))):'') + panel(t('Order history','سجل الطلبات'),await historyWorkspace('seller',orders));
     } else {
       content = metrics([
@@ -921,7 +922,9 @@ async function sellerPage() {
 }
 
 const shipmentLabels={
-  pending:['Order received','تم استلام الطلب'],ready:['Ready for pickup','جاهز للاستلام'],
+  pending:['Waiting for seller','بانتظار البائع'],accepted:['Seller received the order','استلم البائع الطلب'],
+  cancellation_requested:['Cancellation requested through support','طلب الإلغاء عند الدعم'],
+  cancellation_dismissed:['Support closed the cancellation request','أغلق الدعم طلب الإلغاء'],ready:['Ready for pickup','جاهز للاستلام'],
   picked_up:['Picked up by courier','استلمها المندوب'],out_for_delivery:['Out for delivery','بالطريق للزبون'],
   delivered:['Delivered','تم التسليم'],delivery_failed:['Delivery failed','تعذّر التسليم'],
   returned:['Returned to seller','رجعت للبائع'],cancelled:['Cancelled','ملغاة']
@@ -932,8 +935,12 @@ const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.s
   <small>${shipmentStatus(shipment.status)} · ${html(orderDate(shipment.updated_at))}</small>
   ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}</div>
   ${shipment.status==='pending'?'<div class="actions">'+
-    action(t('Ready for pickup','جاهز للاستلام'),'seller/shipments/'+shipment.id,'ready')+
-    action(t('Decline shipment','ارفض الشحنة'),'seller/shipments/'+shipment.id,'cancelled')+'</div>':''}</li>`;
+    action(t('Order received','استلمت الطلب'),'seller/shipments/'+shipment.id,'accepted')+
+    action(t('Decline shipment','ارفض الشحنة'),'seller/shipments/'+shipment.id,'cancelled')+'</div>':
+    shipment.status==='accepted'&&!shipment.cancellation_requested_at
+      ?action(t('Ready for pickup','جاهز للاستلام'),'seller/shipments/'+shipment.id,'ready'):''}
+  ${shipment.cancellation_requested_at&&!['cancelled','returned','delivered'].includes(shipment.status)
+    ?'<small>'+shipmentLabel('cancellation_requested')+'</small>':''}</li>`;
 
 async function shipmentAdminPage() {
   const query=new URLSearchParams();
@@ -941,17 +948,21 @@ async function shipmentAdminPage() {
   const state=pageUrl.searchParams.get('status')||'';
   if (ref) query.set('ref',ref);
   if (state) query.set('status',state);
+  const cancellations=pageUrl.searchParams.get('cancellation')==='1';
+  if (cancellations) query.set('cancellation','1');
   const {shipments,demo}=await api('admin/shipments?'+query.toString());
   const active=pageUrl.searchParams.get('shipment');
-  const events=shipments.some(shipment=>shipment.id===active)?await api('admin/shipments/'+active+'/events'):[];
+  const [events,items]=shipments.some(shipment=>shipment.id===active)
+    ?await Promise.all([api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items')]):[[],[]];
   const filters=`<form method="get" action="/admin" class="fields"><input type="hidden" name="tab" value="shipments">
     <input type="hidden" name="lang" value="${lang}">
     <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" value="${html(ref)}"></label>
     <label>${t('Status','الحالة')}<select name="status"><option value="">${t('All statuses','كل الحالات')}</option>
-      ${Object.keys(shipmentLabels).map(key=>`<option value="${key}" ${key===state?'selected':''}>${shipmentLabel(key)}</option>`).join('')}</select></label>
+      ${Object.keys(shipmentLabels).filter(key=>!key.startsWith('cancellation_')).map(key=>`<option value="${key}" ${key===state?'selected':''}>${shipmentLabel(key)}</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" name="cancellation" value="1" ${cancellations?'checked':''}>${t('Open cancellation requests','طلبات الإلغاء المفتوحة')}</label>
     <button class="btn">${t('Find shipments','ابحث عن الشحنات')}</button></form>`;
   const moves={
-    pending:['cancelled'],ready:['picked_up','cancelled'],
+    pending:['cancelled'],accepted:['cancelled'],ready:['picked_up','cancelled'],
     picked_up:['out_for_delivery','delivered','delivery_failed'],out_for_delivery:['delivered','delivery_failed'],
     delivery_failed:['out_for_delivery','returned']
   };
@@ -960,13 +971,18 @@ async function shipmentAdminPage() {
       const path='admin/shipments/'+shipment.id;
       const address=JSON.parse(shipment.shipping_address);
       const total=shipment.subtotal+shipment.delivery;
-      const available=moves[shipment.status]||[];
+      const available=[...(moves[shipment.status]||[])];
+      if (shipment.cancellation_requested_at&&['accepted','ready','picked_up','out_for_delivery','delivery_failed'].includes(shipment.status)) {
+        available.unshift('cancellation_dismissed');
+      }
       const demoButton=demo&&['ready','picked_up','out_for_delivery'].includes(shipment.status)
         ?action(t('Simulate next Joud update','جرّب تحديث جود التالي'),path,'demo'):'';
-      const history=active===shipment.id?list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
+      const history=active===shipment.id?`<h3>${t('Shipment items','منتجات الشحنة')}</h3>`+
+        list(items.map(item=>`<li><span>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</span><b>${money(item.quantity*item.unit_price)}</b></li>`))+
+        `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
         ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`)):button(
-          t('View activity','سجل الحركة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
+          t('Shipment details','تفاصيل الشحنة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
       const manual=available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
         <form data-form="shipment-update" data-id="${shipment.id}">
           <label class="field">${t('New status','الحالة الجديدة')}<select name="state">${available.map(key=>`<option value="${key}">${shipmentLabel(key)}</option>`).join('')}</select></label>
@@ -977,7 +993,12 @@ async function shipmentAdminPage() {
         </form></details>`:'';
       return `<li><div><strong>#${html(shipment.order_id.slice(0,8))} · ${html(shipment.seller)}</strong>
         <small>${shipmentStatus(shipment.status)} · ${html(orderDate(shipment.updated_at))}</small>
-        <small>${html([address.name,address.city,address.address].filter(Boolean).join(' · '))}</small>
+        <small>${html([address.name,address.city,address.address,address.phone].filter(Boolean).join(' · '))}</small>
+        ${shipment.buyer_email?'<small>'+html(shipment.buyer_email)+'</small>':''}
+        ${shipment.seller_received_at?'<small>'+t('Seller received','استلم البائع')+' · '+html(orderDate(shipment.seller_received_at))+'</small>':''}
+        ${shipment.cancellation_requested_at&&!['cancelled','returned','delivered'].includes(shipment.status)
+          ?'<small>'+shipmentLabel('cancellation_requested')+' · '+html(orderDate(shipment.cancellation_requested_at))+'</small>':''}
+        ${shipment.status==='ready'&&!shipment.carrier_id?'<small>'+t('Waiting for carrier booking','بانتظار حجز شركة التوصيل')+'</small>':''}
         ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}
         <small>${t('Delivery','التوصيل')} · ${money(shipment.delivery)} · ${t('Total due','المبلغ المطلوب')} · ${money(total)}</small>
         <small>${t('Cash collected','المبلغ المحصّل')} · ${shipment.collected===null?t('Unconfirmed','غير مؤكّد'):money(shipment.collected)}</small>
@@ -1093,8 +1114,14 @@ async function myOrders() {
     const content=[...shipments.values()].map(lines=>{
       const item=lines[0];
       const progress=item.shipment_status?`<p>${shipmentStatus(item.shipment_status)} · ${html(orderDate(item.shipment_updated_at))}</p>`:'';
-      const cancel=item.shipment_status==='pending'?action(t('Cancel shipment','إلغاء الشحنة'),'shipments/'+item.shipment_id,'cancelled'):'';
-      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${cancel}${orderRows(lines,'buyer')}</section>`;
+      const path='shipments/'+item.shipment_id;
+      const open=['accepted','ready','picked_up','out_for_delivery','delivery_failed'].includes(item.shipment_status);
+      const cancel=item.shipment_status==='pending'?action(t('Cancel shipment','إلغاء الشحنة'),path,'cancelled'):
+        !open?'':item.shipment_cancellation_requested_at?'<p>'+shipmentLabel('cancellation_requested')+'</p>':
+          action(t('Ask support to cancel','اطلب الإلغاء من الدعم'),path,'request_cancellation');
+      const received=item.shipment_status==='delivered'&&item.shipment_collected!=null
+        ?'<p>'+t('Cash collected','تم تحصيل المبلغ')+' · '+money(item.shipment_collected)+'</p>':'';
+      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${orderRows(lines,'buyer')}</section>`;
     }).join('');
     return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),content)}</section>`;
   }).join('');
@@ -1105,6 +1132,7 @@ const notificationMessages = {
   admin_store_review:['New shop application','طلب متجر جديد للمراجعة'],
   admin_product_review:['Listing submitted for review','منتج بانتظار المراجعة'],
   admin_order_new:['New order request','طلب شراء جديد'],
+  admin_shipment_cancellation:['Shipment cancellation request','طلب إلغاء شحنة'],
   admin_cancellation_requested:['Cancellation request needs attention','طلب إلغاء يحتاج متابعة'],
   admin_agreement_signed:['Seller signed an agreement','البائع وقّع اتفاقية'],
   seller_store_approved:['Your shop was approved','تمت الموافقة على متجرك'],
@@ -1138,6 +1166,7 @@ function notificationDestination(item) {
   const id=encodeURIComponent(target);
   const order='#notice-order-'+id;
   if (kind.startsWith('buyer_')) return withLang('/orders')+'&ref='+id+order;
+  if (kind==='admin_shipment_cancellation') return tabLink('/admin','shipments')+'&cancellation=1&shipment='+id;
   if (kind.startsWith('admin_order_') || kind==='admin_cancellation_requested') return tabLink('/admin','orders')+'&ref='+id+order;
   if (kind.startsWith('seller_order_') || kind.startsWith('seller_return_')) return tabLink('/seller','orders')+'&ref='+id+order;
   if (kind.startsWith('admin_product_')) return tabLink('/admin','products')+'&focus='+id+'#notice-product-'+id;
@@ -1423,7 +1452,7 @@ main.addEventListener('submit', event => {
         break;
       case 'shipment-update':
         await api('admin/shipments/'+form.dataset.id,'PATCH',{
-          state:fields.state,note:fields.note,tracking:fields.tracking,
+          state:fields.state==='cancellation_dismissed'?'dismiss_cancellation':fields.state,note:fields.note,tracking:fields.tracking,
           collected:fields.collected?Math.round(Number(fields.collected)*100):null
         });
         break;

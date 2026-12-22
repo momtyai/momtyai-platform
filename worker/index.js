@@ -489,7 +489,8 @@ async function orderHistory(db, request, sellerId) {
 }
 
 const shipmentMoves = {
-  pending:['ready','cancelled'],
+  pending:['accepted','cancelled'],
+  accepted:['ready','cancelled'],
   ready:['picked_up','cancelled'],
   picked_up:['out_for_delivery','delivered','delivery_failed'],
   out_for_delivery:['delivered','delivery_failed'],
@@ -498,7 +499,10 @@ const shipmentMoves = {
 
 const shipmentScope = `FROM shipments sh JOIN orders o ON o.id=sh.order_id
   JOIN sellers s ON s.id=sh.seller_id`;
-const shipmentColumns = 'sh.id,sh.order_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.carrier_id,sh.updated_at,s.name AS seller';
+const shipmentStatusSql="CASE WHEN sh.status='pending' AND sh.seller_received_at IS NOT NULL THEN 'accepted' ELSE sh.status END";
+const shipmentColumns = `sh.id,sh.order_id,${shipmentStatusSql} AS status,sh.subtotal,sh.delivery,sh.collected,
+  sh.carrier_id,sh.updated_at,sh.seller_received_at,sh.cancellation_requested_at,s.name AS seller`;
+const supportCancellationStates=['accepted','ready','picked_up','out_for_delivery','delivery_failed'];
 
 async function shipmentList(db, request, role, user) {
   const query=new URL(request.url).searchParams;
@@ -510,15 +514,50 @@ async function shipmentList(db, request, role, user) {
   const filters=[];
   if (role==='seller') { filters.push('sh.seller_id=?'); params.push(user.id); }
   if (ref) { filters.push('LOWER(sh.order_id) LIKE ?'); params.push(ref+'%'); }
-  if (state) { filters.push('sh.status=?'); params.push(state); }
-  return rows(db,`SELECT ${shipmentColumns}${role==='admin'?',o.shipping_address':''} ${shipmentScope}
+  if (state) { filters.push(shipmentStatusSql+'=?'); params.push(state); }
+  if (role==='admin' && query.get('cancellation')==='1') {
+    filters.push("sh.cancellation_requested_at IS NOT NULL AND sh.status NOT IN ('cancelled','returned','delivered')");
+  }
+  return rows(db,`SELECT ${shipmentColumns}${role==='admin'?',o.shipping_address,o.buyer_email':''} ${shipmentScope}
     ${filters.length?'WHERE '+filters.join(' AND '):''} ORDER BY sh.updated_at DESC,sh.id LIMIT 100`,...params);
 }
 
 async function updateShipment(db, env, user, role, id, data) {
-  const shipment=await statement(db,`SELECT sh.*,o.buyer_id,o.shipping_address ${shipmentScope} WHERE sh.id=?`,id).first();
+  const shipment=await statement(db,`SELECT sh.*,o.buyer_id,o.shipping_address,s.name AS seller ${shipmentScope} WHERE sh.id=?`,id).first();
   if (!shipment || (role==='seller'&&shipment.seller_id!==user.id) ||
       (role==='buyer'&&shipment.buyer_id!==user.id)) fail(404,'not_found');
+  const current=shipment.status==='pending'&&shipment.seller_received_at?'accepted':shipment.status;
+  if (role==='buyer' && data.state==='request_cancellation') {
+    if (!supportCancellationStates.includes(current)) fail(409,'shipment_changed');
+    if (shipment.cancellation_requested_at) return json({ok:true});
+    const operation=crypto.randomUUID();
+    const [changed]=await db.batch([
+      statement(db,`UPDATE shipments SET cancellation_requested_at=CURRENT_TIMESTAMP,operation_id=?,revision=revision+1
+        WHERE id=? AND revision=?`,operation,id,shipment.revision),
+      statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor)
+        SELECT ?,id,'cancellation_requested',revision,'buyer',? FROM shipments WHERE id=? AND operation_id=?`,
+        operation,user.email,id,operation),
+      statement(db,`INSERT INTO notifications(id,recipient_id,kind,target_id)
+        SELECT ?,NULL,'admin_shipment_cancellation',id FROM shipments WHERE id=? AND operation_id=?`,
+        'shipment-cancellation:'+operation,id,operation)
+    ]);
+    if (!changed.meta.changes) fail(409,'shipment_changed');
+    return json({ok:true});
+  }
+  if (role==='admin' && data.state==='dismiss_cancellation') {
+    if (!supportCancellationStates.includes(current) || !shipment.cancellation_requested_at) fail(409,'shipment_changed');
+    const operation=crypto.randomUUID();
+    const note=text(data.note,3,300);
+    const [changed]=await db.batch([
+      statement(db,`UPDATE shipments SET cancellation_requested_at=NULL,operation_id=?,revision=revision+1
+        WHERE id=? AND revision=?`,operation,id,shipment.revision),
+      statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor,note)
+        SELECT ?,id,'cancellation_dismissed',revision,'admin',?,? FROM shipments WHERE id=? AND operation_id=?`,
+        operation,user.email,note,id,operation)
+    ]);
+    if (!changed.meta.changes) fail(409,'shipment_changed');
+    return json({ok:true});
+  }
   let state=data.state;
   let source=role;
   let carrierId=shipment.carrier_id;
@@ -532,30 +571,35 @@ async function updateShipment(db, env, user, role, id, data) {
       ({state,carrierId,collected}=simulated);
       source='joud_demo';
     } else {
-      if (state==='ready') fail(403,'forbidden');
+      if (['accepted','ready'].includes(state)) fail(403,'forbidden');
       note=text(data.note,3,300);
       if (data.tracking) carrierId=text(data.tracking,1,100);
       if (state==='delivered') collected=integer(data.collected,0,shipment.subtotal+shipment.delivery);
     }
   } else {
-    if (role==='seller' && !['ready','cancelled'].includes(state)) fail(403,'forbidden');
-    if (role==='buyer' && (state!=='cancelled' || shipment.status!=='pending')) fail(403,'forbidden');
-    if (role==='seller' && state==='cancelled' && shipment.status!=='pending') fail(409,'shipment_changed');
+    if (role==='seller' && !['accepted','ready','cancelled'].includes(state)) fail(403,'forbidden');
+    if (role==='buyer' && (state!=='cancelled' || current!=='pending')) fail(403,'forbidden');
+    if (role==='seller' && state==='cancelled' && current!=='pending') fail(409,'shipment_changed');
   }
-  if (!shipmentMoves[shipment.status]?.includes(state)) fail(409,'shipment_changed');
-  const itemState={ready:'accepted',picked_up:'accepted',out_for_delivery:'accepted',delivery_failed:'accepted',
+  if ((state==='ready'&&shipment.cancellation_requested_at)||!shipmentMoves[current]?.includes(state)) fail(409,'shipment_changed');
+  if (state==='ready' && env.MOMTY_DEMO_CARRIER) {
+    const booked=await env.MOMTY_DEMO_CARRIER({...shipment,status:'ready'},'book');
+    carrierId=booked.carrierId;
+  }
+  const itemState={accepted:'accepted',ready:'accepted',picked_up:'accepted',out_for_delivery:'accepted',delivery_failed:'accepted',
     delivered:'completed',cancelled:'declined',returned:'declined'}[state];
-  const fulfillment={ready:'preparing',picked_up:'shipped',out_for_delivery:'shipped',delivery_failed:'delivery_failed',
+  const fulfillment={accepted:'accepted',ready:'preparing',picked_up:'shipped',out_for_delivery:'shipped',delivery_failed:'delivery_failed',
     delivered:'delivered',cancelled:'cancelled',returned:'cancelled'}[state];
   const operation=crypto.randomUUID();
   const [changed]=await db.batch([
-    statement(db,`UPDATE shipments SET status=?,carrier_id=?,collected=?,operation_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
-      WHERE id=? AND revision=?`,state,carrierId,collected,operation,id,shipment.revision),
+    statement(db,`UPDATE shipments SET status=?,carrier_id=?,collected=?,operation_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP,
+      seller_received_at=CASE WHEN ?='accepted' THEN CURRENT_TIMESTAMP ELSE seller_received_at END
+      WHERE id=? AND revision=?`,state==='accepted'?'pending':state,carrierId,collected,operation,state,id,shipment.revision),
     statement(db,`UPDATE order_items SET state=?,fulfillment=?,tracking=?,operation_actor=?,operation_note=?
       WHERE order_id=? AND seller_id=? AND EXISTS (SELECT 1 FROM shipments WHERE id=? AND operation_id=?)`,
       itemState,fulfillment,carrierId,user.email,note,shipment.order_id,shipment.seller_id,id,operation),
     statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor,note)
-      SELECT ?,id,status,revision,?,?,? FROM shipments WHERE id=? AND operation_id=?`,operation,source,user.email,note,id,operation)
+      SELECT ?,id,?,revision,?,?,? FROM shipments WHERE id=? AND operation_id=?`,operation,state,source,user.email,note,id,operation)
   ]);
   if (!changed.meta.changes) fail(409,'shipment_changed');
   return json({ok:true});
@@ -675,9 +719,14 @@ async function api(request, env, path) {
     if (deliveryOperations(env) && path==='/api/admin/shipments' && method==='GET') {
       return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});
     }
-    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/events)?$/i);
-    if (shipmentRoute?.[2] && method==='GET') {
+    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/(?:events|items))?$/i);
+    if (shipmentRoute?.[2]==='/events' && method==='GET') {
       return json(await rows(db,'SELECT status,source,actor,note,created_at FROM shipment_events WHERE shipment_id=? ORDER BY revision',shipmentRoute[1]));
+    }
+    if (shipmentRoute?.[2]==='/items' && method==='GET') {
+      return json(await rows(db,`SELECT i.name_en,i.name_ar,i.variant_label,i.quantity,i.unit_price
+        FROM shipments sh JOIN order_items i ON i.order_id=sh.order_id AND i.seller_id=sh.seller_id
+        WHERE sh.id=? ORDER BY i.id`,shipmentRoute[1]));
     }
     if (shipmentRoute && !shipmentRoute[2] && method==='PATCH') return updateShipment(db,env,user,'admin',shipmentRoute[1],data);
     if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
@@ -830,7 +879,8 @@ async function api(request, env, path) {
     const shipments=deliveryOperations(env);
     return json(await rows(db,
       `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
-        ${shipments?'sh.id AS shipment_id,sh.status AS shipment_status,sh.updated_at AS shipment_updated_at,':''}
+        ${shipments?`sh.id AS shipment_id,${shipmentStatusSql} AS shipment_status,sh.updated_at AS shipment_updated_at,
+          sh.collected AS shipment_collected,sh.cancellation_requested_at AS shipment_cancellation_requested_at,`:''}
         ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
         JOIN sellers s ON s.id=i.seller_id
         ${shipments?'LEFT JOIN shipments sh ON sh.order_id=o.id AND sh.seller_id=i.seller_id':''}

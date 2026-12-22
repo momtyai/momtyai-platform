@@ -2,7 +2,7 @@ import { joudClient } from '../server/joud.js';
 
 const transitions = { ready:'picked_up', picked_up:'out_for_delivery', out_for_delivery:'delivered' };
 
-export async function simulateJoudUpdate(shipment) {
+export async function simulateJoudUpdate(shipment,operation) {
   const total=shipment.subtotal+shipment.delivery;
   const state=transitions[shipment.status];
   if (!state) throw new Error('Unsupported Joud demo status');
@@ -26,6 +26,7 @@ export async function simulateJoudUpdate(shipment) {
     });
     carrierId=response.order_id;
   }
+  if (operation==='book') return {carrierId};
   const response=await client.orderStatus(carrierId);
   return {state:response.status,carrierId,collected:response.collected};
 }

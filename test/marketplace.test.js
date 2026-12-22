@@ -574,8 +574,27 @@ test('cash-on-delivery checkout and two-seller shipment tracking through collect
   assert.equal((await request(sellerPath,'PATCH',other,{state:'ready'}))[0],404);
   assert.equal((await request(sellerPath,'PATCH',seller,{state:'delivered'}))[0],403);
   assert.equal((await request(staffPath,'PATCH',buyer,{state:'picked_up',note:'No access'}))[0],403);
+  const buyerPath='shipments/'+shipment.id;
+  const [,notices]=await request('notifications?workspace=seller','GET',seller);
+  assert.equal(notices.items.filter(item=>item.kind==='seller_order_new'&&item.target_id===order.id).length,1);
+  assert.equal((await request(sellerPath,'PATCH',seller,{state:'ready'}))[0],409);
+  assert.equal((await request(sellerPath,'PATCH',seller,{state:'accepted'}))[0],200);
+  const [,accepted]=await request('orders','GET',buyer);
+  assert.equal(accepted.find(line=>line.shipment_id===shipment.id).shipment_status,'accepted');
+  assert.equal((await request(buyerPath,'PATCH',buyer,{state:'cancelled'}))[0],403);
+  assert.equal((await request(buyerPath,'PATCH',buyer,{state:'request_cancellation'}))[0],200);
+  assert.equal((await request(buyerPath,'PATCH',buyer,{state:'request_cancellation'}))[0],200);
+  assert.equal((await request(sellerPath,'PATCH',seller,{state:'ready'}))[0],409);
+  const [,queue]=await request('admin/shipments?cancellation=1','GET',admin);
+  assert.equal(queue.shipments[0].id,shipment.id);
+  const [,staffNotes]=await request('notifications?workspace=admin','GET',admin);
+  assert.equal(staffNotes.items.filter(item=>item.kind==='admin_shipment_cancellation').length,1);
+  assert.equal((await request(staffPath+'/items','GET',admin))[1].length,2);
+  assert.equal((await request(staffPath+'/items','GET',buyer))[0],403);
+  assert.equal((await request(staffPath,'PATCH',admin,{state:'dismiss_cancellation',note:'Buyer confirmed they want delivery'}))[0],200);
   assert.equal((await request(sellerPath,'PATCH',seller,{state:'ready'}))[0],200);
-  assert.equal((await request('shipments/'+shipment.id,'PATCH',buyer,{state:'cancelled'}))[0],403);
+  const [,ready]=await request('seller/shipments','GET',seller);
+  assert.match(ready[0].carrier_id,/^JOUD-DEMO-/);
   for (const status of ['picked_up','out_for_delivery','delivered']) {
     assert.equal((await request(staffPath,'PATCH',admin,{state:'demo'}))[0],200);
     const [,adminShipments]=await request('admin/shipments?status='+status,'GET',admin);
@@ -587,7 +606,7 @@ test('cash-on-delivery checkout and two-seller shipment tracking through collect
   }
   assert.equal((await request(staffPath,'PATCH',admin,{state:'demo'}))[0],409);
   const [,events]=await request(staffPath+'/events','GET',admin);
-  assert.deepEqual(events.map(event=>event.status),['pending','ready','picked_up','out_for_delivery','delivered']);
+  assert.deepEqual(events.map(event=>event.status),['pending','accepted','cancellation_requested','cancellation_dismissed','ready','picked_up','out_for_delivery','delivered']);
   await request(ratesPath,'PATCH',admin,{damascus:800,rif:null});
   const [,after]=await request('orders','GET',buyer);
   assert.deepEqual(after.filter(line=>line.shipment_id===shipment.id).map(line=>line.shipment_status),['delivered','delivered']);
@@ -595,6 +614,7 @@ test('cash-on-delivery checkout and two-seller shipment tracking through collect
   assert.equal(unshipped.delivery_fee,50000);
   const otherPath='seller/shipments/'+unshipped.shipment_id;
   const otherStaff='admin/shipments/'+unshipped.shipment_id;
+  assert.equal((await request(otherPath,'PATCH',other,{state:'accepted'}))[0],200);
   assert.equal((await request(otherPath,'PATCH',other,{state:'ready'}))[0],200);
   assert.equal((await request(otherStaff,'PATCH',admin,{state:'picked_up',note:'Courier collected',tracking:'MANUAL-1'}))[0],200);
   assert.equal((await request(otherStaff,'PATCH',admin,{state:'delivery_failed',note:'Customer unavailable'}))[0],200);
