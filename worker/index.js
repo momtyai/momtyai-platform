@@ -10,9 +10,11 @@ const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_a
   (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
   (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
+const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN i.purchased_photo END AS photo,
+  CASE WHEN i.purchased_photo LIKE 'data:image/%' THEN 1 ELSE 0 END AS has_inline_photo`;
 const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
   i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
-  i.refund_amount,i.refund_recorded_at`;
+  i.refund_amount,i.refund_recorded_at,${purchasedPhotoColumns}`;
 const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='cancellation:' || i.id)";
 const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
   WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
@@ -136,7 +138,7 @@ async function orderQuote(db,env,data) {
     if (seen.has(key)) fail(400,'invalid_fields');
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
-    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.currency,s.name AS seller,
+    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,
       CASE WHEN v.id IS NULL THEN p.price ELSE v.price END AS price,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
@@ -187,9 +189,9 @@ async function placeOrder(db, env, user, data) {
     VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(address),quote.mode)];
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
-      unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee)
-      VALUES(?,?,?,?,?,?,?, ?, (SELECT commission_bps FROM marketplace_settings WHERE id=1),?,?,'requested',?)`,
-      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,variant,product.variant_label,deliveryFee));
+      unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee,purchased_photo)
+      VALUES(?,?,?,?,?,?,?, ?, (SELECT commission_bps FROM marketplace_settings WHERE id=1),?,?,'requested',?,?)`,
+      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,variant,product.variant_label,deliveryFee,product.photo||null));
   }
   if (quote.mode==='cod') {
     const subtotals=new Map();
@@ -476,10 +478,10 @@ async function orderHistory(db, request, sellerId) {
   }
   const pageSize = 12;
   const items = await rows(db,`SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,
-    o.buyer_email,o.shipping_address,s.name AS seller,p.photo,
+    o.buyer_email,o.shipping_address,s.name AS seller,
     ${cancellationTicket} AS cancellation_requested
     FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
-    LEFT JOIN products p ON p.id=i.product_id WHERE ${conditions.join(' AND ')}
+    WHERE ${conditions.join(' AND ')}
     ORDER BY o.created_at DESC,o.id DESC,i.id LIMIT ? OFFSET ?`,...args,pageSize+1,(page-1)*pageSize);
   const hasNext = items.length>pageSize;
   if (hasNext) items.pop();
@@ -488,6 +490,18 @@ async function orderHistory(db, request, sellerId) {
     FROM marketplace_audit WHERE target IN (${itemIds.map(()=>'?').join(',')})
       AND kind IN ('order','cancellation_support') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
   return json({items,events,page,hasNext});
+}
+
+async function purchasedItemPhoto(db,user,id) {
+  const item = await statement(db,`SELECT i.purchased_photo FROM order_items i JOIN orders o ON o.id=i.order_id
+    WHERE i.id=? AND (?=1 OR i.seller_id=? OR o.buyer_id=?)`,id,Number(user.admin),user.id,user.id).first();
+  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(item?.purchased_photo || '');
+  if (!match) fail(404,'not_found');
+  let bytes;
+  try { bytes=Uint8Array.from(atob(match[2]),character=>character.charCodeAt(0)); }
+  catch { fail(404,'not_found'); }
+  return new Response(bytes,{headers:{'Content-Type':match[1],'Cache-Control':'private, no-store',
+    'Content-Security-Policy':"default-src 'none'; sandbox",'X-Content-Type-Options':'nosniff'}});
 }
 
 const shipmentMoves = {
@@ -672,6 +686,8 @@ async function api(request, env, path) {
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if (method === 'GET' && path === '/api/me' && !user) return json({ signedIn: false });
   if (!user) fail(401, 'sign_in_required');
+  const purchasedPhoto = path.match(/^\/api\/order-items\/([a-f0-9-]+)\/photo$/i)?.[1];
+  if (method==='GET' && purchasedPhoto && uuid.test(purchasedPhoto)) return purchasedItemPhoto(db,user,purchasedPhoto);
   let data;
   if (method === 'POST' || method === 'PATCH') {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
@@ -736,7 +752,7 @@ async function api(request, env, path) {
       return json(await rows(db,'SELECT status,source,actor,note,created_at FROM shipment_events WHERE shipment_id=? ORDER BY revision',shipmentRoute[1]));
     }
     if (shipmentRoute?.[2]==='/items' && method==='GET') {
-      return json(await rows(db,`SELECT i.name_en,i.name_ar,i.variant_label,i.quantity,i.unit_price
+      return json(await rows(db,`SELECT i.id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.unit_price,${purchasedPhotoColumns}
         FROM shipments sh JOIN order_items i ON i.order_id=sh.order_id AND i.seller_id=sh.seller_id
         WHERE sh.id=? ORDER BY i.id`,shipmentRoute[1]));
     }
@@ -748,7 +764,7 @@ async function api(request, env, path) {
         rows(db, `SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0
           WHEN state='pending' AND application_rejection_note IS NULL THEN 1 ELSE 2 END,created_at DESC LIMIT 150`,focus),
         rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus),
-        rows(db, `SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller,
+        rows(db, `SELECT ${scopedOrderColumns},i.restock_return,i.operation_actor,i.operation_note,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
           JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
           o.created_at DESC LIMIT 150`),

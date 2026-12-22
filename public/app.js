@@ -529,6 +529,15 @@ const readFacts=item=>JSON.parse(item?.facts||'{}');
 const orderLabel = item => localized(item) + ' × ' + item.quantity;
 const list = items => items.length ? '<ul class="items">' + items.join('') + '</ul>' : empty(t('Nothing here yet.','لا توجد بيانات بعد.'));
 
+function orderItemHeading(item,details='') {
+  const photo = item.has_inline_photo ? '/api/order-items/'+encodeURIComponent(item.id)+'/photo' : item.photo;
+  const image = photo ? `<img class="order-thumb" data-product-photo src="${html(photo)}" alt="${t('Product photo at purchase','صورة المنتج وقت الشراء')}" loading="lazy">` : '';
+  return `<div class="order-line">${image}<div>
+    <strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
+    ${!photo && !tour && !deliveryDemo ? `<small>${t('Order photo unavailable','صورة الطلب غير متاحة')}</small>` : ''}
+    ${details}</div></div>`;
+}
+
 function pilotOrderActions(item) {
   const review=item.return_state==='requested';
   const moves=review ? [['refund',t('Record inspected return and simulated refund','سجّل فحص المرتجع والاسترداد التجريبي')],['reject',t('Reject return','ارفض الإرجاع')]]
@@ -592,8 +601,7 @@ function orderRows(orders, mode) {
     const net=item.return_state==='approved' ? 0 : gross-Math.round(gross*item.commission_bps/10000);
     const state=item.return_state ? 'return_'+item.return_state : item.fulfillment || item.state;
     const governorate = shipping && syria.find(([key])=>key===shipping.governorate);
-    return `<li><div class="order-line">${item.photo?'<img class="order-thumb" src="'+html(item.photo)+'" alt="" loading="lazy">':''}<div>
-      <strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
+    const details=`
       <small>${money(gross,item.currency)} · ${html(item.buyer_email || item.seller || '')}</small>
       <small>${html(item.order_id.slice(0,8))} · ${html(item.created_at)}</small>
       ${supportStatus}
@@ -603,8 +611,8 @@ function orderRows(orders, mode) {
       ${item.refund_recorded_at?`<small>${t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
-      ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}
-      </div></div><div class="actions">${status(state)}${controls}</div></li>`;
+      ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}`;
+    return `<li>${orderItemHeading(item,details)}<div class="actions">${status(state)}${controls}</div></li>`;
   }));
 }
 
@@ -995,7 +1003,7 @@ async function shipmentAdminPage() {
       const demoButton=demo&&['ready','picked_up','out_for_delivery'].includes(shipment.status)
         ?action(t('Simulate next Joud update','جرّب تحديث جود التالي'),path,'demo'):'';
       const history=active===shipment.id?`<h3>${t('Shipment items','منتجات الشحنة')}</h3>`+
-        list(items.map(item=>`<li><span>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</span><b>${money(item.quantity*item.unit_price)}</b></li>`))+
+        list(items.map(item=>`<li>${orderItemHeading(item)}<b>${money(item.quantity*item.unit_price)}</b></li>`))+
         `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
         ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`)):button(
