@@ -1,17 +1,20 @@
 import { syria, normalizeSearch, requestedFilters, listingReview, listingDraft } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
+import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const pageUrl = new URL(location.href);
 const publicDemos = document.querySelector('meta[name="momty-demos"]')?.content==='true';
-const tour = publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
+const deliveryDemo=pageUrl.searchParams.get('delivery-demo')==='1';
+const tour = !deliveryDemo && publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
 const tourApi = tour ? createTour(tour, sessionStorage) : null;
 const tourPath = path => {
-  if (!tour || !path.startsWith('/') || path.startsWith('//') || path.startsWith('/api/') || path==='/tour') return path;
+  if ((!tour&&!deliveryDemo) || !path.startsWith('/') || path.startsWith('//') || path.startsWith('/api/') || path==='/tour') return path;
   const url = new URL(path,location.origin);
-  url.searchParams.set('tour',tour);
+  if (deliveryDemo) url.searchParams.set('delivery-demo','1');
+  else url.searchParams.set('tour',tour);
   return url.pathname+url.search+url.hash;
 };
 const route = pageUrl.pathname.replace(/\/$/, '') || '/';
@@ -29,11 +32,11 @@ const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
 const read = (key, fallback) => {
-  try { return JSON.parse((tour ? sessionStorage : localStorage).getItem(tour?'tour-'+key:key)) ?? fallback; }
+  try { return JSON.parse(((tour||deliveryDemo) ? sessionStorage : localStorage).getItem(deliveryDemo?'delivery-demo-'+key:tour?'tour-'+key:key)) ?? fallback; }
   catch { return fallback; }
 };
 const write = (key, value) => {
-  try { (tour ? sessionStorage : localStorage).setItem(tour?'tour-'+key:key, JSON.stringify(value)); } catch { /* Browser storage can be disabled. */ }
+  try { ((tour||deliveryDemo) ? sessionStorage : localStorage).setItem(deliveryDemo?'delivery-demo-'+key:tour?'tour-'+key:key, JSON.stringify(value)); } catch { /* Browser storage can be disabled. */ }
 };
 const lang = pageUrl.searchParams.get('lang') === 'ar' || (!pageUrl.searchParams.has('lang') && read('momty-lang', 'ar') === 'ar') ? 'ar' : 'en';
 write('momty-lang', lang);
@@ -70,7 +73,7 @@ let unreadNotifications = 0;
 const favoriteIds = new Set();
 let reviewData;
 let reviewPage = 1;
-let bag = read('momty-market-bag', []);
+let bag = read('momty-market-bag', deliveryDemo?[{...deliveryDemoProducts[0],quantity:1}]:[]);
 if (!Array.isArray(bag)) bag = [];
 let toastTimer;
 let catalog = [];
@@ -122,6 +125,7 @@ function errorText(code) {
 }
 
 async function api(path, method = 'GET', data) {
+  if (deliveryDemo) return deliveryDemoApi(path,method,data);
   if (tourApi) return tourApi(path,method,data);
   const options = { method };
   if (data !== undefined) {
@@ -143,12 +147,19 @@ function toast(message) {
 }
 
 function scopeTourLinks(root) {
-  if (!tour) return;
+  if (!tour&&!deliveryDemo) return;
   for (const a of root.querySelectorAll('a[href]')) {
     if (a.hasAttribute('data-exit-tour')) continue;
     a.setAttribute('href',tourPath(a.getAttribute('href')));
   }
   for (const form of root.querySelectorAll('form[method=get]')) {
+    if(deliveryDemo) {
+      if(!form.querySelector('[name=delivery-demo]')) {
+        const input=document.createElement('input');
+        input.type='hidden';input.name='delivery-demo';input.value='1';form.append(input);
+      }
+      continue;
+    }
     if(!form.querySelector('[name=tour]')) {const input=document.createElement('input');input.type='hidden';input.name='tour';input.value=tour;form.append(input);}
   }
 }
@@ -186,7 +197,7 @@ function shell() {
   const footer = $('#footer');
   const top = $('#top');
   const languageLink = `<a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>`;
-  const logout = me.signedIn ? `<button type="button" class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : '';
+  const logout = me.signedIn&&!deliveryDemo ? `<button type="button" class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : '';
   $('.skip').textContent = t('Skip to content','انتقل إلى المحتوى');
   top.hidden = Boolean(workspacePath && !tour);
   top.textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
@@ -663,7 +674,7 @@ function bagPage() {
     <small>${item.variant_label?html(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
-  const address=checkoutAddress||{};
+  const address=checkoutAddress||(deliveryDemo?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، بناء ١٢',phone:'+963999000123'}:{});
   const governorates=syria.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
   const checkout=me.signedIn?`<form data-form="quote"><h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     <div class="fields">
@@ -896,7 +907,7 @@ async function sellerPage() {
           ${ready?optionsList+add:`<p>${t('Add three photos before updating this listing.','أضف ثلاث صور قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
       })));
     } else if (selected === 'orders') {
-      const shipments=tour?[]:await api('seller/shipments');
+      const shipments=me.deliveryOperations?await api('seller/shipments'):[];
       content = (shipments.length?panel(t('Shipments','الشحنات'),list(shipments.map(sellerShipmentCard))):'') + panel(t('Order history','سجل الطلبات'),await historyWorkspace('seller',orders));
     } else {
       content = metrics([
@@ -982,7 +993,7 @@ async function adminPage() {
   const {sellers,products,orders,agreements,commission,totals,audit,variants} = await api(focusedApi('admin'));
   const labels = {overview:t('Overview','نظرة عامة'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),
-    ...(!tour?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
+    ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
@@ -1208,7 +1219,15 @@ async function render() {
     }
   }
   main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
-  if (tour) {
+  if (deliveryDemo) {
+    const links=[[tabLink('/admin','delivery'),t('Delivery rates','أسعار التوصيل')],[withLang('/bag'),t('Checkout','جرّب الطلب')],
+      [tabLink('/seller','orders'),t('Seller orders','طلبات البائع')],[tabLink('/admin','shipments'),t('Shipments','الشحنات')],
+      [withLang('/orders'),t('Buyer tracking','تتبّع المشتري')]];
+    main.insertAdjacentHTML('afterbegin',`<div class="tour-banner"><strong>${t('Delivery demo · Fictional data','ديمو التوصيل · بيانات وهمية')}</strong>
+      <div class="actions">${links.map(([path,label])=>button(label,path)).join('')}</div>
+      <a class="link" href="/" data-exit-tour>${t('Exit preview','اخرج من الديمو')}</a></div>`);
+    scopeTourLinks(main);
+  } else if (tour) {
     main.insertAdjacentHTML('afterbegin',`<div class="tour-banner"><strong>${t('Example workspace','مساحة تجريبية')} · ${html(tour)}</strong><span>${t('Changes are local to this tab only. Use sample information, not real personal data.','التغييرات محلية في هذه الصفحة. استخدم معلومات نموذجية فقط.')}</span><a class="link" href="/tour" data-exit-tour>${t('Switch preview role','بدّل الدور التجريبي')}</a><a class="link" href="/" data-exit-tour>${t('Exit preview','اخرج من الجولة')}</a></div>`);
     scopeTourLinks(main);
   }

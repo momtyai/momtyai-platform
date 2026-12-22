@@ -107,6 +107,7 @@ function sellerFacts(data,photos) {
   return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),photos});
 }
 
+const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
 const deliveryRateColumns=new Map([['Damascus','delivery_damascus_syp'],['Rif Dimashq','delivery_rif_dimashq_syp']]);
 
 async function orderQuote(db,env,data) {
@@ -659,7 +660,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
-    if (path==='/api/admin/delivery-rates') {
+    if (deliveryOperations(env) && path==='/api/admin/delivery-rates') {
       if (method==='GET') {
         const rates=await statement(db,'SELECT delivery_damascus_syp AS damascus,delivery_rif_dimashq_syp AS rif FROM marketplace_settings WHERE id=1').first();
         return json(rates);
@@ -671,10 +672,10 @@ async function api(request, env, path) {
         return json({ok:true});
       }
     }
-    if (path==='/api/admin/shipments' && method==='GET') {
+    if (deliveryOperations(env) && path==='/api/admin/shipments' && method==='GET') {
       return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});
     }
-    const shipmentRoute=path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/events)?$/i);
+    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/events)?$/i);
     if (shipmentRoute?.[2] && method==='GET') {
       return json(await rows(db,'SELECT status,source,actor,note,created_at FROM shipment_events WHERE shipment_id=? ORDER BY revision',shipmentRoute[1]));
     }
@@ -798,7 +799,7 @@ async function api(request, env, path) {
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerShipment=path.match(/^\/api\/shipments\/([a-f0-9-]+)$/i)?.[1];
-  if (buyerShipment && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment,data);
+  if (deliveryOperations(env) && buyerShipment && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment,data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
   if (method==='PATCH' && buyerItem) {
     if (data.action!=='return' && await statement(db,`SELECT 1 AS found FROM order_items i JOIN orders o ON o.id=i.order_id
@@ -826,11 +827,14 @@ async function api(request, env, path) {
   }
   if (method === 'GET' && path === '/api/orders') {
     const ref=(new URL(request.url).searchParams.get('ref')||'').slice(0,36);
+    const shipments=deliveryOperations(env);
     return json(await rows(db,
       `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
-        sh.id AS shipment_id,sh.status AS shipment_status,sh.updated_at AS shipment_updated_at,
+        ${shipments?'sh.id AS shipment_id,sh.status AS shipment_status,sh.updated_at AS shipment_updated_at,':''}
         ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
-        JOIN sellers s ON s.id=i.seller_id LEFT JOIN shipments sh ON sh.order_id=o.id AND sh.seller_id=i.seller_id WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
+        JOIN sellers s ON s.id=i.seller_id
+        ${shipments?'LEFT JOIN shipments sh ON sh.order_id=o.id AND sh.seller_id=i.seller_id':''}
+        WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
   }
 
   if (reviewProduct && method === 'POST') {
@@ -864,7 +868,7 @@ async function api(request, env, path) {
   }
   const seller = await statement(db, 'SELECT id,name,state,shop_slug,description FROM sellers WHERE id=?', user.id).first();
   if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
-    cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod' });
+    cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
@@ -874,7 +878,7 @@ async function api(request, env, path) {
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
   const sellerShipment=path.match(/^\/api\/seller\/shipments\/([a-f0-9-]+)$/i)?.[1];
-  if ((path==='/api/seller/shipments' && method==='GET') || (sellerShipment && method==='PATCH')) {
+  if (deliveryOperations(env) && ((path==='/api/seller/shipments' && method==='GET') || (sellerShipment && method==='PATCH'))) {
     if (seller?.state!=='approved') fail(403,'store_approval_required');
     if (sellerShipment) return updateShipment(db,env,user,'seller',sellerShipment,data);
     return json(await shipmentList(db,request,'seller',user));
