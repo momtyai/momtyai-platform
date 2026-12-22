@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync,readdirSync } from 'node:fs';
 import worker from '../worker/index.js';
 import { postgresDatabase } from '../server/postgres.js';
+import { simulateJoudUpdate } from '../scripts/joud-demo.mjs';
 
 const origin = 'https://momty.test';
 const admin = ['admin','admin@momty.test'];
@@ -519,13 +520,11 @@ test('Supabase password registration requires verified email and issues only a s
   } finally {globalThis.fetch=previous;}
 });
 
-test('cash-on-delivery checkout requires a quote for each shop and saves each confirmed fee once', async () => {
+test('cash-on-delivery checkout and two-seller shipment tracking through collection and return', async () => {
+  const recipient={...address,name:'Momty Test Buyer'};
   const request = await setup({env:{
     MOMTY_CHECKOUT_MODE:'cod',
-    MOMTY_COD_DELIVERY_RATES_SYP:JSON.stringify({
-      seller:{Damascus:{damascus:500}},
-      other:{Damascus:{damascus:700}}
-    })
+    MOMTY_DEMO_CARRIER:simulateJoudUpdate
   }});
   const items = [];
   for (const account of [seller,other]) {
@@ -538,25 +537,67 @@ test('cash-on-delivery checkout requires a quote for each shop and saves each co
       items.push({id,quantity:1,price:product.price});
     }
   }
-  const uncovered = {...address,city:'Unpriced city'};
-  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:uncovered,items}),
-    [409,{error:'delivery_quote_unavailable'}]);
-  const [quoted,quote] = await request('checkout/quote','POST',buyer,{address,items});
+  const ratesPath='admin/delivery-rates';
+  assert.deepEqual(await request(ratesPath,'GET',admin),[200,{damascus:null,rif:null}]);
+  assert.deepEqual(await request(ratesPath,'PATCH',seller,{damascus:500,rif:700}),[403,{error:'forbidden'}]);
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:recipient,items}),[409,{error:'delivery_quote_unavailable'}]);
+  assert.equal((await request(ratesPath,'PATCH',admin,{damascus:500,rif:700}))[0],200);
+  const uncovered={...recipient,governorate:'Aleppo'};
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:uncovered,items}),[409,{error:'outside_delivery_area'}]);
+  const rif={...recipient,governorate:'Rif Dimashq',city:'Any town in Rif Dimashq'};
+  assert.equal((await request('checkout/quote','POST',buyer,{address:rif,items}))[1].delivery,140000);
+  const [quoted,quote] = await request('checkout/quote','POST',buyer,{address:recipient,items});
   assert.equal(quoted,200);
   assert.deepEqual(quote,{
-    mode:'cod',currency:'SYP',subtotal:58500,delivery:120000,total:178500,
-    shipments:[{seller:'seller COD shop',delivery:50000},{seller:'other COD shop',delivery:70000}],
-    fees:[['other',70000],['seller',50000]]
+    mode:'cod',currency:'SYP',subtotal:58500,delivery:100000,total:158500,
+    shipments:[{seller:'seller COD shop',delivery:50000},{seller:'other COD shop',delivery:50000}],
+    fees:[['other',50000],['seller',50000]]
   });
-  const order = {...checkoutData(items),mode:quote.mode,delivery:quote.delivery,fees:quote.fees};
+  const order = {...checkoutData(items),address:recipient,mode:quote.mode,delivery:quote.delivery,fees:quote.fees};
   assert.deepEqual(await request('orders','POST',buyer,{...order,address:uncovered}),
-    [409,{error:'delivery_quote_unavailable'}]);
-  assert.deepEqual(await request('orders','POST',buyer,{...order,fees:[['other',50000],['seller',70000]]}),
+    [409,{error:'outside_delivery_area'}]);
+  assert.deepEqual(await request('orders','POST',buyer,{...order,fees:[['other',60000],['seller',40000]]}),
     [409,{error:'quote_changed'}]);
   assert.equal((await request('orders','POST',buyer,order))[0],201);
   assert.equal((await request('orders','POST',buyer,order))[0],200);
   const [,lines] = await request('orders','GET',buyer);
   assert.equal(lines.length,3);
   assert.ok(lines.every(line=>line.order_id===order.id&&line.payment_mode==='cod'));
-  assert.deepEqual(lines.map(line=>line.delivery_fee).sort((a,b)=>a-b),[0,50000,70000]);
+  assert.deepEqual(lines.map(line=>line.delivery_fee).sort((a,b)=>a-b),[0,50000,50000]);
+  const [,sellerShipments]=await request('seller/shipments','GET',seller);
+  const [shipment]=sellerShipments;
+  assert.equal(sellerShipments.length,1);
+  assert.equal(shipment.status,'pending');
+  assert.equal(shipment.subtotal,39000);
+  const staffPath='admin/shipments/'+shipment.id;
+  const sellerPath='seller/shipments/'+shipment.id;
+  assert.equal((await request(sellerPath,'PATCH',other,{state:'ready'}))[0],404);
+  assert.equal((await request(sellerPath,'PATCH',seller,{state:'delivered'}))[0],403);
+  assert.equal((await request(staffPath,'PATCH',buyer,{state:'picked_up',note:'No access'}))[0],403);
+  assert.equal((await request(sellerPath,'PATCH',seller,{state:'ready'}))[0],200);
+  assert.equal((await request('shipments/'+shipment.id,'PATCH',buyer,{state:'cancelled'}))[0],403);
+  for (const status of ['picked_up','out_for_delivery','delivered']) {
+    assert.equal((await request(staffPath,'PATCH',admin,{state:'demo'}))[0],200);
+    const [,adminShipments]=await request('admin/shipments?status='+status,'GET',admin);
+    const [updated]=adminShipments.shipments;
+    assert.equal(adminShipments.shipments.length,1);
+    assert.equal(updated.id,shipment.id);
+    assert.match(updated.carrier_id,/^JOUD-DEMO-/);
+    assert.equal(updated.collected,status==='delivered'?89000:null);
+  }
+  assert.equal((await request(staffPath,'PATCH',admin,{state:'demo'}))[0],409);
+  const [,events]=await request(staffPath+'/events','GET',admin);
+  assert.deepEqual(events.map(event=>event.status),['pending','ready','picked_up','out_for_delivery','delivered']);
+  await request(ratesPath,'PATCH',admin,{damascus:800,rif:null});
+  const [,after]=await request('orders','GET',buyer);
+  assert.deepEqual(after.filter(line=>line.shipment_id===shipment.id).map(line=>line.shipment_status),['delivered','delivered']);
+  const unshipped=after.find(line=>line.shipment_status==='pending');
+  assert.equal(unshipped.delivery_fee,50000);
+  const otherPath='seller/shipments/'+unshipped.shipment_id;
+  const otherStaff='admin/shipments/'+unshipped.shipment_id;
+  assert.equal((await request(otherPath,'PATCH',other,{state:'ready'}))[0],200);
+  assert.equal((await request(otherStaff,'PATCH',admin,{state:'picked_up',note:'Courier collected',tracking:'MANUAL-1'}))[0],200);
+  assert.equal((await request(otherStaff,'PATCH',admin,{state:'delivery_failed',note:'Customer unavailable'}))[0],200);
+  assert.equal((await request(otherStaff,'PATCH',admin,{state:'returned',note:'Returned to shop'}))[0],200);
+  assert.equal((await request('products/'+unshipped.product_id))[1].stock,2);
 });

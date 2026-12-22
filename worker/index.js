@@ -96,7 +96,9 @@ function deliveryAddress(data) {
   if (!data || !syria.some(([key]) => key === data.governorate)) fail(400,'invalid_fields');
   const phone = text(data.phone,9,20).replace(/[\s-]/g,'');
   if (!/^(?:\+963|0)\d{8,10}$/.test(phone)) fail(400,'invalid_fields');
-  return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone };
+  const name=data.name?text(data.name,2,120):undefined;
+  return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone,
+    ...(name?{name}:{}) };
 }
 
 function sellerFacts(data,photos) {
@@ -105,18 +107,25 @@ function sellerFacts(data,photos) {
   return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),photos});
 }
 
+const deliveryRateColumns=new Map([['Damascus','delivery_damascus_syp'],['Rif Dimashq','delivery_rif_dimashq_syp']]);
+
 async function orderQuote(db,env,data) {
   const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
   if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
   const address=deliveryAddress(data.address);
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
   const seen = new Set(), vendors = new Map(), items = [];
-  let rates;
+  let rate=0;
   if (mode==='cod') {
-    try { rates = JSON.parse(env.MOMTY_COD_DELIVERY_RATES_SYP || '{}'); }
-    catch { fail(503,'delivery_quote_unavailable'); }
+    if (!address.name) fail(400,'invalid_fields');
+    const column=deliveryRateColumns.get(address.governorate);
+    if (!column) fail(409,'outside_delivery_area');
+    const saved=await statement(db,'SELECT '+column+' AS rate FROM marketplace_settings WHERE id=1').first();
+    if (saved?.rate==null) fail(409,'delivery_quote_unavailable');
+    rate=saved.rate*100;
+  } else if (mode==='test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '')) {
+    rate=Number(env.MOMTY_PILOT_SHIPPING_SYP)*100;
   }
-  const testFee = mode === 'test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '') ? Number(env.MOMTY_PILOT_SHIPPING_SYP)*100 : 0;
   let subtotal=0, delivery=0;
   for (const item of data.items) {
     if (!item || !uuid.test(item.id) || (item.variant && !uuid.test(item.variant))) fail(400,'invalid_fields');
@@ -133,17 +142,8 @@ async function orderQuote(db,env,data) {
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
-    let deliveryFee=0;
-    if (!vendors.has(product.seller_id)) {
-      deliveryFee=testFee;
-      if (mode==='cod') {
-        const city=address.city.normalize('NFC').toLowerCase();
-        const rate=rates?.[product.seller_id]?.[address.governorate]?.[city];
-        if (!Number.isSafeInteger(rate) || rate<0 || rate>9999999) fail(409,'delivery_quote_unavailable');
-        deliveryFee=rate*100;
-      }
-      vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
-    }
+    const deliveryFee=vendors.has(product.seller_id)?0:rate;
+    if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
     subtotal+=price*quantity;
     delivery+=deliveryFee;
     items.push({product,id:item.id,variant:item.variant||null,quantity,price,deliveryFee});
@@ -187,6 +187,20 @@ async function placeOrder(db, env, user, data) {
       unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee)
       VALUES(?,?,?,?,?,?,?, ?, (SELECT commission_bps FROM marketplace_settings WHERE id=1),?,?,'requested',?)`,
       crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,variant,product.variant_label,deliveryFee));
+  }
+  if (quote.mode==='cod') {
+    const subtotals=new Map();
+    for (const {product,price,quantity} of quote.items) {
+      const sellerId=product.seller_id;
+      subtotals.set(sellerId,(subtotals.get(sellerId)||0)+price*quantity);
+    }
+    for (const [sellerId,delivery] of quote.fees) {
+      const shipmentId=crypto.randomUUID();
+      transactions.push(statement(db,'INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery) VALUES(?,?,?,?,?)',
+        shipmentId,data.id,sellerId,subtotals.get(sellerId),delivery));
+      transactions.push(statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor)
+        VALUES(?,?,'pending',0,'buyer',?)`,crypto.randomUUID(),shipmentId,user.email));
+    }
   }
   try {
     await db.batch(transactions);
@@ -473,6 +487,79 @@ async function orderHistory(db, request, sellerId) {
   return json({items,events,page,hasNext});
 }
 
+const shipmentMoves = {
+  pending:['ready','cancelled'],
+  ready:['picked_up','cancelled'],
+  picked_up:['out_for_delivery','delivered','delivery_failed'],
+  out_for_delivery:['delivered','delivery_failed'],
+  delivery_failed:['out_for_delivery','returned']
+};
+
+const shipmentScope = `FROM shipments sh JOIN orders o ON o.id=sh.order_id
+  JOIN sellers s ON s.id=sh.seller_id`;
+const shipmentColumns = 'sh.id,sh.order_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.carrier_id,sh.updated_at,s.name AS seller';
+
+async function shipmentList(db, request, role, user) {
+  const query=new URL(request.url).searchParams;
+  const ref=(query.get('ref')||'').trim().toLowerCase().replace(/^#/,'');
+  const state=query.get('status')||'';
+  if ((ref && !/^[a-f0-9]{8}$/.test(ref) && !uuid.test(ref)) ||
+      (state && !Object.keys(shipmentMoves).concat('delivered','returned','cancelled').includes(state))) fail(400,'invalid_fields');
+  const params=[];
+  const filters=[];
+  if (role==='seller') { filters.push('sh.seller_id=?'); params.push(user.id); }
+  if (ref) { filters.push('LOWER(sh.order_id) LIKE ?'); params.push(ref+'%'); }
+  if (state) { filters.push('sh.status=?'); params.push(state); }
+  return rows(db,`SELECT ${shipmentColumns}${role==='admin'?',o.shipping_address':''} ${shipmentScope}
+    ${filters.length?'WHERE '+filters.join(' AND '):''} ORDER BY sh.updated_at DESC,sh.id LIMIT 100`,...params);
+}
+
+async function updateShipment(db, env, user, role, id, data) {
+  const shipment=await statement(db,`SELECT sh.*,o.buyer_id,o.shipping_address ${shipmentScope} WHERE sh.id=?`,id).first();
+  if (!shipment || (role==='seller'&&shipment.seller_id!==user.id) ||
+      (role==='buyer'&&shipment.buyer_id!==user.id)) fail(404,'not_found');
+  let state=data.state;
+  let source=role;
+  let carrierId=shipment.carrier_id;
+  let collected=null;
+  let note='';
+  if (role==='admin') {
+    if (state==='demo') {
+      if (!env.MOMTY_DEMO_CARRIER) fail(403,'forbidden');
+      if (!['ready','picked_up','out_for_delivery'].includes(shipment.status)) fail(409,'shipment_changed');
+      const simulated=await env.MOMTY_DEMO_CARRIER(shipment);
+      ({state,carrierId,collected}=simulated);
+      source='joud_demo';
+    } else {
+      if (state==='ready') fail(403,'forbidden');
+      note=text(data.note,3,300);
+      if (data.tracking) carrierId=text(data.tracking,1,100);
+      if (state==='delivered') collected=integer(data.collected,0,shipment.subtotal+shipment.delivery);
+    }
+  } else {
+    if (role==='seller' && !['ready','cancelled'].includes(state)) fail(403,'forbidden');
+    if (role==='buyer' && (state!=='cancelled' || shipment.status!=='pending')) fail(403,'forbidden');
+    if (role==='seller' && state==='cancelled' && shipment.status!=='pending') fail(409,'shipment_changed');
+  }
+  if (!shipmentMoves[shipment.status]?.includes(state)) fail(409,'shipment_changed');
+  const itemState={ready:'accepted',picked_up:'accepted',out_for_delivery:'accepted',delivery_failed:'accepted',
+    delivered:'completed',cancelled:'declined',returned:'declined'}[state];
+  const fulfillment={ready:'preparing',picked_up:'shipped',out_for_delivery:'shipped',delivery_failed:'delivery_failed',
+    delivered:'delivered',cancelled:'cancelled',returned:'cancelled'}[state];
+  const operation=crypto.randomUUID();
+  const [changed]=await db.batch([
+    statement(db,`UPDATE shipments SET status=?,carrier_id=?,collected=?,operation_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+      WHERE id=? AND revision=?`,state,carrierId,collected,operation,id,shipment.revision),
+    statement(db,`UPDATE order_items SET state=?,fulfillment=?,tracking=?,operation_actor=?,operation_note=?
+      WHERE order_id=? AND seller_id=? AND EXISTS (SELECT 1 FROM shipments WHERE id=? AND operation_id=?)`,
+      itemState,fulfillment,carrierId,user.email,note,shipment.order_id,shipment.seller_id,id,operation),
+    statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor,note)
+      SELECT ?,id,status,revision,?,?,? FROM shipments WHERE id=? AND operation_id=?`,operation,source,user.email,note,id,operation)
+  ]);
+  if (!changed.meta.changes) fail(409,'shipment_changed');
+  return json({ok:true});
+}
+
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
@@ -572,6 +659,26 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (path==='/api/admin/delivery-rates') {
+      if (method==='GET') {
+        const rates=await statement(db,'SELECT delivery_damascus_syp AS damascus,delivery_rif_dimashq_syp AS rif FROM marketplace_settings WHERE id=1').first();
+        return json(rates);
+      }
+      if (method==='PATCH') {
+        const rate=value=>value===null?null:integer(value,0,9999999);
+        await statement(db,'UPDATE marketplace_settings SET delivery_damascus_syp=?,delivery_rif_dimashq_syp=? WHERE id=1',
+          rate(data.damascus),rate(data.rif)).run();
+        return json({ok:true});
+      }
+    }
+    if (path==='/api/admin/shipments' && method==='GET') {
+      return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});
+    }
+    const shipmentRoute=path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/events)?$/i);
+    if (shipmentRoute?.[2] && method==='GET') {
+      return json(await rows(db,'SELECT status,source,actor,note,created_at FROM shipment_events WHERE shipment_id=? ORDER BY revision',shipmentRoute[1]));
+    }
+    if (shipmentRoute && !shipmentRoute[2] && method==='PATCH') return updateShipment(db,env,user,'admin',shipmentRoute[1],data);
     if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
     if (method === 'GET' && path === '/api/admin') {
       const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
@@ -690,8 +797,12 @@ async function api(request, env, path) {
     return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
+  const buyerShipment=path.match(/^\/api\/shipments\/([a-f0-9-]+)$/i)?.[1];
+  if (buyerShipment && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment,data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
   if (method==='PATCH' && buyerItem) {
+    if (data.action!=='return' && await statement(db,`SELECT 1 AS found FROM order_items i JOIN orders o ON o.id=i.order_id
+      WHERE i.id=? AND o.buyer_id=? AND o.payment_mode='cod'`,buyerItem,user.id).first()) fail(409,'shipment_changed');
     if (data.action==='request_cancellation') {
       const ticketId='cancellation:'+buyerItem;
       const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision)
@@ -717,8 +828,9 @@ async function api(request, env, path) {
     const ref=(new URL(request.url).searchParams.get('ref')||'').slice(0,36);
     return json(await rows(db,
       `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
+        sh.id AS shipment_id,sh.status AS shipment_status,sh.updated_at AS shipment_updated_at,
         ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
-        JOIN sellers s ON s.id=i.seller_id WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
+        JOIN sellers s ON s.id=i.seller_id LEFT JOIN shipments sh ON sh.order_id=o.id AND sh.seller_id=i.seller_id WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
   }
 
   if (reviewProduct && method === 'POST') {
@@ -751,7 +863,8 @@ async function api(request, env, path) {
     return json({ok:true});
   }
   const seller = await statement(db, 'SELECT id,name,state,shop_slug,description FROM sellers WHERE id=?', user.id).first();
-  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native) });
+  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
+    cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod' });
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
@@ -760,6 +873,12 @@ async function api(request, env, path) {
     return json({ ok: true }, 201);
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
+  const sellerShipment=path.match(/^\/api\/seller\/shipments\/([a-f0-9-]+)$/i)?.[1];
+  if ((path==='/api/seller/shipments' && method==='GET') || (sellerShipment && method==='PATCH')) {
+    if (seller?.state!=='approved') fail(403,'store_approval_required');
+    if (sellerShipment) return updateShipment(db,env,user,'seller',sellerShipment,data);
+    return json(await shipmentList(db,request,'seller',user));
+  }
   if (method==='GET' && path==='/api/seller/order-history') {
     if (!seller) fail(403,'forbidden');
     return orderHistory(db,request,user.id);
@@ -891,7 +1010,8 @@ async function api(request, env, path) {
     const [set,condition]=moves[data.state];
     const args=data.state==='shipped'?[text(data.tracking,2,100)]:[];
     const result=await statement(db,`UPDATE order_items SET ${set},operation_actor=?,operation_note='' WHERE ${condition} AND id=? AND seller_id=?
-      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')`,...args,user.email,orderItem,user.id).run();
+      AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')
+      ${data.state.startsWith('return_')?'':"AND NOT EXISTS (SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='cod')"}`,...args,user.email,orderItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');
     return json({ok:true});
   }

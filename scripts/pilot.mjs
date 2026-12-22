@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { postgresDatabase } from '../server/postgres.js';
 import worker from '../dist/server/index.js';
+import { simulateJoudUpdate } from './joud-demo.mjs';
 
 const origin='http://localhost:4173';
 const pg=new PGlite();
@@ -19,9 +20,11 @@ const DB=postgresDatabase(run=>pg.transaction(async tx=>{
     return {...result,rowCount:result.affectedRows};
   }});
 }));
+const deliveryDemo=process.argv.includes('--delivery-demo');
 const env={
   DB,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'1',MOMTY_ADMIN_EMAIL:'staff@momty.test',
-  MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500'
+  MOMTY_CHECKOUT_MODE:deliveryDemo?'cod':'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500',
+  ...(deliveryDemo?{MOMTY_DEMO_CARRIER:simulateJoudUpdate}:{})
 };
 const destinations={buyer:'/shop','buyer-two':'/shop','seller-a':'/seller/signup','seller-b':'/seller/signup',staff:'/admin'};
 async function signInToken(role, path) {
@@ -75,7 +78,7 @@ async function publishPilotListing() {
   destinations['seller-a']='/seller';
 }
 
-if (process.argv.includes('--ready-to-buy')) await publishPilotListing();
+if (deliveryDemo || process.argv.includes('--ready-to-buy')) await publishPilotListing();
 
 const links=[];
 for (const [role,path] of Object.entries(destinations)) {
