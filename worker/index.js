@@ -13,7 +13,7 @@ const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i
   i.refund_amount,i.refund_recorded_at`;
 const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='cancellation:' || i.id)";
 const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
-  WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode='request'))`;
+  WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
 const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_ar','s.name',
   "CASE p.category WHEN 'newborn' THEN 'newborn حديثو الولادة' WHEN 'feeding' THEN 'feeding الاطعام' ELSE 'bath time الاستحمام' END"];
 const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
@@ -106,12 +106,17 @@ function sellerFacts(data,photos) {
 }
 
 async function orderQuote(db,env,data) {
-  const mode = env.MOMTY_CHECKOUT_MODE === 'test' ? 'test' : 'request';
+  const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
   if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
   const address=deliveryAddress(data.address);
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
   const seen = new Set(), vendors = new Map(), items = [];
-  const fee = mode === 'test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '') ? Number(env.MOMTY_PILOT_SHIPPING_SYP)*100 : 0;
+  let rates;
+  if (mode==='cod') {
+    try { rates = JSON.parse(env.MOMTY_COD_DELIVERY_RATES_SYP || '{}'); }
+    catch { fail(503,'delivery_quote_unavailable'); }
+  }
+  const testFee = mode === 'test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '') ? Number(env.MOMTY_PILOT_SHIPPING_SYP)*100 : 0;
   let subtotal=0, delivery=0;
   for (const item of data.items) {
     if (!item || !uuid.test(item.id) || (item.variant && !uuid.test(item.variant))) fail(400,'invalid_fields');
@@ -128,23 +133,42 @@ async function orderQuote(db,env,data) {
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
-    const deliveryFee=vendors.has(product.seller_id)?0:fee;
-    if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
+    let deliveryFee=0;
+    if (!vendors.has(product.seller_id)) {
+      deliveryFee=testFee;
+      if (mode==='cod') {
+        const city=address.city.normalize('NFC').toLowerCase();
+        const rate=rates?.[product.seller_id]?.[address.governorate]?.[city];
+        if (!Number.isSafeInteger(rate) || rate<0 || rate>9999999) fail(409,'delivery_quote_unavailable');
+        deliveryFee=rate*100;
+      }
+      vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
+    }
     subtotal+=price*quantity;
     delivery+=deliveryFee;
     items.push({product,id:item.id,variant:item.variant||null,quantity,price,deliveryFee});
   }
-  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()]};
+  const fees=mode==='cod'?shipmentFees([...vendors].map(([seller_id,shipment])=>({seller_id,delivery_fee:shipment.delivery}))):undefined;
+  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees};
+}
+
+function shipmentFees(items) {
+  const fees = new Map();
+  for (const { seller_id, delivery_fee } of items) {
+    fees.set(seller_id,(fees.get(seller_id)||0)+delivery_fee);
+  }
+  return [...fees.entries()].sort(([a],[b])=>a.localeCompare(b));
 }
 
 async function matchesExistingOrder(db,user,data,address) {
   const order=await statement(db,'SELECT buyer_id,shipping_address,payment_mode FROM orders WHERE id=?',data.id).first();
   if (!order) return false;
   if (order.buyer_id!==user.id || !Array.isArray(data.items) || data.items.length>20) fail(409,'checkout_conflict');
-  const saved=await rows(db,'SELECT product_id AS id,variant_id AS variant,quantity,unit_price AS price,delivery_fee FROM order_items WHERE order_id=?',data.id);
+  const saved=await rows(db,'SELECT product_id AS id,variant_id AS variant,quantity,unit_price AS price,seller_id,delivery_fee FROM order_items WHERE order_id=?',data.id);
   const itemKeys=items=>items.map(item=>JSON.stringify([item?.id,item?.variant||null,item?.quantity,item?.price])).sort();
   if (order.shipping_address!==JSON.stringify(address)||order.payment_mode!==data.mode||
       saved.reduce((sum,item)=>sum+item.delivery_fee,0)!==data.delivery||
+      (data.mode==='cod'&&JSON.stringify(shipmentFees(saved))!==JSON.stringify(data.fees))||
       JSON.stringify(itemKeys(saved))!==JSON.stringify(itemKeys(data.items))) fail(409,'checkout_conflict');
   return true;
 }
@@ -154,7 +178,8 @@ async function placeOrder(db, env, user, data) {
   const address=deliveryAddress(data.address);
   if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
   const quote=await orderQuote(db,env,data);
-  if (data.delivery!==quote.delivery || data.mode!==quote.mode) fail(409,'quote_changed');
+  if (data.delivery!==quote.delivery || data.mode!==quote.mode ||
+      (quote.mode==='cod'&&JSON.stringify(quote.fees)!==JSON.stringify(data.fees))) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
     VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(address),quote.mode)];
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
@@ -661,8 +686,8 @@ async function api(request, env, path) {
   }
 
   if (method === 'POST' && path === '/api/checkout/quote') {
-    const {mode,subtotal,delivery,total,shipments} = await orderQuote(db,env,data);
-    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode==='test'?{shipments}:{})});
+    const {mode,subtotal,delivery,total,shipments,fees} = await orderQuote(db,env,data);
+    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];

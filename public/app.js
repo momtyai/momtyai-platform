@@ -107,6 +107,7 @@ function errorText(code) {
     auth_unavailable: ['This sign-in method is currently unavailable.', 'طريقة تسجيل الدخول غير متاحة حاليًا.'],
     outside_delivery_area: ['This address is outside Momty’s pilot delivery area.', 'هذا العنوان خارج منطقة التوصيل التجريبية لمومتي.'],
     checkout_conflict: ['An order already exists for this attempt. Check My orders before starting another checkout.', 'يوجد طلب لهذه المحاولة. راجع طلباتك قبل البدء بطلب جديد.'],
+    delivery_quote_unavailable:['Delivery pricing is unavailable for this address and bag.','أجرة التوصيل غير متاحة لهذا العنوان والمنتجات الموجودة بالسلة.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
     review_purchase_required:['You can review this product after receiving it.','يمكنك تقييم هذا المنتج بعد استلامه.'],
@@ -577,6 +578,7 @@ function orderRows(orders, mode) {
       <small>${html(item.order_id.slice(0,8))} · ${html(item.created_at)}</small>
       ${supportStatus}
       ${item.payment_mode==='test'?'<small>'+t('Test payment','دفع تجريبي')+'</small>':''}
+      ${item.payment_mode==='cod'?'<small>'+t('Cash on delivery','الدفع نقدًا عند الاستلام')+'</small>':''}
       ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
       ${item.refund_recorded_at?`<small>${t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
@@ -672,13 +674,15 @@ function bagPage() {
     <button type="button" class="btn" id="refresh-bag" hidden>${t('Refresh bag','حدّث السلة')}</button>
   </form>` : signInPanel(withLang('/bag'));
   const shipmentQuotes=(checkoutQuote?.shipments || []).map(shipment=>`<li><span>${html(shipment.seller)}</span><b>${money(shipment.delivery)}</b></li>`).join('');
+  const cashOnDelivery=checkoutQuote?.mode==='cod';
   const confirmation=checkoutQuote?`<form class="panel" data-form="checkout">
     <p>${t('Confirmed address','العنوان المُراجع')} · ${html(checkoutAddress.city)} · ${html(checkoutAddress.address)}</p>
-    <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode==='test'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
+    <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
+    ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
     ${shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
-    <p><b>${checkoutQuote.mode==='test'?t('Test total','الإجمالي التجريبي'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
-    <p>${checkoutQuote.mode==='test'?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
-    <button class="btn primary">${checkoutQuote.mode==='test'?t('Confirm test order','أكّد الطلب التجريبي'):t('Send order request','أرسل طلب الشراء')}</button>
+    <p><b>${checkoutQuote.mode==='test'?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
+    <p>${checkoutQuote.mode==='test'?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
+    <button class="btn primary">${checkoutQuote.mode==='test'?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
     '<div class="panel">'+lines+(bag.length?`<p><b>${t('Items','المنتجات')} · ${money(total)}</b></p>${checkout}${confirmation}`
@@ -1157,10 +1161,10 @@ async function update(control, task) {
   try { await task(); }
   catch (error) {
     const refresh = $('#refresh-bag');
-    if (error.message === 'product_unavailable' && refresh) {
+    if (['product_unavailable','quote_changed','delivery_quote_unavailable'].includes(error.message) && refresh) {
       checkoutQuote = null;
       main.querySelector('[data-form="checkout"]')?.remove();
-      refresh.hidden = false;
+      if (error.message === 'product_unavailable') refresh.hidden = false;
     }
     toast(errorText(error.message));
   }
@@ -1237,7 +1241,7 @@ main.addEventListener('submit', event => {
         if (!checkoutQuote) return;
         requestId ||= crypto.randomUUID();
         write('momty-request-id',requestId);
-        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode});
+        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees});
         bag=[];
         saveBag();
         location.assign(tourPath(withLang('/orders')));

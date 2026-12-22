@@ -29,7 +29,7 @@ async function handle(request) {
     const production=process.env.VERCEL_ENV==='production';
     return await worker.fetch(sanitized,{
       ...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'0',
-      ...(production ? {MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:'request'} : {})
+      ...(production ? {MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:process.env.MOMTY_CHECKOUT_MODE==='cod' ? 'cod' : 'request'} : {})
     });
   } catch (error) {
     console.error(error.message);

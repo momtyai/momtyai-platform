@@ -518,3 +518,45 @@ test('Supabase password registration requires verified email and issues only a s
     assert.ok(calls.includes('/auth/v1/user'));
   } finally {globalThis.fetch=previous;}
 });
+
+test('cash-on-delivery checkout requires a quote for each shop and saves each confirmed fee once', async () => {
+  const request = await setup({env:{
+    MOMTY_CHECKOUT_MODE:'cod',
+    MOMTY_COD_DELIVERY_RATES_SYP:JSON.stringify({
+      seller:{Damascus:{damascus:500}},
+      other:{Damascus:{damascus:700}}
+    })
+  }});
+  const items = [];
+  for (const account of [seller,other]) {
+    assert.equal((await request('seller/register','POST',account,{name:account[0]+' COD shop'}))[0],201);
+    assert.equal((await request('admin/sellers/'+account[0],'PATCH',admin,{state:'approved'}))[0],200);
+    for (let i=0; i<(account===seller?2:1); i++) {
+      const [created,{id}]=await request('seller/products','POST',account,product);
+      assert.equal(created,201);
+      assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+      items.push({id,quantity:1,price:product.price});
+    }
+  }
+  const uncovered = {...address,city:'Unpriced city'};
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:uncovered,items}),
+    [409,{error:'delivery_quote_unavailable'}]);
+  const [quoted,quote] = await request('checkout/quote','POST',buyer,{address,items});
+  assert.equal(quoted,200);
+  assert.deepEqual(quote,{
+    mode:'cod',currency:'SYP',subtotal:58500,delivery:120000,total:178500,
+    shipments:[{seller:'seller COD shop',delivery:50000},{seller:'other COD shop',delivery:70000}],
+    fees:[['other',70000],['seller',50000]]
+  });
+  const order = {...checkoutData(items),mode:quote.mode,delivery:quote.delivery,fees:quote.fees};
+  assert.deepEqual(await request('orders','POST',buyer,{...order,address:uncovered}),
+    [409,{error:'delivery_quote_unavailable'}]);
+  assert.deepEqual(await request('orders','POST',buyer,{...order,fees:[['other',50000],['seller',70000]]}),
+    [409,{error:'quote_changed'}]);
+  assert.equal((await request('orders','POST',buyer,order))[0],201);
+  assert.equal((await request('orders','POST',buyer,order))[0],200);
+  const [,lines] = await request('orders','GET',buyer);
+  assert.equal(lines.length,3);
+  assert.ok(lines.every(line=>line.order_id===order.id&&line.payment_mode==='cod'));
+  assert.deepEqual(lines.map(line=>line.delivery_fee).sort((a,b)=>a-b),[0,50000,70000]);
+});
