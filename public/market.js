@@ -24,6 +24,22 @@ export function requestedFilters(query) {
     inStock:Boolean(stock),keyword,interpreted:Boolean(structured)};
 }
 
+export function catalogFilters(params) {
+  const q = (params.get('q') || '').trim().slice(0,100);
+  const interpreted = requestedFilters(q);
+  const number = (key, fallback, upper) => {
+    const value = normalizeSearch(params.get(key) || '');
+    const amount = /^\d+$/.test(value) ? Number(value) : fallback;
+    return Number.isSafeInteger(amount) && amount >= 0 && amount <= upper ? amount : null;
+  };
+  return {
+    q, keyword: interpreted.keyword, interpreted: interpreted.interpreted,
+    age: number('age',interpreted.age,144),
+    max: number('max',interpreted.max,Math.floor(Number.MAX_SAFE_INTEGER/100)),
+    onlyStock: params.get('stock')==='1' || interpreted.interpreted
+  };
+}
+
 export function listingReview(facts, descriptions) {
   const missing=['material','size','care'].filter(key=>!facts[key]);
   if (facts.age_months===null || facts.age_months===undefined || facts.age_months==='') missing.push('age_months');

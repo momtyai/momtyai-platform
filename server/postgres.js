@@ -44,6 +44,7 @@ export function postgresDatabase(transaction) {
     };
   }
   return {
+    dialect: 'postgres',
     prepare,
     batch: statements => transaction(async client => {
       const results = [];

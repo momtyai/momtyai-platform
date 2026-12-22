@@ -1,10 +1,12 @@
-import { syria, requestedFilters } from '../public/market.js';
+import { syria, catalogFilters } from '../public/market.js';
 
 const categories = ['newborn', 'feeding', 'bath'];
-const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,COALESCE(
+const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
-  (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price) AS price,
-  COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock) AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug,
+  (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
+const publicStock = 'COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock)';
+const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,
+  ${publicPrice} AS price,${publicStock} AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug,
   (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
   (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
@@ -634,10 +636,20 @@ async function api(request, env, path) {
     if (!productId) {
       const search = new URL(request.url).searchParams;
       const category = search.get('category');
-      const terms = requestedFilters((search.get('q') || '').slice(0,100)).keyword.split(/\s+/).filter(Boolean);
+      const {keyword,age,max,onlyStock} = catalogFilters(search);
+      const terms = keyword.split(/\s+/).filter(Boolean);
       const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
       const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
       if (categories.includes(category)) { conditions.push('p.category=?'); args.push(category); }
+      if (age!==null) {
+        const ageValue = db.dialect==='postgres'
+          ? "CASE WHEN p.facts IS JSON OBJECT THEN CAST((CAST(p.facts AS JSON) -> 'age_months') AS TEXT) END"
+          : "CASE WHEN json_valid(p.facts) THEN p.facts -> 'age_months' END";
+        conditions.push(`(${ageValue})=?`);
+        args.push(String(age));
+      }
+      if (max!==null) { conditions.push(`p.currency='SYP' AND ${publicPrice}<=?`); args.push(max*100); }
+      if (onlyStock) conditions.push(`${publicStock}>0`);
       const where = conditions.length ? ' AND ' + conditions.join(' AND ') : '';
       return json(await rows(db,projection + where + ' ORDER BY p.created_at DESC,p.id LIMIT 120',...args));
     }

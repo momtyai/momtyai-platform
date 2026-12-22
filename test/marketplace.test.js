@@ -318,6 +318,44 @@ test('product search and verified reviews work across the buyer journey', async 
   assert.equal((await request(path+'/reviews'))[0],404);
 });
 
+test('catalog applies age, SYP budget and variant stock before limiting the results', async () => {
+  const request = await setup({seed:async db => {
+    await db.prepare("INSERT INTO sellers(id,email,name,state) VALUES('catalog','catalog@momty.test','Catalog shop','approved')").run();
+    const insert = db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,
+      price,stock,state,currency,facts,created_at)
+      VALUES(?,'catalog','Cotton bib','مريلة قطنية','Cotton bib','مريلة قطنية','feeding',?,19500,3,?,?,?,?)`);
+    const listing = (id,facts,createdAt,currency='SYP',state='active') => insert.bind(id,product.photo,state,currency,facts,createdAt);
+    const recent = '2026-12-22 12:00:00';
+    const sixMonths = '{"age_months":6}';
+    await db.batch([
+      ...Array.from({length:121},(_,index)=>listing('new-'+index,'{"age_months":12}',recent)),
+      listing('older',sixMonths,'2026-12-21 12:00:00'),
+      listing('sold-out',sixMonths,recent),
+      listing('over-budget',sixMonths,recent),
+      listing('legacy-currency',sixMonths,recent,'TRY'),
+      listing('hidden',sixMonths,recent,'SYP','hidden'),
+      listing('bad-facts','{',recent),
+      listing('newborn','{"age_months":0}',recent)
+    ]);
+    const variant = db.prepare("INSERT INTO product_variants(id,product_id,label,price,stock) VALUES(?,?,'Blue',?,?)");
+    await db.batch([
+      variant.bind('v1','older',12000,2),
+      variant.bind('v2','sold-out',12000,0),
+      variant.bind('v3','over-budget',21000,2)
+    ]);
+  }});
+  const [,unfiltered] = await request('products');
+  assert.equal(unfiltered.length,120);
+  assert.ok(unfiltered.every(item=>item.id!=='older'));
+  const [status,filtered] = await request('products?category=feeding&age=6&max=120&stock=1');
+  assert.equal(status,200);
+  assert.deepEqual(filtered.map(({id,price,stock})=>({id,price,stock})),[{id:'older',price:12000,stock:2}]);
+  const q = encodeURIComponent('مريلة ٦ شهور أقل من ١٢٠ متوفرة');
+  assert.deepEqual((await request('products?q='+q))[1].map(item=>item.id),['older']);
+  assert.deepEqual((await request('products?age=0'))[1].map(item=>item.id),['newborn']);
+  assert.deepEqual((await request('products?age=6&max=0&stock=1'))[1],[]);
+});
+
 test('notifications are transactional, role-scoped, and independently marked read', async () => {
   const request=await setup();
   const feed=async account=>(await request('notifications','GET',account))[1];

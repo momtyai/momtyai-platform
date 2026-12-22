@@ -1,4 +1,4 @@
-import { syria, normalizeSearch, requestedFilters, listingReview, listingDraft } from './market.js';
+import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
@@ -336,7 +336,7 @@ async function storePage(slug) {
 
 async function loadCatalog() {
   const search = new URLSearchParams();
-  if (route==='/shop' && !tour) for (const key of ['q','category']) {
+  if (route==='/shop' && !tour && !deliveryDemo) for (const key of ['q','category','age','max','stock']) {
     const value=pageUrl.searchParams.get(key);
     if (value) search.set(key,value);
   }
@@ -360,22 +360,18 @@ function home() {
 }
 
 function shop() {
-  const selected = pageUrl.searchParams.get('category') || '';
-  const q = (pageUrl.searchParams.get('q') || '').trim().slice(0,100);
-  const interpreted=requestedFilters(q);
-  const selectedAge=pageUrl.searchParams.get('age')||'';
-  const selectedMax=pageUrl.searchParams.get('max')||'';
-  const age=selectedAge?Number(selectedAge):interpreted.age;
-  const max=selectedMax?Number(selectedMax):interpreted.max;
-  const onlyStock=pageUrl.searchParams.get('stock')==='1'||interpreted.inStock||interpreted.interpreted;
+  const categoryFilter = pageUrl.searchParams.get('category');
+  const selected = Object.hasOwn(categoryNames,categoryFilter) ? categoryFilter : '';
+  const {q,keyword,interpreted,age,max,onlyStock} = catalogFilters(pageUrl.searchParams);
+  const filtered = Boolean(q || selected || age!==null || max!==null || onlyStock);
   const matchesSearch=item=>{
     const facts=readFacts(item);
     const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,...(categoryNames[item.category]||[])].join(' '));
-    return (!selected||selected===item.category) && interpreted.keyword.split(/\s+/).every(term=>search.includes(term)) &&
+    return (!selected||selected===item.category) && keyword.split(/\s+/).every(term=>search.includes(term)) &&
       (age===null||facts.age_months===age) && (max===null||(item.currency==='SYP'&&item.price<=max*100)) &&
       (!onlyStock||item.stock>0);
   };
-  const matches = catalog.filter(matchesSearch);
+  const matches = tour || deliveryDemo ? catalog.filter(matchesSearch) : catalog;
   const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
   return `<section class="section"><div class="heading-row"><h2>${t('Shop baby essentials','تسوّق مستلزمات الأطفال')}</h2></div>
     <form class="filter" action="/shop" method="get" id="search">
@@ -387,7 +383,7 @@ function shop() {
       <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
       <button class="btn primary">${t('Apply filters','طبّق الفلاتر')}</button>
-    </form>${interpreted.interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length || q || selected ? cards(matches) : emptyMarketplace()}
+    </form>${interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length || filtered ? cards(matches) : emptyMarketplace()}
     ${sampleCatalog(samples)}
     </section>`;
 }
