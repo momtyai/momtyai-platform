@@ -44,6 +44,15 @@ document.documentElement.lang = lang;
 document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
 const t = (en, ar) => lang === 'ar' ? ar : en;
 const localized = (item, field = 'name') => html(item[field + '_' + lang]);
+const missingProductPhoto = '/assets/mark.png';
+const productPhotoSrc = photo => html(photo || missingProductPhoto);
+const missingProductPhotoLabel = t('Product photo unavailable','صورة المنتج غير متاحة');
+main.addEventListener('error', event => {
+  const image = event.target;
+  if (!image.matches('img[data-product-photo]') || image.getAttribute('src') === missingProductPhoto) return;
+  if (image.alt) image.alt = missingProductPhotoLabel;
+  image.src = missingProductPhoto;
+}, true);
 const money = (price, currency = 'SYP') => new Intl.NumberFormat(t('en-TR', 'ar'), { style: 'currency', currency }).format(price / 100);
 const categoryNames = { newborn: ['Newborn','حديثو الولادة'], feeding: ['Feeding','الإطعام'], bath: ['Bath time','وقت الاستحمام'] };
 const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
@@ -269,7 +278,7 @@ function cards(products) {
   if (!products.length) return empty(t('No products match this search.','لا توجد منتجات تطابق البحث.'));
   return '<div class="grid">' + products.map(product => `<article class="card">
     <a class="card-product" href="${productPath(product)}">
-      <img src="${html(product.photo)}" alt="${localized(product)}" loading="lazy">
+      <img data-product-photo src="${productPhotoSrc(product.photo)}" alt="${product.photo ? localized(product) : missingProductPhotoLabel}" loading="lazy">
       <span class="meta">${category(product.category)}${product.demo ? ' · ' + sampleLabel() : ''}</span>
       <h3>${localized(product)}</h3>
       <strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
@@ -398,8 +407,8 @@ function details(product) {
     : sellerName(product);
   return `<div class="crumb"><a href="/shop">${t('Shop','التسوّق')}</a><span>/</span><a href="/shop?category=${html(product.category)}">${category(product.category)}</a></div>
     <article class="detail"><div class="detail-visual">
-      <img id="product-main-photo" src="${html(product.photo)}" alt="${localized(product)}">
-      ${photos.length>1?'<div class="photo-strip">'+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${index===0}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img src="${html(photo)}" alt=""></button>`).join('')+'</div>':''}
+      <img data-product-photo id="product-main-photo" data-product-name="${localized(product)}" src="${productPhotoSrc(photos[0] || product.photo)}" alt="${photos[0] || product.photo ? localized(product) : missingProductPhotoLabel}">
+      ${photos.length>1?'<div class="photo-strip">'+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${index===0}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img data-product-photo src="${productPhotoSrc(photo)}" alt=""></button>`).join('')+'</div>':''}
     </div>
     <div class="detail-copy"><div class="eyebrow">${category(product.category)}</div>
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
@@ -1499,7 +1508,9 @@ function toggleBaseInventory(form) {
 document.addEventListener('click', event => {
   const thumbnail=event.target.closest('[data-gallery-photo]');
   if (thumbnail) {
-    document.getElementById('product-main-photo').src=thumbnail.dataset.galleryPhoto;
+    const image=document.getElementById('product-main-photo');
+    image.alt=image.dataset.productName;
+    image.src=thumbnail.dataset.galleryPhoto || missingProductPhoto;
     for (const button of thumbnail.parentElement.children) button.setAttribute('aria-pressed',String(button===thumbnail));
     return;
   }
