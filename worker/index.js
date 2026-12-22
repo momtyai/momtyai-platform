@@ -745,7 +745,8 @@ async function api(request, env, path) {
     if (method === 'GET' && path === '/api/admin') {
       const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
       const [sellers, products, orders, agreements, commission, totals, audit, variants] = await Promise.all([
-        rows(db, 'SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 150',focus),
+        rows(db, `SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0
+          WHEN state='pending' AND application_rejection_note IS NULL THEN 1 ELSE 2 END,created_at DESC LIMIT 150`,focus),
         rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus),
         rows(db, `SELECT i.*,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
@@ -754,7 +755,7 @@ async function api(request, env, path) {
         rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC LIMIT 150',focus),
         statement(db, 'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first(),
         statement(db, `SELECT (SELECT COUNT(*) FROM orders) AS orders,
-          (SELECT COUNT(*) FROM sellers WHERE state='pending') AS pending_sellers,
+          (SELECT COUNT(*) FROM sellers WHERE state='pending' AND application_rejection_note IS NULL) AS pending_sellers,
           (SELECT COUNT(*) FROM products WHERE state='draft' AND review_state='pending') AS pending_products,
           (SELECT COUNT(*) FROM seller_agreements WHERE signed_at IS NULL AND withdrawn_at IS NULL) AS pending_agreements,
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state IN ('requested','accepted'))) AS open,
@@ -818,11 +819,27 @@ async function api(request, env, path) {
       return json({ok:true});
     }
     const sellerId = path.match(/^\/api\/admin\/sellers\/([^/]+)$/)?.[1];
-    if (method === 'PATCH' && sellerId && ['approved','suspended'].includes(data.state)) {
-      const result = await statement(db, `UPDATE sellers SET state=?,moderation_actor=? WHERE id=? AND (?='suspended' OR NOT EXISTS
-        (SELECT 1 FROM seller_agreements WHERE seller_id=sellers.id AND signed_at IS NULL AND withdrawn_at IS NULL))`,
-        data.state,user.email,decodeURIComponent(sellerId),data.state).run();
-      if (!result.meta.changes) fail(409, 'agreement_pending');
+    if (method === 'PATCH' && sellerId && ['approved','suspended','rejected'].includes(data.state)) {
+      const target = decodeURIComponent(sellerId);
+      if (data.state==='rejected') {
+        const result = await statement(db,`UPDATE sellers SET application_rejection_note=?,moderation_actor=?
+          WHERE id=? AND state='pending' AND application_rejection_note IS NULL AND application_revision=?`,
+          text(data.note,3,500),user.email,target,integer(data.revision,1,2147483647)).run();
+        if (!result.meta.changes) fail(409,'seller_application_changed');
+        return json({ok:true});
+      }
+      const revision = data.revision===undefined ? 1 : integer(data.revision,1,2147483647);
+      const result = await statement(db, `UPDATE sellers SET state=?,moderation_actor=? WHERE id=? AND
+        ((?='suspended' AND state='approved') OR (?='approved' AND
+          (state='suspended' OR (state='pending' AND application_rejection_note IS NULL AND application_revision=?))
+          AND NOT EXISTS (SELECT 1 FROM seller_agreements WHERE seller_id=sellers.id AND signed_at IS NULL AND withdrawn_at IS NULL)))`,
+        data.state,user.email,target,data.state,data.state,revision).run();
+      if (!result.meta.changes) {
+        const pendingAgreement = data.state==='approved' && await statement(db,`SELECT 1 AS pending FROM sellers s WHERE s.id=?
+          AND (s.state='suspended' OR (s.state='pending' AND s.application_rejection_note IS NULL AND s.application_revision=?))
+          AND EXISTS (SELECT 1 FROM seller_agreements WHERE seller_id=s.id AND signed_at IS NULL AND withdrawn_at IS NULL)`,target,revision).first();
+        fail(409,pendingAgreement?'agreement_pending':'seller_application_changed');
+      }
       return json({ ok: true });
     }
     const id = path.match(/^\/api\/admin\/products\/([a-f0-9-]+)$/i)?.[1];
@@ -928,7 +945,8 @@ async function api(request, env, path) {
     } else fail(400,'invalid_fields');
     return json({ok:true});
   }
-  const seller = await statement(db, 'SELECT id,name,state,shop_slug,description FROM sellers WHERE id=?', user.id).first();
+  const seller = await statement(db, `SELECT id,name,state,shop_slug,description,application_revision,application_rejection_note
+    FROM sellers WHERE id=?`, user.id).first();
   if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
     cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
   if (method === 'POST' && path === '/api/seller/register') {
@@ -937,6 +955,14 @@ async function api(request, env, path) {
     const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description).run();
     if (!result.meta.changes) fail(409, 'store_exists');
     return json({ ok: true }, 201);
+  }
+  if (method==='PATCH' && path==='/api/seller/application') {
+    const result = await statement(db,`UPDATE sellers SET name=?,description=?,application_revision=application_revision+1,
+      application_rejection_note=NULL,moderation_actor=NULL WHERE id=? AND state='pending'
+      AND application_rejection_note IS NOT NULL AND application_revision=?`,text(data.name,2,100),text(data.description,10,800),
+      user.id,integer(data.revision,1,2147483647)).run();
+    if (!result.meta.changes) fail(409,'seller_application_changed');
+    return json({ok:true});
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
   const sellerShipment=path.match(/^\/api\/seller\/shipments\/([a-f0-9-]+)$/i)?.[1];

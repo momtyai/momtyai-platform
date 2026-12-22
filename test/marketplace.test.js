@@ -276,6 +276,54 @@ test('listing photos and color changes require approval for the exact revision',
   assert.deepEqual(published.variants,[{id:variant,label:'Navy',stock:4,price:20000}]);
 });
 
+test('staff can reject and approve the exact seller submission and the seller can correct it', async () => {
+  const request = await setup();
+  const path = 'admin/sellers/'+seller[0];
+  const note = 'يرجى إضافة موقع المتجر في دمشق';
+  const decision = {state:'rejected',revision:1,note};
+  const corrected = {name:'Damascus baby shop',description:'Baby supplies in Damascus',revision:1};
+  assert.equal((await request('seller/register','POST',seller,{name:'Baby shop',description:'Baby supplies'}))[0],201);
+  const [,original] = await request('me','GET',seller);
+  assert.equal((await request(path,'PATCH',other,decision))[0],403);
+  assert.equal((await request(path,'PATCH',admin,{...decision,note:' '}))[0],400);
+  assert.equal((await request(path,'PATCH',admin,decision))[0],200);
+  assert.equal((await request(path,'PATCH',admin,decision))[0],409);
+  assert.equal((await request(path,'PATCH',admin,{state:'approved',revision:1}))[0],409);
+  assert.equal((await request('me','GET',seller))[1].seller.application_rejection_note,note);
+  assert.equal((await request('me','GET',other))[1].seller,null);
+  assert.equal((await request('admin','GET',admin))[1].totals.pending_sellers,0);
+  assert.equal((await request('seller/products','POST',seller,product))[0],403);
+  assert.equal((await request('seller/application','PATCH',other,corrected))[0],409);
+  assert.equal((await request('seller/application','PATCH',seller,corrected))[0],200);
+  assert.equal((await request('seller/application','PATCH',seller,corrected))[0],409);
+  const [,updated] = await request('me','GET',seller);
+  assert.equal(updated.seller.description,corrected.description);
+  assert.equal(updated.seller.shop_slug,original.seller.shop_slug);
+  assert.equal(updated.seller.application_revision,2);
+  assert.equal(updated.seller.application_rejection_note,null);
+  assert.equal((await request('admin','GET',admin))[1].totals.pending_sellers,1);
+  assert.equal((await request(path,'PATCH',admin,{state:'approved',revision:1}))[0],409);
+  assert.equal((await request(path,'PATCH',admin,decision))[0],409);
+  assert.equal((await request(path,'PATCH',admin,{state:'approved',revision:2}))[0],200);
+  const [created,listing] = await request('seller/products','POST',seller,product);
+  assert.equal(created,201);
+  assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('stores/'+updated.seller.shop_slug))[1].products[0].id,listing.id);
+  const [,adminData] = await request('admin','GET',admin);
+  const history = adminData.audit.filter(event=>event.kind==='seller' && event.target===seller[0]);
+  assert.equal(history.length,3);
+  for (const [state,actor,reason] of [['rejected',admin[1],note],['resubmitted',seller[1],''],['approved',admin[1],'']]) {
+    const event = history.find(row=>row.decision===state);
+    assert.equal(event.actor,actor);
+    assert.equal(event.note,reason);
+    assert.ok(event.created_at);
+  }
+  const [,sellerFeed] = await request('notifications?workspace=seller','GET',seller);
+  assert.equal(sellerFeed.items.filter(item=>item.kind==='seller_store_rejected').length,1);
+  const [,staffFeed] = await request('notifications?workspace=admin','GET',admin);
+  assert.equal(staffFeed.items.filter(item=>item.kind==='admin_store_resubmitted').length,1);
+});
+
 test('product search and verified reviews work across the buyer journey', async () => {
   const request=await setup();
   await request('seller/register','POST',seller,{name:'Omar Baby Store'});

@@ -62,6 +62,7 @@ const states = {
   cancelled:['Cancelled','ملغاة'], return_requested:['Return requested','طُلب الإرجاع'],
   return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
   review: ['In review','قيد المراجعة'], rejected: ['Rejected','مرفوض'], pending: ['Pending approval','بانتظار الموافقة'], approved: ['Approved','معتمد'], suspended: ['Suspended','موقوف'],
+  resubmitted: ['Resubmitted','أُعيد تقديمه'],
   draft: ['Draft','مسودة'], active: ['Published','منشور'], hidden: ['Hidden by Momty','مخفي من مومتي'],
   requested: ['Awaiting seller confirmation','بانتظار قبول البائع'], accepted: ['Accepted','مقبول'], completed: ['Completed','مكتمل'], declined: ['Declined','مرفوض']
 };
@@ -127,6 +128,7 @@ function errorText(code) {
     duplicate_color:['Give each color a different name.','استخدم اسمًا مختلفًا لكل لون.'],
     photo_invalid:['Choose a valid JPG, PNG or WebP image.','اختر صورة JPG أو PNG أو WebP صالحة.'],
     forbidden: ['You do not have access to this action.', 'ليست لديك صلاحية لهذا الإجراء.'],
+    seller_application_changed: ['This application changed. Refresh the page to see the latest status.', 'تغيّر طلب فتح المتجر. حدّث الصفحة للاطّلاع على آخر حالة.'],
     not_found: ['This item is unavailable.', 'هذا العنصر غير متاح.'],
     catalog_unavailable: ['The catalog couldn’t load. Try again.', 'تعذّر تحميل المنتجات. حاول مجددًا.']
   };
@@ -794,6 +796,16 @@ function productForm(item) {
     ${item ? button(t('Cancel editing','إلغاء التعديل'),tabLink('/seller','listings')) : ''}</form></div>`;
 }
 
+function sellerApplicationForm(application) {
+  return `<form data-form="${application ? 'resubmit-shop' : 'register'}"${application ? ` data-revision="${html(application.application_revision)}"` : ''}>
+    <label class="field">${t('Store name','اسم المتجر')}<input name="name" minlength="2" maxlength="100" required value="${html(application?.name)}"></label>
+    <label class="field">${t('Business description and location','وصف النشاط وموقعه')}<textarea name="description" maxlength="800" required minlength="10" placeholder="${t('Tell us what you sell and where your shop is based.','أخبرنا بما تبيعه وأين يقع متجرك.')}">${html(application?.description)}</textarea></label>
+    <p class="muted">${t('Account email:','بريد الحساب:')} ${html(me.email)}</p>
+    ${application ? '' : `<div class="notice">${t('After submission, review your application status and any agreements in Seller Center. Listing publication requires approval.','بعد الإرسال، تابع حالة الطلب والاتفاقيات في مركز البائع. يتطلب نشر المنتجات الموافقة.')}</div>`}
+    <button class="btn primary">${application ? t('Resubmit for review','أعد الإرسال للمراجعة') : t('Submit application','أرسل الطلب')}</button>
+  </form>`;
+}
+
 function sellerSignup() {
   if (me.seller) return workspace(t('Your seller account','حساب البائع'),
     t('Your shop application is available in the seller center.','يمكنك متابعة طلب متجرك في مركز البائعين.'),
@@ -802,12 +814,7 @@ function sellerSignup() {
   const copy = t('Momty welcomes Syrian sellers. Apply for a shop and Momty will review your application before you can publish products.','ترحّب مومتي بالبائعين السوريين. قدّم طلب فتح متجر لتراجعه مومتي قبل أن تتمكّن من نشر المنتجات.');
   if (!me.signedIn) return workspace(title,copy,
     `<div class="panel"><h2>${t('Start your seller application','ابدأ طلب البيع')}</h2><div class="actions">${button(t('Create a seller account','أنشئ حساب بائع'),'/signup?next='+encodeURIComponent(withLang('/seller/signup')),true)}${signInPanel(withLang('/seller/signup'),t('Already registered? Sign in','لديك حساب؟ سجّل الدخول'))}</div></div>`);
-  return workspace(title,copy,
-    `<div class="panel"><form data-form="register">
-      <label class="field">${t('Store name','اسم المتجر')}<input name="name" minlength="2" maxlength="100" required></label>
-      <label class="field">${t('Business description and location','وصف النشاط وموقعه')}<textarea name="description" maxlength="800" required minlength="10" placeholder="${t('Tell us what you sell and where your shop is based.','أخبرنا بما تبيعه وأين يقع متجرك.')}"></textarea></label><p class="muted">${t('Account email:','بريد الحساب:')} ${html(me.email)}</p><div class="notice">${t('After submission, review your application status and any agreements in Seller Center. Listing publication requires approval.','بعد الإرسال، تابع حالة الطلب والاتفاقيات في مركز البائع. يتطلب نشر المنتجات الموافقة.')}</div>
-      <button class="btn primary">${t('Submit application','أرسل الطلب')}</button>
-    </form></div>`);
+  return workspace(title,copy,`<div class="panel">${sellerApplicationForm()}</div>`);
 }
 
 function tabLink(base,key) {
@@ -870,6 +877,11 @@ async function sellerPage() {
   let content;
   if (selected === 'agreements') {
     content = panel(labels.agreements, agreementsList(await api('seller/agreements')));
+  } else if (me.seller.application_rejection_note) {
+    content = panel(t('Shop application','طلب فتح متجر'),`${status('rejected')}
+      <div class="notice"><strong>${t('Reason from Momty','سبب الرفض من مومتي')}</strong>
+      <p class="agreement-text" dir="auto">${html(me.seller.application_rejection_note)}</p></div>
+      ${sellerApplicationForm(me.seller)}`);
   } else if (!approved) {
     content = panel(t('Shop application','طلب فتح متجر'),status(me.seller.state) +
       '<p class="notice">' + t('Your store needs Momty approval. Check Agreements for any signature requests.','يحتاج متجرك إلى موافقة مومتي. راجع الاتفاقيات لمعرفة ما يتطلّب توقيعك.') + '</p>');
@@ -1027,9 +1039,19 @@ async function adminPage() {
   if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
-      return `<li id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small></div>
-        <div class="actions">${status(seller.state)}${seller.state === 'approved' ? action(t('Suspend','إيقاف'),path,'suspended')
-          : action(t('Approve','موافقة'),path,'approved')}</div></li>`;
+      const rejected = Boolean(seller.application_rejection_note);
+      const pending = seller.state==='pending' && !rejected;
+      const moderation = seller.state==='approved' ? action(t('Suspend','إيقاف'),path,'suspended')
+        : rejected ? '' : action(seller.state==='suspended' ? t('Reactivate','إعادة التفعيل') : t('Approve','موافقة'),path,'approved',seller.application_revision);
+      return `<li class="moderation-item" id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small>
+        ${seller.description ? `<p class="agreement-text" dir="auto">${html(seller.description)}</p>` : ''}
+        ${rejected ? `<p class="notice" dir="auto">${html(seller.application_rejection_note)}</p>` : ''}
+        <div class="actions">${status(rejected ? 'rejected' : seller.state)}${moderation}</div>
+        ${pending ? `<details><summary>${t('Reject application','رفض الطلب')}</summary>
+          <form data-form="reject-shop" data-path="${html(path)}" data-revision="${html(seller.application_revision || 1)}">
+            <label class="field">${t('Reason shown to the seller','السبب الذي سيظهر للبائع')}<textarea name="note" dir="auto" minlength="3" maxlength="500" required></textarea></label>
+            <button class="btn small">${t('Send decision','أرسل القرار')}</button>
+          </form></details>` : ''}</div></li>`;
     })) : `<div class="empty-state"><p>${t('No seller applications yet. New Syrian sellers appear here after they submit the shop form.','لا توجد طلبات متاجر بعد. ستظهر هنا طلبات البائعين السوريين بعد إرسال نموذج فتح المتجر.')}</p></div>`;
     content = panel(labels.sellers,queue);
   } else if (selected === 'products') {
@@ -1076,7 +1098,7 @@ async function adminPage() {
     </form>` : empty(t('Seller applications will appear here and can be sent agreements.','تظهر هنا طلبات البائعين لإرسال الاتفاقيات إليهم.'))) +
       panel(t('Signature records','سجل التوقيعات'),agreementsList(agreements,true));
   } else if (selected === 'audit') {
-    content=panel(labels.audit,list(audit.map(item=>`<li><div><strong>${html(item.kind)} · ${html(item.decision)}</strong>
+    content=panel(labels.audit,list(audit.map(item=>`<li><div><strong>${item.kind==='seller' ? t('Seller application','طلب البائع') : html(item.kind)} · ${Object.hasOwn(states,item.decision) ? t(...states[item.decision]) : html(item.decision)}</strong>
       <small>${html(item.actor)} · ${html(item.created_at)}</small><small>${html(item.target)} ${html(item.note)}</small></div></li>`)));
   } else if (selected === 'commission') {
     content = panel(labels.commission,`<p>${t('The rate applies to new order items. Totals use each item’s saved rate.','تُطبّق النسبة على عناصر الطلبات الجديدة ويُحسب الإجمالي بحسب النسبة المحفوظة لكل عنصر.')}</p>
@@ -1135,12 +1157,14 @@ async function myOrders() {
 
 const notificationMessages = {
   admin_store_review:['New shop application','طلب متجر جديد للمراجعة'],
+  admin_store_resubmitted:['Shop application resubmitted','أُعيد إرسال طلب متجر للمراجعة'],
   admin_product_review:['Listing submitted for review','منتج بانتظار المراجعة'],
   admin_order_new:['New order request','طلب شراء جديد'],
   admin_shipment_cancellation:['Shipment cancellation request','طلب إلغاء شحنة'],
   admin_cancellation_requested:['Cancellation request needs attention','طلب إلغاء يحتاج متابعة'],
   admin_agreement_signed:['Seller signed an agreement','البائع وقّع اتفاقية'],
   seller_store_approved:['Your shop was approved','تمت الموافقة على متجرك'],
+  seller_store_rejected:['Your shop application needs changes','طلب فتح متجرك يحتاج تعديلات'],
   seller_store_suspended:['Your shop was suspended','تم إيقاف متجرك'],
   seller_product_approved:['Your listing was approved','تمت الموافقة على منتجك'],
   seller_product_rejected:['Your listing needs changes','منتجك يحتاج تعديلات'],
@@ -1398,6 +1422,13 @@ main.addEventListener('submit', event => {
         await api('seller/register','POST',{ name:fields.name,description:fields.description });
         location.assign(tourPath(withLang('/seller')));
         return;
+      case 'resubmit-shop':
+        await api('seller/application','PATCH',{name:fields.name,description:fields.description,revision:Number(form.dataset.revision)});
+        location.assign(withLang('/seller'));
+        return;
+      case 'reject-shop':
+        await api(form.dataset.path,'PATCH',{state:'rejected',note:fields.note,revision:Number(form.dataset.revision)});
+        break;
       case 'product': {
         fields.photos = (await Promise.all([...form.querySelectorAll('[data-photo-slot]')].map(async slot=>{
           const i=slot.dataset.photoSlot;
