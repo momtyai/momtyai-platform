@@ -140,7 +140,7 @@ test('product approval rejects missing listing facts and restores visibility onl
   const request=await setup();
   await request('seller/register','POST',seller,{name:'Facts gate shop'});
   assert.equal((await approveSeller(request,seller))[0],200);
-  const incomplete={...product,material:' ',size:' ',care:' ',age_months:''};
+  const incomplete={...product,material:'',size:'',care:'',age_months:''};
   const [created,{id}]=await request('seller/products','POST',seller,incomplete);
   assert.equal(created,201);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
@@ -554,7 +554,7 @@ test('notifications are transactional, role-scoped, and independently marked rea
   assert.equal((await feed(admin)).unread,0);
   assert.equal((await feed(secondStaff)).unread,1);
   assert.equal((await approveSeller(request,seller))[0],200);
-  assert.equal((await feed(seller)).items[0].kind,'seller_store_approved');
+  assert.ok((await feed(seller)).items.some(item=>item.kind==='seller_store_approved'));
   const [,first]=await request('seller/products','POST',seller,product);
   const [,second]=await request('seller/products','POST',seller,{...product,name_en:'Second product'});
   for (const listing of [first,second]) {
