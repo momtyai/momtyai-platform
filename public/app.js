@@ -60,7 +60,7 @@ const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
   delivery_failed:['Delivery failed','تعذّر التسليم'],
   cancelled:['Cancelled','ملغاة'], return_requested:['Return requested','طُلب الإرجاع'],
-  return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
+  return_pickup_approved:['Return pickup approved','تمت الموافقة على استلام المرتجع'], return_received:['Return received by seller','وصل المرتجع إلى البائع'], return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
   review: ['In review','قيد المراجعة'], rejected: ['Rejected','مرفوض'], pending: ['Pending approval','بانتظار الموافقة'], approved: ['Approved','معتمد'], suspended: ['Suspended','موقوف'],
   resubmitted: ['Resubmitted','أُعيد تقديمه'],
   draft: ['Draft','مسودة'], active: ['Published','منشور'], hidden: ['Hidden by Momty','مخفي من مومتي'],
@@ -586,6 +586,22 @@ function pilotBalances(orders) {
     </div></li>`)));
 }
 
+function codReturnActions(item) {
+  if(item.return_state!=='requested') return '';
+  const state=item.return_progress||'requested';
+  const options=state==='requested'?[['cod_return_approve',t('Approve return pickup','وافق على استلام المرتجع')],['cod_return_reject',t('Reject return','ارفض الإرجاع')]]:
+    state==='pickup_approved'?[['cod_return_received',t('Confirm seller received return','أكّد وصول المرتجع للبائع')]]:
+    state==='received'?[['cod_return_refund',t('Record confirmed product refund','سجّل استرداد ثمن المنتج المؤكد')]]:[];
+  if(!options.length) return '';
+  return `<form data-form="cod-return" data-id="${html(item.id)}">
+    <label class="field">${t('Action','الإجراء')}<select name="state">${options.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+    ${state==='requested'?'<small>'+t('Arrange pickup separately with the carrier. The seller pays the return delivery fee.','نسّق الاستلام بشكل منفصل مع شركة التوصيل. يتحمّل البائع رسوم إرجاع المنتج.')+'</small>':''}
+    ${state==='pickup_approved'?`<label class="field">${t('Confirmed return delivery fee charged to seller (SYP)','رسوم الإرجاع المؤكدة على البائع (ل.س)')}<input name="fee" type="number" min="0" max="9999999" step="1" required></label>`:''}
+    ${state==='received'?`<label class="check"><input required type="checkbox" name="refund_confirmed" value="yes">${t('I confirm the full product refund has actually been paid to the buyer.','أؤكد أن ثمن المنتج أُعيد فعلياً للمشتري.')}</label>
+    <label class="check"><input type="checkbox" name="restock" value="yes">${t('Product inspected and suitable for resale','تم فحص المنتج وهو صالح للبيع مجدداً')}</label>`:''}
+    <label class="field">${t('Evidence or reference','دليل أو مرجع')}<input name="note" minlength="3" maxlength="300" required></label>
+    <button class="btn small">${t('Save decision','احفظ القرار')}</button></form>`;
+}
 function orderRows(orders, mode) {
   return list(orders.map(item => {
     const path = 'seller/orders/' + item.id;
@@ -601,19 +617,20 @@ function orderRows(orders, mode) {
       !cod && item.fulfillment === 'preparing' ? shipForm : '',
       !cod && item.state==='accepted' && (!item.fulfillment || item.fulfillment==='shipped') ? action(t('Mark delivered','سجّل التسليم'),path,'completed') : '',
       !cod && ['requested','accepted'].includes(item.state) && !['shipped','delivery_failed'].includes(item.fulfillment) ? action(t('Cancel','إلغاء'),path,'declined') : '',
-      item.return_state==='requested' && (item.payment_mode!=='test'||tour) ? action(t('Approve return','وافق على الإرجاع'),path,'return_approved') + action(t('Reject return','ارفض الإرجاع'),path,'return_rejected') : ''
+      item.return_state==='requested' && (!cod && item.payment_mode!=='test'||tour) ? action(t('Approve return','وافق على الإرجاع'),path,'return_approved') + action(t('Reject return','ارفض الإرجاع'),path,'return_rejected') : ''
     ].join('') : mode === 'buyer' ? [
       !cod && item.state==='requested' ? action(t('Cancel item','إلغاء المنتج'),'orders/'+item.id,'cancel') : '',
       !cod && item.state==='accepted' && !cancellationPending && !tour ? action(t('Ask support to cancel','اطلب الإلغاء من الدعم'),'orders/'+item.id,'request_cancellation') : '',
-      item.fulfillment==='delivered' && !item.return_state ? action(t('Request return','اطلب الإرجاع'),'orders/'+item.id,'return') : ''
+      item.fulfillment==='delivered' && !item.return_state ? (tour?action(t('Request return','اطلب الإرجاع'),'orders/'+item.id,'return'):
+        `<form data-form="buyer-return" data-id="${html(item.id)}"><label class="field">${t('Reason for return','سبب الإرجاع')}<textarea name="reason" required minlength="3" maxlength="300"></textarea></label><button class="btn small">${t('Request return','اطلب الإرجاع')}</button></form>`) : ''
     ].join('') : [
       cancellationPending && (!item.fulfillment || item.fulfillment==='preparing')
         ? action(t('Approve cancellation','وافق على الإلغاء'),'admin/orders/'+item.id,'approve_cancellation') : '',
-      item.payment_mode==='test'&&!tour ? pilotOrderActions(item) : ''
+      item.payment_mode==='test'&&!tour ? pilotOrderActions(item) : cod&&!tour?codReturnActions(item):''
     ].join('');
     const gross=item.unit_price*item.quantity;
-    const net=item.return_state==='approved' ? 0 : gross-Math.round(gross*item.commission_bps/10000);
-    const state=item.return_state ? 'return_'+item.return_state : item.fulfillment || item.state;
+    const net=(item.return_state==='approved' ? gross-(item.refund_amount||0) : gross-Math.round(gross*item.commission_bps/10000))-(item.return_delivery_fee||0);
+    const state=item.return_state ? 'return_'+(item.return_progress||item.return_state) : item.fulfillment || item.state;
     const governorate = shipping && syria.find(([key])=>key===shipping.governorate);
     const details=`
       <small>${money(gross,item.currency)} · ${html(item.buyer_email || item.seller || '')}</small>
@@ -622,7 +639,9 @@ function orderRows(orders, mode) {
       ${item.payment_mode==='test'?'<small>'+t('Test payment','دفع تجريبي')+'</small>':''}
       ${item.payment_mode==='cod'?'<small>'+t('Cash on delivery','الدفع نقدًا عند الاستلام')+'</small>':''}
       ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
-      ${item.refund_recorded_at?`<small>${t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
+      ${item.return_reason?`<small>${t('Return reason','سبب الإرجاع')} · ${html(item.return_reason)}</small>`:''}
+      ${item.return_delivery_fee!=null?`<small>${t('Return delivery charged to seller','رسوم الإرجاع على البائع')} · ${money(item.return_delivery_fee,item.currency)}</small>`:''}
+      ${item.refund_recorded_at?`<small>${cod?t('Confirmed refund','استرداد مؤكد'):t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
       ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}`;
@@ -960,13 +979,14 @@ async function sellerPage() {
         [t('Commission','العمولة'),money(totals.commission,'SYP')],
         [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
         [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
+      [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
         [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')]
       ])+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
         const gross=item.quantity*item.unit_price;
         const commission=item.return_state==='approved'?0:Math.round(gross*item.commission_bps/10000);
         return `<li><div><strong>${localized(item)}</strong><small>#${html(item.order_id.slice(0,8))} · ${html(orderDate(item.created_at))} · ${item.payment_mode==='test'?t('Simulated','تجريبي'):t('Cash on delivery','الدفع عند الاستلام')}</small>
           <small>${t('Gross','الإجمالي')} · ${money(gross,item.currency)} · ${t('Refund','الاسترداد')} · ${money(item.refund_amount||0,item.currency)}</small>
-          <small>${t('Commission','العمولة')} · ${money(commission,item.currency)} · ${t('Estimated net','الصافي التقديري')} · ${money(gross-(item.refund_amount||0)-commission,item.currency)}</small>
+          <small>${t('Commission','العمولة')} · ${money(commission,item.currency)} · ${t('Estimated net','الصافي التقديري')} · ${money(gross-(item.refund_amount||0)-commission-(item.return_delivery_fee||0),item.currency)}</small>
           ${item.return_state?'<small>'+t('Return status','حالة الإرجاع')+' · '+html(item.return_state)+'</small>':''}</div></li>`;
       })):empty(t('No completed cash-on-delivery or simulated sales yet.','لا توجد مبيعات مكتملة بالدفع عند الاستلام أو مبيعات تجريبية بعد.')))+
       panel(t('Carrier collections','تحصيلات شركة التوصيل'),statement.shipments.length?list(statement.shipments.map(shipment=>`<li><div><strong>#${html(shipment.order_id.slice(0,8))}</strong>
@@ -1103,7 +1123,7 @@ async function adminPage() {
   if (authUnavailable) return workspace(title,t('Momty could not verify your session. Retry before using staff controls.','تعذّر على مومتي التحقق من جلستك. أعد المحاولة قبل استخدام أدوات الإدارة.'),button(t('Retry','أعد المحاولة'),pageUrl.pathname+pageUrl.search,true));
   if (!me.signedIn) return workspace(title,hint,signInPanel(withLang('/admin')));
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
-  const labels = {overview:t('Overview','نظرة عامة'),sellers:t('Seller applications','طلبات البائعين'),
+  const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
@@ -1112,10 +1132,24 @@ async function adminPage() {
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
   if (focus) query.set('focus',focus);
-  const data=['shipments','delivery','finance'].includes(selected)?{}:await api('admin?'+query.toString());
+  const data=['shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
   const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
-  if (selected === 'sellers') {
+  if (selected === 'readiness') {
+    if(tour) return workspace(title,hint,tabs('/admin',labels,selected)+panel(labels.readiness,t('Sign in as staff to see current launch blockers.','سجّل الدخول كموظف لرؤية متطلبات الإطلاق الحالية.')));
+    const ready=await api('admin/readiness');
+    const checks=[
+      [ready.counts.signed_sellers>=2,t('Two approved shops with active signed agreements','متجران معتمدان باتفاقيات موقعة'),ready.counts.signed_sellers, 'agreements'],
+      [ready.counts.buyable_sellers>=2,t('In-stock approved listings from two shops','منتجات معتمدة ومتوفرة من متجرين'),ready.counts.buyable_products, 'products'],
+      [ready.rates.damascus!=null&&ready.rates.rif!=null,t('Confirmed Damascus and Rif Dimashq rates','رسوم دمشق وريف دمشق المؤكدة'),(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
+      [ready.commissionBps>0,t('Commission rate set (confirm if intentionally 0%)','نسبة العمولة محددة (أكّد إن كانت ٠٪ مقصودة)'),ready.commissionBps/100+'%','commission'],
+      [ready.liveCarrierVerified,t('Live Joud booking and status contract verified','تم التحقق من الربط الفعلي مع جود'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Manual only','يدوي فقط'),'shipments'],
+      [ready.settlementVerified,t('Return fees, payout and carrier reconciliation signed off','تم اعتماد رسوم الإرجاع والتسوية ومستحقات البائعين'),t('Sign-off pending','بانتظار الاعتماد'),'finance']
+    ];
+    content=panel(labels.readiness,`<p class="notice">${ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
+      list(checks.map(([ok,label,detail,tab])=>`<li><div><strong>${html(label)}</strong><small>${html(detail)}</small><small>${ok?t('Configured','تم الإعداد'):t('Action required','إجراء مطلوب')}</small></div>${button(t('Review','مراجعة'),tabLink('/admin',tab))}</li>`)))+
+      metrics([[t('COD orders','طلبات الدفع عند الاستلام'),ready.counts.cod_orders],[t('Unconfirmed collections','تحصيلات غير مؤكدة'),ready.counts.unconfirmed_collections]]);
+  } else if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
       const rejected = Boolean(seller.application_rejection_note);
@@ -1184,6 +1218,7 @@ async function adminPage() {
       [t('Commission earned','العمولة المحسوبة'),money(totals.commission,'SYP')],
       [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
       [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
+      [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
       [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')]
     ])+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
       <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Refunds','الاستردادات')} · ${money(seller.totals.refunds,'SYP')}</small>
@@ -1511,6 +1546,13 @@ main.addEventListener('submit', event => {
         location.assign(tourPath(withLang('/orders')));
         return;
       }
+      case 'buyer-return':
+        await api('orders/'+form.dataset.id,'PATCH',{action:'return',reason:fields.reason});
+        break;
+      case 'cod-return':
+        await api('admin/orders/'+form.dataset.id,'PATCH',{state:fields.state,note:fields.note,
+          fee:fields.fee==null?undefined:Number(fields.fee),refund_confirmed:fields.refund_confirmed==='yes',restock:fields.restock==='yes'});
+        break;
       case 'pilot-order':
         await api('admin/orders/'+form.dataset.id,'PATCH',{state:fields.state,note:fields.note,restock:fields.restock==='yes'});
         break;

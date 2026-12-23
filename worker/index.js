@@ -13,9 +13,17 @@ const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_a
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
 const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN i.purchased_photo END AS photo,
   CASE WHEN i.purchased_photo LIKE 'data:image/%' THEN 1 ELSE 0 END AS has_inline_photo`;
+// Recorded operational gates: no carrier booking or payment is implied.
+const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_approved')";
+const returnReceived = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
+const returnDetails = `CASE WHEN i.return_state='requested' AND ${returnReceived} THEN 'received'
+  WHEN i.return_state='requested' AND ${returnPickup} THEN 'pickup_approved' ELSE i.return_state END AS return_progress,
+  (SELECT a.note FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='return_requested'
+    ORDER BY a.created_at DESC LIMIT 1) AS return_reason,
+  (SELECT CAST(a.decision AS BIGINT) FROM marketplace_audit a WHERE a.id='return-received:' || i.id) AS return_delivery_fee`;
 const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
   i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
-  i.refund_amount,i.refund_recorded_at,${purchasedPhotoColumns}`;
+  i.refund_amount,i.refund_recorded_at,${returnDetails},${purchasedPhotoColumns}`;
 const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='cancellation:' || i.id)";
 const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
   WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
@@ -518,7 +526,7 @@ async function orderHistory(db, request, sellerId) {
   const itemIds = items.map(item=>item.id);
   const events = !sellerId && reference && itemIds.length ? await rows(db,`SELECT target,kind,decision,created_at
     FROM marketplace_audit WHERE target IN (${itemIds.map(()=>'?').join(',')})
-      AND kind IN ('order','cancellation_support') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
+      AND kind IN ('order','cancellation_support','cod_return','cod_return_received') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
   return json({items,events,page,hasNext});
 }
 
@@ -775,10 +783,25 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (path==='/api/admin/readiness' && method==='GET') {
+      const settings=await statement(db,'SELECT commission_bps,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first();
+      const counts=await statement(db,`SELECT
+        (SELECT COUNT(*) FROM sellers s WHERE s.state='approved' AND EXISTS
+          (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)) AS signed_sellers,
+        (SELECT COUNT(*) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_products,
+        (SELECT COUNT(DISTINCT p.seller_id) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_sellers,
+        (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
+        (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
+      const rates={damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
+      return json({counts,rates,commissionBps:settings?.commission_bps??0,
+        checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
+        deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
+        liveCarrierVerified:false,settlementVerified:false});
+    }
     if (path==='/api/admin/finance' && method==='GET') {
       const [items,shipments,settings]=await Promise.all([
         rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,
-          i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,o.payment_mode,o.currency,o.created_at,
+          i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at,
           s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
           ORDER BY o.created_at DESC LIMIT 2000`),
         rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
@@ -872,6 +895,42 @@ async function api(request, env, path) {
           AND EXISTS (SELECT 1 FROM marketplace_audit WHERE id='cancellation:' || order_items.id)`,
         user.email,staffOrder).run();
       if (!result.meta.changes) fail(409,'order_changed');
+      return json({ok:true});
+    }
+    if (method==='PATCH' && staffOrder && ['cod_return_approve','cod_return_reject','cod_return_received','cod_return_refund'].includes(data.state)) {
+      const note=text(data.note,3,300);
+      const base=`FROM order_items i JOIN orders o ON o.id=i.order_id
+        WHERE i.id=? AND o.payment_mode='cod' AND i.state='completed' AND i.fulfillment='delivered' AND i.return_state='requested'`;
+      if (data.state==='cod_return_approve'||data.state==='cod_return_reject') {
+        const decision=data.state==='cod_return_approve'?'pickup_approved':'rejected';
+        const result=await db.batch([
+          statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+            SELECT ?,?,i.id,'cod_return',?,? ${base} ON CONFLICT(id) DO NOTHING`,
+            'return-decision:'+staffOrder,user.email,decision,note,staffOrder),
+          statement(db,`UPDATE order_items SET return_state='rejected',operation_actor=?,operation_note=?
+            WHERE id=? AND return_state='requested' AND ?='rejected' AND EXISTS
+            (SELECT 1 FROM marketplace_audit WHERE id=? AND decision='rejected')`,
+            user.email,note,staffOrder,decision,'return-decision:'+staffOrder)
+        ]);
+        if (!result[0].meta.changes) fail(409,'order_changed');
+      } else if (data.state==='cod_return_received') {
+        // The charged return fee is entered in SYP by staff after carrier confirmation.
+        const fee=integer(data.fee,0,9999999)*100;
+        const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+          SELECT ?,?,i.id,'cod_return_received',?,? ${base} AND ${returnPickup} ON CONFLICT(id) DO NOTHING`,
+          'return-received:'+staffOrder,user.email,String(fee),note,staffOrder).run();
+        if (!result.meta.changes) fail(409,'order_changed');
+      } else {
+        if (data.refund_confirmed!==true||typeof data.restock!=='boolean') fail(400,'invalid_fields');
+        const result=await statement(db,`UPDATE order_items SET return_state='approved',restock_return=?,
+          refund_amount=quantity*unit_price,refund_recorded_at=CURRENT_TIMESTAMP,operation_actor=?,operation_note=?
+          WHERE id=? AND return_state='requested' AND refund_recorded_at IS NULL
+          AND EXISTS (SELECT 1 ${base} AND ${returnPickup} AND ${returnReceived}
+            AND EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_id=i.order_id AND sh.seller_id=i.seller_id
+            AND sh.status='delivered' AND sh.collected=sh.subtotal+sh.delivery))`,
+          Number(data.restock),user.email,note,staffOrder,staffOrder).run();
+        if (!result.meta.changes) fail(409,'order_changed');
+      }
       return json({ok:true});
     }
     if (method==='PATCH' && staffOrder && env.MOMTY_CHECKOUT_MODE==='test') {
@@ -980,8 +1039,11 @@ async function api(request, env, path) {
       : data.action==='return'
         ? "return_state='requested' WHERE state='completed' AND fulfillment='delivered' AND return_state IS NULL"
         : fail(400,'invalid_fields');
-    const result=await statement(db,"UPDATE order_items SET operation_actor=?,operation_note='',"+update+
-      ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',user.email,buyerItem,user.id).run();
+    const codReturn=data.action==='return'&&Boolean(await statement(db,`SELECT 1 AS present FROM order_items i JOIN orders o ON o.id=i.order_id
+      WHERE i.id=? AND o.buyer_id=? AND o.payment_mode='cod'`,buyerItem,user.id).first());
+    const reason=data.action==='return'&&(codReturn||data.reason!==undefined)?text(data.reason,3,300):'';
+    const result=await statement(db,"UPDATE order_items SET operation_actor=?,operation_note=?,"+update+
+      ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',user.email,reason,buyerItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');
     return json({ok:true});
   }
@@ -1035,7 +1097,7 @@ async function api(request, env, path) {
     if (!seller.agreement_signed) fail(403,'agreement_required');
     const [items,shipments]=await Promise.all([
       rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
-        i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,o.payment_mode,o.currency,o.created_at
+        i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
         FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 500`,user.id),
       rows(db,`SELECT id,order_id,seller_id,status,delivery,collected,updated_at FROM shipments
         WHERE seller_id=? ORDER BY updated_at DESC LIMIT 200`,user.id)
@@ -1208,7 +1270,7 @@ async function api(request, env, path) {
     const args=data.state==='shipped'?[text(data.tracking,2,100)]:[];
     const result=await statement(db,`UPDATE order_items SET ${set},operation_actor=?,operation_note='' WHERE ${condition} AND id=? AND seller_id=?
       AND EXISTS(SELECT 1 FROM sellers WHERE id=order_items.seller_id AND state='approved')
-      ${data.state.startsWith('return_')?'':"AND NOT EXISTS (SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='cod')"}`,...args,user.email,orderItem,user.id).run();
+      AND NOT EXISTS (SELECT 1 FROM orders WHERE id=order_items.order_id AND payment_mode='cod')`,...args,user.email,orderItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');
     return json({ok:true});
   }
@@ -1251,3 +1313,4 @@ export default {
     });
   }
 };
+

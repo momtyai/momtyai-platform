@@ -21,3 +21,31 @@ Run `npm run pilot -- --ready-to-buy` to start at checkout instead. The runner a
 The pilot branch skips automatic Vercel builds. Use the local rehearsal to verify trial orders. The live marketplace keeps its existing Vercel deployment and its existing Supabase database. A future live release needs the checked-in migration applied through the normal production release workflow.
 
 The simulation refunds product value. It retains outbound shipping and excludes that fee from seller net. Neither the refund record nor the displayed balance moves money. Before real orders, validate coverage and rates with the carrier, sign off refund and cash handling rules, approve real inventory, assign fulfilment and support owners, and rehearse seller payouts. Google Login and public signup improvements follow the preview rehearsal.
+
+
+
+## Staff launch readiness and COD return rehearsal
+
+Use Admin → Launch readiness to review live database counts of approved sellers with
+active signed agreements, buyable products and distinct shops, saved delivery rates,
+commission and unconfirmed collections. A configured tariff or commission is not
+proof of business sign-off. Live Joud integration and payout approval remain explicit
+blockers until provider sandbox evidence and agreed settlement procedures exist.
+
+For a delivered COD line, the buyer must provide a return reason. Staff approve
+pickup or reject the request; approval is an instruction to coordinate pickup
+manually, not a carrier booking. When the seller confirms physical receipt, staff
+record the actual carrier return fee in whole SYP and the receipt evidence. This
+fee is charged to that seller, not to the buyer. A refund can be recorded only after
+receipt, full outbound COD collection, and explicit confirmation of actual product
+refund. Restock is optional and only for inspected resellable goods. Each stage is
+protected against duplicate submissions and logged; seller users cannot finalize
+COD returns. This is a manual record of externally performed steps, not a refund,
+carrier pickup, or payout API. The existing simulated pilot stays separate.
+
+Before enabling COD production, obtain Joud sandbox credentials securely and
+confirm Joud's actual area/order-type identifiers, order-status response schema,
+cash collection semantics and currency units, timeout/duplicate booking recovery,
+return pickup protocol and charge confirmation. Never place real shipments during
+rehearsal. Obtain actual seller agreements, inventory and commercial rates; do not
+fabricate these records or use live customer data for the rehearsal.
