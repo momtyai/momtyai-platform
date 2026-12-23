@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { postgresDatabase } from '../server/postgres.js';
 import worker from '../dist/server/index.js';
 import { simulateJoudUpdate } from './joud-demo.mjs';
+import { seedPilotCatalog,rehearsePilotJourney } from './pilot-catalog.mjs';
 
 const origin='http://localhost:4173';
 const pg=new PGlite();
@@ -20,7 +21,8 @@ const DB=postgresDatabase(run=>pg.transaction(async tx=>{
     return {...result,rowCount:result.affectedRows};
   }});
 }));
-const deliveryDemo=process.argv.includes('--delivery-demo');
+const rehearse=process.argv.includes('--rehearse');
+const deliveryDemo=process.argv.includes('--delivery-demo')||rehearse;
 const env={
   DB,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'1',MOMTY_ADMIN_EMAIL:'staff@momty.test',
   MOMTY_CHECKOUT_MODE:deliveryDemo?'cod':'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500',
@@ -50,35 +52,22 @@ async function pilotSession(role) {
   return response.headers.getSetCookie()[0].split(';',1)[0];
 }
 
-async function publishPilotListing() {
-  const seller=await pilotSession('seller-a');
-  const staff=await pilotSession('staff');
-  await pilotRequest('seller/register','POST',{
-    name:'Momty Pilot Test Shop',description:'Test-only shop for the Momty checkout rehearsal.'
-  },seller);
-  const {seller:shop}=await (await pilotRequest('me','GET',undefined,seller)).json();
-  await pilotRequest('admin/sellers/'+shop.id,'PATCH',{state:'approved'},staff);
-  const photos=await Promise.all(['swaddle','bibs','towel'].map(async name=>{
-    const image=await readFile(new URL('../public/assets/sample-'+name+'.webp',import.meta.url));
-    return 'data:image/webp;base64,'+image.toString('base64');
-  }));
-  const {id}=await (await pilotRequest('seller/products','POST',{
-    name_en:'Pilot cotton swaddle',name_ar:'لفافة قطنية للاختبار',
-    description_en:'Cotton swaddle for a simulated Momty purchase.',
-    description_ar:'لفافة قطنية مخصصة لتجربة الشراء على مومتي.',
-    category:'newborn',photos,
-    price:42000,stock:12,material:'Cotton'
-  },seller)).json();
-  const {products}=await (await pilotRequest('admin','GET',undefined,staff)).json();
-  const {review_revision:revision}=products.find(product=>product.id===id);
-  await pilotRequest('admin/products/'+id,'PATCH',{state:'approve',revision},staff);
-  const {stock}=await (await pilotRequest('products/'+id,'GET')).json();
-  if (stock!==12) throw new Error('Pilot listing stock was not published');
-  destinations.buyer='/product/'+id;
+async function publishPilotListings() {
+  const sessions={};
+  for(const role of ['seller-a','seller-b','staff','buyer']) sessions[role]=await pilotSession(role);
+  const call=async(role,path,method,body)=>(await pilotRequest(path,method,body,sessions[role])).json();
+  const listings=await seedPilotCatalog(call,{deliveryDemo});
+  destinations.buyer='/shop';
   destinations['seller-a']='/seller';
+  destinations['seller-b']='/seller';
+  console.log('Seeded two fictional shops, two signed test agreements and '+listings.length+' approved products.');
+  if(rehearse){
+    const result=await rehearsePilotJourney(call,listings,()=>crypto.randomUUID());
+    console.log('PILOT REHEARSAL PASSED '+JSON.stringify(result));
+  }
 }
-
-if (deliveryDemo || process.argv.includes('--ready-to-buy')) await publishPilotListing();
+if (deliveryDemo || process.argv.includes('--ready-to-buy')) await publishPilotListings();
+if(rehearse){await pg.close();process.exit(0);}
 
 const links=[];
 for (const [role,path] of Object.entries(destinations)) {
@@ -108,3 +97,4 @@ server.listen(4173,'127.0.0.1',()=>{
   console.log('Momty pilot at '+origin+' · in-memory database and simulated payments');
   for (const [role,link] of links) console.log(role+' '+link);
 });
+

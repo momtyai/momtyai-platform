@@ -14,11 +14,29 @@ The release goal is one bilingual, mobile-friendly transaction from a Syrian buy
 
 With Node 22 or newer, run `npm ci` and `npm run pilot`. It opens http://localhost:4173 with a temporary embedded Postgres database and prints one-time sign-in URLs for the five test roles. Open each in a separate browser profile. Create both seller applications, issue and sign the agreements, approve the shops, add and moderate the listings, then place the order with a Damascus fixture address. The simulated delivery fee is 500 SYP per shop. Restarting the server clears the test records and gives you fresh sign-in links.
 
-Run `npm run pilot -- --ready-to-buy` to start at checkout instead. The runner approves one test seller and publishes an in-stock listing through the application APIs. Open the buyer's sign-in link, add the swaddle to the bag, and enter a test address in Damascus. Confirm the simulated order and compare its reference and status in purchase history, Seller Center, and Admin. The buyer, seller A, and staff links use separate accounts. The default runner is available to audit applications and moderation from an empty database.
+Run `npm run pilot -- --ready-to-buy` to automatically register two fictional
+shops, issue and sign synthetic agreements, approve both shops and publish ten
+fictional bilingual listings (five per shop) with variants through the application
+APIs. The sample prices and recycled preview photos are fixtures, not real seller
+inventory. Open each role's one-time sign-in URL in a separate browser profile.
+
+For the current COD flow run `npm run pilot -- --delivery-demo`. This uses a
+temporary database, a synthetic carrier response, example rates of 5,000 SYP
+Damascus / 7,000 SYP Rif Dimashq and a fictional 10% commission.
+
+Run `npm run pilot -- --rehearse` for the non-interactive end-to-end verification.
+It builds through SQLite and embedded PostgreSQL tests, seeds the same catalog using
+native one-time test sessions, orders one variant from each shop, simulates two
+deliveries, records one refund and a 2,500 SYP return charge, verifies restocked
+inventory and independent seller balances, then exits. No real carrier is called.
+All records in this runner vanish when it exits.
 
 ## Release
 
-The pilot branch skips automatic Vercel builds. Use the local rehearsal to verify trial orders. The live marketplace keeps its existing Vercel deployment and its existing Supabase database. A future live release needs the checked-in migration applied through the normal production release workflow.
+All code remains on main. Never set pilot checkout credentials or test flags on a
+production deployment. Use the existing separately maintained Momty Pilot Supabase
+project for persistent fictional records only. A hosted preview must use its own
+restricted database connection and must not fall back to any production connection.
 
 The simulation refunds product value. It retains outbound shipping and excludes that fee from seller net. Neither the refund record nor the displayed balance moves money. Before real orders, validate coverage and rates with the carrier, sign off refund and cash handling rules, approve real inventory, assign fulfilment and support owners, and rehearse seller payouts. Google Login and public signup improvements follow the preview rehearsal.
 
@@ -49,3 +67,4 @@ cash collection semantics and currency units, timeout/duplicate booking recovery
 return pickup protocol and charge confirmation. Never place real shipments during
 rehearsal. Obtain actual seller agreements, inventory and commercial rates; do not
 fabricate these records or use live customer data for the rehearsal.
+

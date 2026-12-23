@@ -5,6 +5,7 @@ import { readFileSync,readdirSync } from 'node:fs';
 import worker from '../worker/index.js';
 import { postgresDatabase } from '../server/postgres.js';
 import { simulateJoudUpdate } from '../scripts/joud-demo.mjs';
+import { seedPilotCatalog,rehearsePilotJourney,pilotSettings } from '../scripts/pilot-catalog.mjs';
 
 const origin = 'https://momty.test';
 const admin = ['admin','admin@momty.test'];
@@ -959,3 +960,36 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal((await request('products/'+unshipped.product_id))[1].stock,1);
 });
 
+
+
+test('fictional pre-launch catalog: ten moderated listings, two signed sellers, two COD shipments and one return',async()=>{
+  const request=await setup({env:{MOMTY_CHECKOUT_MODE:'cod',MOMTY_DEMO_CARRIER:simulateJoudUpdate}});
+  const accounts={'seller-a':seller,'seller-b':other,staff:admin,buyer};
+  const call=async(role,path,method,body)=>{
+    const [status,result]=await request(path,method,accounts[role],body);
+    assert.ok(status>=200&&status<300,role+' '+method+' '+path+': '+status+' '+JSON.stringify(result));
+    return result;
+  };
+  const listings=await seedPilotCatalog(call);
+  assert.equal(listings.length,10);
+  const readiness=await call('staff','admin/readiness','GET');
+  assert.equal(readiness.counts.signed_sellers,2);
+  assert.equal(readiness.counts.buyable_sellers,2);
+  assert.equal(readiness.counts.buyable_products,10);
+  assert.equal(readiness.commissionBps,pilotSettings.commissionBps);
+  assert.equal((await request('admin/readiness','GET',buyer))[0],403);
+  const catalog=(await request('products','GET'))[1];
+  assert.equal(catalog.length,10);
+  assert.equal(catalog.filter(p=>p.name_en.startsWith('PILOT')).length,10);
+  assert.equal(catalog.filter(p=>p.name_ar.startsWith('تجريبي')).length,10);
+  assert.equal((await call('seller-a','seller/dashboard','GET')).products.length,5);
+  assert.equal((await call('seller-b','seller/dashboard','GET')).products.length,5);
+  assert.equal((await call('seller-a','seller/agreements','GET')).filter(a=>a.signed_at).length,1);
+  assert.equal((await call('seller-b','seller/agreements','GET')).filter(a=>a.signed_at).length,1);
+  const rehearsal=await rehearsePilotJourney(call,listings,()=>crypto.randomUUID());
+  assert.equal(rehearsal.shipments,2);
+  assert.equal(rehearsal.mode,'simulation');
+  assert.equal(rehearsal.returnFee,pilotSettings.returnFee*100);
+  assert.equal((await request('seller/finance','GET',buyer))[0],403);
+  assert.equal((await call('staff','admin/readiness','GET')).counts.buyable_products,10);
+});
