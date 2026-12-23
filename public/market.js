@@ -41,7 +41,7 @@ export function catalogFilters(params) {
 }
 
 export function listingReview(facts, descriptions) {
-  const missing=['material','size','care'].filter(key=>!facts[key]);
+  const missing=['material','size','care'].filter(key=>!String(facts[key]||'').trim());
   if (facts.age_months===null || facts.age_months===undefined || facts.age_months==='') missing.push('age_months');
   const claims=/\b(hypoallergenic|non-toxic|medical grade|certified|guaranteed safe)\b|مضاد للحساسية|غير سام|طبي|معتمد|آمن تمام/.test(normalizeSearch(descriptions));
   return {missing,claims};

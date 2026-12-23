@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "npm test && npm run test:postgres && node scripts/build.mjs",
     "test": "node --test",
     "migrate:vercel": "node scripts/migrate-vercel.mjs",
     "test:postgres": "node test/marketplace.test.js --postgres",

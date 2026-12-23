@@ -1,4 +1,4 @@
-import { syria, catalogFilters } from '../public/market.js';
+import { syria, catalogFilters, listingReview } from '../public/market.js';
 
 const categories = ['newborn', 'feeding', 'bath'];
 const publicPrice = `COALESCE(
@@ -22,7 +22,29 @@ const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_
   "CASE p.category WHEN 'newborn' THEN 'newborn حديثو الولادة' WHEN 'feeding' THEN 'feeding الاطعام' ELSE 'bath time الاستحمام' END"];
 const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
   `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
-const visible = "p.state='active' AND s.state='approved'";
+function visible(db) {
+  const ready = db.dialect === 'postgres'
+    ? `CASE WHEN p.facts IS JSON OBJECT THEN
+        CASE WHEN jsonb_typeof((p.facts::jsonb)->'photos')='array'
+          THEN jsonb_array_length((p.facts::jsonb)->'photos')>=3 ELSE false END
+        AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'material'),''),'')<>''
+        AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'size'),''),'')<>''
+        AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'care'),''),'')<>''
+        AND CASE WHEN COALESCE((p.facts::jsonb)->>'age_months','') ~ '^(0|[1-9][0-9]{0,2})$'
+          THEN ((p.facts::jsonb)->>'age_months')::integer BETWEEN 0 AND 144 ELSE false END
+      ELSE false END`
+    : `CASE WHEN json_valid(p.facts) THEN
+        COALESCE(json_array_length(json_extract(p.facts,'$.photos')),0)>=3
+        AND length(trim(COALESCE(json_extract(p.facts,'$.material'),'')))>0
+        AND length(trim(COALESCE(json_extract(p.facts,'$.size'),'')))>0
+        AND length(trim(COALESCE(json_extract(p.facts,'$.care'),'')))>0
+        AND json_type(p.facts,'$.age_months')='integer'
+        AND CAST(json_extract(p.facts,'$.age_months') AS INTEGER) BETWEEN 0 AND 144
+      ELSE 0 END`;
+  return `p.state='active' AND p.review_state='approved' AND s.state='approved'
+    AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
+    AND (${ready})`;
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 class RequestError extends Error {
@@ -84,6 +106,13 @@ function listingPhotos(values) {
 }
 
 const savedPhotos = facts => JSON.parse(facts || '{}').photos;
+function requireListingFacts(facts, descriptions) {
+  let parsed;
+  try { parsed = typeof facts === 'string' ? JSON.parse(facts || '{}') : facts; }
+  catch { fail(409,'listing_facts_required'); }
+  const normalized={...(parsed || {}),material:String(parsed?.material||'').trim(),size:String(parsed?.size||'').trim(),care:String(parsed?.care||'').trim()};
+  if (listingReview(normalized, descriptions || '').missing.length) fail(409,'listing_facts_required');
+}
 const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
 
 function productFields(data) {
@@ -143,7 +172,7 @@ async function orderQuote(db,env,data) {
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
       LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
-      WHERE p.id=? AND ${visible} AND ((CAST(? AS TEXT) IS NOT NULL AND v.id IS NOT NULL)
+      WHERE p.id=? AND ${visible(db)} AND ((CAST(? AS TEXT) IS NOT NULL AND v.id IS NOT NULL)
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
@@ -641,7 +670,7 @@ async function api(request, env, path) {
   }
   const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
   if (reviewProduct && method === 'GET') {
-    const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible}`,reviewProduct).first();
+    const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)}`,reviewProduct).first();
     if (!product) fail(404,'not_found');
     const user = await accountIdentity(request,env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request,env));
     const page = integer(Number(new URL(request.url).searchParams.get('page') || 1),1,1000);
@@ -656,7 +685,7 @@ async function api(request, env, path) {
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
-    const projection = `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible}`;
+    const projection = `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
     if (!productId) {
       const search = new URL(request.url).searchParams;
       const category = search.get('category');
@@ -683,14 +712,17 @@ async function api(request, env, path) {
     return json(product);
   }
   if (method === 'GET' && path === '/api/stores') {
-    return json(await rows(db, "SELECT shop_slug AS slug,name FROM sellers WHERE state='approved' ORDER BY name LIMIT 120"));
+    return json(await rows(db, `SELECT shop_slug AS slug,name FROM sellers WHERE state='approved'
+      AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
+      ORDER BY name LIMIT 120`));
   }
   const shopSlug = path.match(/^\/api\/stores\/([a-f0-9]{32})$/)?.[1];
   if (method === 'GET' && shopSlug) {
-    const store = await statement(db, "SELECT name,description,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'",shopSlug).first();
+    const store = await statement(db, `SELECT name,description,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'
+      AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)`,shopSlug).first();
     if (!store) fail(404, 'not_found');
     const products = await rows(db, `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id
-      WHERE ${visible} AND s.shop_slug=? ORDER BY p.created_at DESC LIMIT 120`,shopSlug);
+      WHERE ${visible(db)} AND s.shop_slug=? ORDER BY p.created_at DESC LIMIT 120`,shopSlug);
     return json({ store, products });
   }
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
@@ -769,18 +801,23 @@ async function api(request, env, path) {
     if (shipmentRoute && !shipmentRoute[2] && method==='PATCH') return updateShipment(db,env,user,'admin',shipmentRoute[1],data);
     if (method==='GET' && path==='/api/admin/order-history') return orderHistory(db,request);
     if (method === 'GET' && path === '/api/admin') {
-      const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
-      const [sellers, products, orders, agreements, commission, totals, audit, variants] = await Promise.all([
-        rows(db, `SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0
-          WHEN state='pending' AND application_rejection_note IS NULL THEN 1 ELSE 2 END,created_at DESC LIMIT 150`,focus),
-        rows(db, "SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus),
-        rows(db, `SELECT ${scopedOrderColumns},i.restock_return,i.operation_actor,i.operation_note,o.created_at,o.currency,o.payment_mode,s.name AS seller,
+      const query=new URL(request.url).searchParams;
+      const focus=(query.get('focus')||'').slice(0,200);
+      const tab=query.get('tab')||'all';
+      const allowed=['all','overview','sellers','products','orders','agreements','commission','audit'];
+      if (!allowed.includes(tab)) fail(400,'invalid_fields');
+      const include=(...tabs)=>tab==='all'||tabs.includes(tab);
+      const [sellers,products,orders,agreements,commission,totals,audit,variants]=await Promise.all([
+        include('sellers','agreements') ? rows(db,`SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0
+          WHEN state='pending' AND application_rejection_note IS NULL THEN 1 ELSE 2 END,created_at DESC LIMIT 150`,focus) : [],
+        include('products') ? rows(db,"SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus) : [],
+        include('orders') ? rows(db,`SELECT ${scopedOrderColumns},i.restock_return,i.operation_actor,i.operation_note,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
           JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
-          o.created_at DESC LIMIT 150`),
-        rows(db, 'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC LIMIT 150',focus),
-        statement(db, 'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first(),
-        statement(db, `SELECT (SELECT COUNT(*) FROM orders) AS orders,
+          o.created_at DESC LIMIT 150`) : [],
+        include('sellers','agreements') ? rows(db,'SELECT a.*,s.name AS seller FROM seller_agreements a JOIN sellers s ON s.id=a.seller_id ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC LIMIT 150',focus) : [],
+        include('commission') ? statement(db,'SELECT commission_bps,updated_at FROM marketplace_settings WHERE id=1').first() : null,
+        include('overview','orders','commission') ? statement(db,`SELECT (SELECT COUNT(*) FROM orders) AS orders,
           (SELECT COUNT(*) FROM sellers WHERE state='pending' AND application_rejection_note IS NULL) AS pending_sellers,
           (SELECT COUNT(*) FROM products WHERE state='draft' AND review_state='pending') AS pending_products,
           (SELECT COUNT(*) FROM seller_agreements WHERE signed_at IS NULL AND withdrawn_at IS NULL) AS pending_agreements,
@@ -788,13 +825,13 @@ async function api(request, env, path) {
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
           (SELECT CAST(COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
-            WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first(),
-        rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100'),
-        rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label")
+            WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first() : null,
+        include('audit') ? rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100') : [],
+        include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
       ]);
-      return json({ sellers, products, orders, agreements, commission, totals, audit, variants });
+      return json({sellers,products,orders,agreements,commission,totals,audit,variants});
     }
-    if (method === 'PATCH' && path === '/api/admin/commission') {
+        if (method === 'PATCH' && path === '/api/admin/commission') {
       await statement(db, 'UPDATE marketplace_settings SET commission_bps=?,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1',
         integer(data.bps,0,10000), user.id).run();
       return json({ ok:true });
@@ -858,13 +895,15 @@ async function api(request, env, path) {
       const result = await statement(db, `UPDATE sellers SET state=?,moderation_actor=? WHERE id=? AND
         ((?='suspended' AND state='approved') OR (?='approved' AND
           (state='suspended' OR (state='pending' AND application_rejection_note IS NULL AND application_revision=?))
-          AND NOT EXISTS (SELECT 1 FROM seller_agreements WHERE seller_id=sellers.id AND signed_at IS NULL AND withdrawn_at IS NULL)))`,
+          AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NULL AND a.withdrawn_at IS NULL)))`,
         data.state,user.email,target,data.state,data.state,revision).run();
       if (!result.meta.changes) {
-        const pendingAgreement = data.state==='approved' && await statement(db,`SELECT 1 AS pending FROM sellers s WHERE s.id=?
-          AND (s.state='suspended' OR (s.state='pending' AND s.application_rejection_note IS NULL AND s.application_revision=?))
-          AND EXISTS (SELECT 1 FROM seller_agreements WHERE seller_id=s.id AND signed_at IS NULL AND withdrawn_at IS NULL)`,target,revision).first();
-        fail(409,pendingAgreement?'agreement_pending':'seller_application_changed');
+        const agreementState = data.state==='approved' ? await statement(db,`SELECT
+          EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS signed,
+          EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NULL AND a.withdrawn_at IS NULL) AS pending
+          FROM sellers s WHERE s.id=?`,target).first() : null;
+        fail(409,agreementState?.pending?'agreement_pending':agreementState&&!agreementState.signed?'agreement_required':'seller_application_changed');
       }
       return json({ ok: true });
     }
@@ -878,7 +917,7 @@ async function api(request, env, path) {
       };
       if (!Object.hasOwn(transitions,data.state)) fail(400,'invalid_fields');
       const conditions = {
-        approve: " AND review_state='pending' AND state='draft' AND review_revision=? AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')",
+        approve: " AND review_state='pending' AND state='draft' AND review_revision=? AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved' AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL))",
         reject: " AND review_state='pending' AND state='draft' AND review_revision=?",
         hidden: '',
         draft: " AND state='hidden'"
@@ -886,9 +925,10 @@ async function api(request, env, path) {
       const args = data.state === 'reject' ? [text(data.note,3,500),user.email,id] : [user.email,id];
       if (['approve','reject'].includes(data.state)) args.push(integer(data.revision,1,Number.MAX_SAFE_INTEGER));
       if (data.state === 'approve') {
-        const submission = await statement(db,"SELECT facts FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
+        const submission = await statement(db,"SELECT facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
         if (!submission) fail(409,'listing_changed');
         listingPhotos(savedPhotos(submission.facts));
+        requireListingFacts(submission.facts,submission.description_en+' '+submission.description_ar);
       }
       const result = await statement(db, 'UPDATE products SET ' + transitions[data.state] + ',moderation_actor=? WHERE id=?' + conditions[data.state], ...args).run();
       if (!result.meta.changes) fail(409,'listing_changed');
@@ -948,7 +988,7 @@ async function api(request, env, path) {
     const comment = data.comment === undefined ? '' : text(data.comment,0,1000);
     const result = await statement(db,`INSERT INTO product_reviews(product_id,buyer_id,rating,comment)
       SELECT p.id,?,?,? FROM products p JOIN sellers s ON s.id=p.seller_id
-      WHERE p.id=? AND ${visible} AND ${verifiedPurchase}
+      WHERE p.id=? AND ${visible(db)} AND ${verifiedPurchase}
       ON CONFLICT(product_id,buyer_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=CURRENT_TIMESTAMP`,
       user.id,rating,comment,reviewProduct,user.id).run();
     if (!result.meta.changes) fail(403,'review_purchase_required');
@@ -960,7 +1000,7 @@ async function api(request, env, path) {
   }
   if (method === 'GET' && path === '/api/favorites') {
     return json(await rows(db, `SELECT ${publicColumns} FROM favorites f JOIN products p ON p.id=f.product_id
-      JOIN sellers s ON s.id=p.seller_id WHERE f.buyer_id=? AND ${visible} ORDER BY f.created_at DESC`,user.id));
+      JOIN sellers s ON s.id=p.seller_id WHERE f.buyer_id=? AND ${visible(db)} ORDER BY f.created_at DESC`,user.id));
   }
   const favorite = path.match(/^\/api\/favorites\/([a-f0-9-]+)$/i)?.[1];
   if (favorite && method === 'PATCH') {
@@ -968,11 +1008,12 @@ async function api(request, env, path) {
       await statement(db,'DELETE FROM favorites WHERE buyer_id=? AND product_id=?',user.id,favorite).run();
     } else if (data.saved === true) {
       await statement(db,`INSERT INTO favorites(buyer_id,product_id)
-        SELECT ?,p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible} ON CONFLICT DO NOTHING`,user.id,favorite).run();
+        SELECT ?,p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)} ON CONFLICT DO NOTHING`,user.id,favorite).run();
     } else fail(400,'invalid_fields');
     return json({ok:true});
   }
-  const seller = await statement(db, `SELECT id,name,state,shop_slug,description,application_revision,application_rejection_note
+  const seller = await statement(db, `SELECT id,name,state,shop_slug,description,application_revision,application_rejection_note,
+    EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS agreement_signed
     FROM sellers WHERE id=?`, user.id).first();
   if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
     cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
@@ -998,13 +1039,15 @@ async function api(request, env, path) {
     const shipmentUpdate=method==='PATCH' && sellerShipment && !sellerShipment[2];
     if (shipmentRead || shipmentUpdate) {
       if (seller?.state!=='approved') fail(403,'store_approval_required');
+      if (!seller.agreement_signed) fail(403,'agreement_required');
       if (shipmentUpdate) return updateShipment(db,env,user,'seller',sellerShipment[1],data);
       if (sellerShipment) return shipmentTimeline(db,sellerShipment[1],user,'seller');
       return json(await shipmentList(db,request,'seller',user));
     }
   }
   if (method==='GET' && path==='/api/seller/order-history') {
-    if (!seller) fail(403,'forbidden');
+    if (!seller || seller.state!=='approved') fail(403,'forbidden');
+    if (!seller.agreement_signed) fail(403,'agreement_required');
     return orderHistory(db,request,user.id);
   }
   if (seller && path === '/api/seller/agreements' && method === 'GET') {
@@ -1021,6 +1064,7 @@ async function api(request, env, path) {
   if (path === '/api/seller/dashboard' && method === 'GET') {
     const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,200);
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
+    if (!seller.agreement_signed) fail(403,'agreement_required');
     const [products, orders, variants] = await Promise.all([
       rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 150',user.id,focus),
       rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
@@ -1029,6 +1073,7 @@ async function api(request, env, path) {
     return json({ products, orders, variants });
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
+  if (!seller.agreement_signed) fail(403,'agreement_required');
   if (path === '/api/seller/shop' && method === 'PATCH') {
     const result = await statement(db,"UPDATE sellers SET name=?,description=? WHERE id=? AND state='approved'",
       text(data.name,2,100), typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields'), user.id).run();
@@ -1059,13 +1104,14 @@ async function api(request, env, path) {
   const enabled = "seller_id=? AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
   if (sellerProduct && method === 'PATCH') {
     const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
-    const current=await statement(db,`SELECT facts FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
+    const current=await statement(db,`SELECT facts,name_en,name_ar,description_en,description_ar FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
     if (!current) fail(409,'listing_changed');
     const scope=`WHERE id=? AND ${enabled} AND review_revision=?`;
     const args=[sellerProduct,user.id,revision];
     let result;
     if (data.state === 'submit') {
       listingPhotos(savedPhotos(current.facts));
+      requireListingFacts(current.facts,current.description_en+' '+current.description_ar);
       result = await statement(db,`UPDATE products SET ${pendingReview} ${scope} AND state='draft' AND review_state<>'pending'`,...args).run();
     } else if (data.state === 'draft') {
       result = await statement(db,`UPDATE products SET state='draft',review_state='draft',review_revision=review_revision+1,review_note='' ${scope}`,...args).run();

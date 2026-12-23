@@ -79,6 +79,8 @@ const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ({
 })[name] + '</svg>';
 const brand = (href = '/') => `<a class="brand" href="${href}" aria-label="Momty"><img src="/assets/mark.png" alt=""><img src="/assets/word.png" alt="Momty"></a>`;
 let me = { signedIn: false };
+let authPending = true;
+let authUnavailable = false;
 let unreadNotifications = 0;
 const favoriteIds = new Set();
 let reviewData;
@@ -113,6 +115,9 @@ function errorText(code) {
     listing_changed: ['This listing or its stock changed. Reload before saving again.', 'تغيّر هذا المنتج أو مخزونه. أعد تحميل الصفحة قبل الحفظ.'],
     order_changed: ['The order already changed. Refresh to check its status.', 'تغيّرت حالة الطلب بالفعل. حدّث الصفحة لمراجعتها.'],
     agreement_pending: ['Ask the seller to sign their outstanding agreements first.', 'اطلب من البائع توقيع الاتفاقيات أولًا.'],
+    agreement_required: ['A signed Momty seller agreement is required before your shop can operate.','يجب توقيع اتفاقية البائع مع مومتي قبل تشغيل المتجر.'],
+    listing_facts_required: ['Add material, size, care instructions and age range before submitting this listing for approval.','أضف الخامة والمقاس وتعليمات العناية والعمر قبل إرسال المنتج للموافقة.'],
+    request_timeout: ['This section took too long to respond. No change was confirmed. Please retry.','استغرق هذا القسم وقتاً طويلاً في الاستجابة. لم يتم تأكيد أي تغيير. حاول مجدداً.'],
     agreement_changed: ['This agreement has already changed. Refresh the page.', 'تغيّرت الاتفاقية. حدّث الصفحة.'],
     too_many_attempts: ['Too many requests. Try again in 15 minutes.', 'طلبات كثيرة. حاول مجددًا بعد ١٥ دقيقة.'],
     invalid_link: ['The link has expired or was already used. Request a new link.', 'انتهت صلاحية الرابط أو استُخدم. اطلب رابطًا جديدًا.'],
@@ -138,15 +143,24 @@ function errorText(code) {
 async function api(path, method = 'GET', data) {
   if (deliveryDemo) return deliveryDemoApi(path,method,data);
   if (tourApi) return tourApi(path,method,data);
-  const options = { method };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), path.startsWith('admin') ? 20000 : 15000);
+  const options = { method,signal:controller.signal };
   if (data !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(data);
   }
-  const response = await fetch('/api/' + path, options);
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error);
-  return body;
+  try {
+    const response = await fetch('/api/' + path, options);
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error);
+    return body;
+  } catch (error) {
+    if (error.name==='AbortError') throw new Error('request_timeout');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function toast(message) {
@@ -229,7 +243,7 @@ function shell() {
     ${languageLink}
     ${notificationBell()}
     <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
-    ${!me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
+    ${authPending ? '<span class="plain">'+t('Checking account…','جارٍ التحقق من الحساب…')+'</span>' : authUnavailable ? '<span class="plain">'+t('Account status unavailable','تعذّر التحقق من الحساب')+'</span><a class="plain" href="'+html(currentPath)+'">'+t('Retry','أعد المحاولة')+'</a>' : !me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
     <a class="icon-btn" href="${me.signedIn ? '/account' : '/signup'}" aria-label="${t('Account','الحساب')}">${icon('account')}</a>
     <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
   </div>
@@ -243,7 +257,7 @@ function shell() {
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
     <a href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
-    ${me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a>${logout}` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
+    ${authPending ? '<span>'+t('Checking account…','جارٍ التحقق من الحساب…')+'</span>' : authUnavailable ? '<a href="'+html(currentPath)+'">'+t('Account status unavailable · Retry','تعذّر التحقق من الحساب · أعد المحاولة')+'</a>' : me.signedIn ? `<a href="/account">${t('My account','حسابي')}</a>${logout}` : `<a href="/login">${t('Sign in','دخول')}</a><a href="/signup">${t('Create account','إنشاء حساب')}</a>`}
     ${me.admin ? `<a href="/admin">${t('Staff workspace','مساحة فريق مومتي')}</a>` : ''}
   </nav>`;
   if (tour) header.querySelector('.header-search').insertAdjacentHTML('beforeend',`<input type="hidden" name="tour" value="${tour}">`);
@@ -782,8 +796,8 @@ function productForm(item) {
       ${field('description_en',t('Description in English','الوصف بالإنجليزية'),2400,true)}
       ${field('description_ar',t('Description in Arabic','الوصف بالعربية'),2400,true)}
       <label>${t('Category','القسم')}<select name="category">${categoryOptions(item?.category)}</select></label>
-      ${details.map(([key,label,max])=>`<label>${label}<input name="${key}" maxlength="${max}" value="${html(facts[key])}"></label>`).join('')}
-      <label>${t('Age in months','العمر بالأشهر')}<input name="age_months" type="number" min="0" max="144" value="${html(facts.age_months)}"></label>
+      ${details.map(([key,label,max])=>`<label>${label}<input name="${key}" required maxlength="${max}" value="${html(facts[key])}"></label>`).join('')}
+      <label>${t('Age in months','العمر بالأشهر')}<input name="age_months" type="number" min="0" max="144" required value="${html(facts.age_months)}"></label>
       <label data-base-field>${t('Price','السعر')} (${item?.currency||'SYP'})<input name="price" type="number" min=".01" max="10000000" step=".01" required value="${item ? item.price / 100 : ''}"></label>
       <label data-base-field>${t('Stock on hand','الكمية المتوفرة')}<input name="stock" type="number" min="0" max="100000" required value="${item ? item.stock : ''}"></label>
     </div>
@@ -868,6 +882,7 @@ function agreementsList(agreements, admin = false) {
 
 async function sellerPage() {
   const title = t('Seller control center','مركز تحكّم البائع');
+  if (authUnavailable) return workspace(title,t('Momty could not verify your session. Retry before managing your shop.','تعذّر على مومتي التحقق من جلستك. أعد المحاولة قبل إدارة متجرك.'),button(t('Retry','أعد المحاولة'),pageUrl.pathname+pageUrl.search,true));
   if (!me.signedIn) return workspace(title,t('Sign in to manage your shop, products and order requests.','سجّل الدخول لإدارة متجرك ومنتجاتك وطلبات الشراء.'),
     panel(t('Seller account','حساب البائع'),`<div class="actions">
       ${signInPanel(withLang('/seller'),t('Seller sign-in','دخول البائع'))}
@@ -877,14 +892,15 @@ async function sellerPage() {
     button(t('Apply for a shop','قدّم طلب فتح متجر'),'/seller/signup',true));
   const approved = me.seller.state === 'approved';
   const labels = {overview:t('Overview','نظرة عامة'),agreements:t('Agreements','الاتفاقيات')};
-  if (approved) Object.assign(labels,{
+  if (approved && me.seller.agreement_signed) Object.assign(labels,{
     shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات')
   });
   const requested = pageUrl.searchParams.get('tab');
-  const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
+  const selected = approved && !me.seller.agreement_signed ? 'agreements' : Object.hasOwn(labels,requested) ? requested : 'overview';
   let content;
   if (selected === 'agreements') {
-    content = panel(labels.agreements, agreementsList(await api('seller/agreements')));
+    const agreements=await api('seller/agreements');
+    content = panel(labels.agreements,(approved&&!me.seller.agreement_signed?'<p class="notice">'+t('Your shop is approved, but operations remain locked until you sign an active Momty seller agreement.','متجرك معتمد، لكن التشغيل يبقى مقفلاً حتى توقّع اتفاقية مومتي سارية.')+'</p>':'')+agreementsList(agreements));
   } else if (me.seller.application_rejection_note) {
     content = panel(t('Shop application','طلب فتح متجر'),`${status('rejected')}
       <div class="notice"><strong>${t('Reason from Momty','سبب الرفض من مومتي')}</strong>
@@ -943,7 +959,7 @@ async function sellerPage() {
       ]);
     }
   }
-  return workspace(title,html(me.seller.name),tabs('/seller',labels,selected) + content + (selected==='overview'&&approved?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
+  return workspace(title,html(me.seller.name),tabs('/seller',labels,selected) + content + (selected==='overview'&&approved&&me.seller.agreement_signed?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
 }
 
 const shipmentLabels={
@@ -1062,26 +1078,36 @@ async function shipmentAdminPage() {
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
+  if (authUnavailable) return workspace(title,t('Momty could not verify your session. Retry before using staff controls.','تعذّر على مومتي التحقق من جلستك. أعد المحاولة قبل استخدام أدوات الإدارة.'),button(t('Retry','أعد المحاولة'),pageUrl.pathname+pageUrl.search,true));
   if (!me.signedIn) return workspace(title,hint,signInPanel(withLang('/admin')));
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
-  const {sellers,products,orders,agreements,commission,totals,audit,variants} = await api(focusedApi('admin'));
   const labels = {overview:t('Overview','نظرة عامة'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),
     ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
+  const focus=pageUrl.searchParams.get('focus')||'';
+  const query=new URLSearchParams({tab:selected});
+  if (focus) query.set('focus',focus);
+  const data=['shipments','delivery'].includes(selected)?{}:await api('admin?'+query.toString());
+  const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
   if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
       const path = 'admin/sellers/' + encodeURIComponent(seller.id);
       const rejected = Boolean(seller.application_rejection_note);
       const pending = seller.state==='pending' && !rejected;
+      const signedAgreement=agreements.some(record=>record.seller_id===seller.id&&record.signed_at&&!record.withdrawn_at);
+      const pendingAgreement=agreements.some(record=>record.seller_id===seller.id&&!record.signed_at&&!record.withdrawn_at);
       const moderation = seller.state==='approved' ? action(t('Suspend','إيقاف'),path,'suspended')
-        : rejected ? '' : action(seller.state==='suspended' ? t('Reactivate','إعادة التفعيل') : t('Approve','موافقة'),path,'approved',seller.application_revision);
+        : rejected ? '' : signedAgreement&&!pendingAgreement
+          ? action(seller.state==='suspended' ? t('Reactivate','إعادة التفعيل') : t('Approve','موافقة'),path,'approved',seller.application_revision)
+          : button(t('Issue agreement first','أصدر الاتفاقية أولاً'),tabLink('/admin','agreements'));
       return `<li class="moderation-item" id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small>
         ${seller.description ? `<p class="agreement-text" dir="auto">${html(seller.description)}</p>` : ''}
         ${rejected ? `<p class="notice" dir="auto">${html(seller.application_rejection_note)}</p>` : ''}
+        ${!signedAgreement?'<p class="notice">'+t('A signed active agreement is required before this shop can be approved or operate.','يلزم توقيع اتفاقية سارية قبل اعتماد المتجر أو تشغيله.')+'</p>':''}
         <div class="actions">${status(rejected ? 'rejected' : seller.state)}${moderation}</div>
         ${pending ? `<details><summary>${t('Reject application','رفض الطلب')}</summary>
           <form data-form="reject-shop" data-path="${html(path)}" data-revision="${html(seller.application_revision || 1)}">
@@ -1107,7 +1133,7 @@ async function adminPage() {
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
-        ${pending && (photos.length>=3 || tour) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
+        ${pending && (tour || (photos.length>=3 && warning.missing.length===0)) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
         ${item.state === 'hidden' ? action(t('Restore to draft','أعد إلى المسودة'),path,'draft') : action(t('Hide','أخفِ'),path,'hidden')}</div>
         ${pending ? `<form data-form="reject" data-id="${item.id}" data-revision="${item.review_revision}"><label class="field">${t('Reason for rejection','سبب الرفض')}<input required name="note" minlength="3" maxlength="500"></label>
           <button class="btn small">${t('Reject listing','ارفض المنتج')}</button></form>` : ''}</li>`;
@@ -1697,7 +1723,7 @@ async function start() {
   shell();
   main.innerHTML = `<p class="notice">${t('Loading…','جارٍ التحميل…')}</p>`;
   try {
-    const tasks = [api('me').then(value => { me = value; }).catch(() => {})];
+    const tasks = [api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; })];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
       throw new Error('catalog_unavailable');
     }));

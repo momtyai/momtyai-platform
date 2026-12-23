@@ -92,8 +92,75 @@ const product = {
   name_en:'Baby bib',name_ar:'مريلة طفل',
   description_en:'Cotton baby feeding bib',description_ar:'مريلة قطنية لإطعام الطفل',
   photo:'https://example.com/bib.webp',
-  photos:['https://example.com/bib.webp','https://example.com/bib-side.webp','https://example.com/bib-back.webp'],category:'feeding',price:19500,stock:2
+  photos:['https://example.com/bib.webp','https://example.com/bib-side.webp','https://example.com/bib-back.webp'],
+  material:'Cotton',size:'One size',care:'Machine wash cold',age_months:6,category:'feeding',price:19500,stock:2
 };
+
+async function signSellerAgreement(request,account) {
+  const [issued,agreement]=await request('admin/agreements','POST',admin,{
+    seller_id:account[0],title:'Momty seller agreement',body:'The seller agrees to follow Momty marketplace rules and operating requirements.'
+  });
+  assert.equal(issued,201);
+  const [signed]=await request('seller/agreements/'+agreement.id,'PATCH',account,{name:account[0]+' Test Seller',consent:true});
+  assert.equal(signed,200);
+  return agreement;
+}
+async function approveSeller(request,account) {
+  await signSellerAgreement(request,account);
+  return request('admin/sellers/'+account[0],'PATCH',admin,{state:'approved'});
+}
+
+test('seller approval and operations require a signed agreement',async()=>{
+  const request=await setup();
+  await request('seller/register','POST',seller,{name:'Agreement gate shop'});
+  assert.deepEqual(await request('admin/sellers/seller','PATCH',admin,{state:'approved'}),[409,{error:'agreement_required'}]);
+  assert.equal((await request('seller/dashboard','GET',seller))[0],403);
+  await signSellerAgreement(request,seller);
+  assert.equal((await request('admin/sellers/seller','PATCH',admin,{state:'approved'}))[0],200);
+  assert.equal((await request('seller/dashboard','GET',seller))[0],200);
+});
+
+test('incomplete legacy listings stay private and cannot be purchased',async()=>{
+  const request=await setup({seed:async db=>{
+    await db.prepare("INSERT INTO sellers(id,email,name,state) VALUES('legacy','legacy@momty.test','Legacy shop','approved')").run();
+    await db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts)
+      VALUES('legacy-product','legacy','Legacy item','منتج قديم','Legacy item','منتج قديم','feeding','https://example.com/legacy.webp',10000,2,'active','approved','SYP','{}')`).run();
+  }});
+  assert.deepEqual(await request('products'),[200,[]]);
+  assert.equal((await request('products/legacy-product'))[0],404);
+  assert.equal((await request('checkout/quote','POST',buyer,checkoutData([{id:'legacy-product',quantity:1,price:10000}])))[0],409);
+});
+
+test('product approval rejects missing listing facts and restores visibility only after correction',async()=>{
+  const request=await setup();
+  await request('seller/register','POST',seller,{name:'Facts gate shop'});
+  assert.equal((await approveSeller(request,seller))[0],200);
+  const incomplete={...product,material:' ',size:' ',care:' ',age_months:''};
+  const [created,{id}]=await request('seller/products','POST',seller,incomplete);
+  assert.equal(created,201);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
+  assert.equal((await request('products/'+id))[0],404);
+  const edit={...product,revision:1,expected_stock:2,expected_price:19500};
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,edit))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],200);
+  assert.equal((await request('products/'+id))[0],200);
+});
+
+test('admin tabs fetch only the data needed by the selected workspace',async()=>{
+  const request=await setup();
+  await request('seller/register','POST',seller,{name:'Admin tab shop'});
+  assert.equal((await approveSeller(request,seller))[0],200);
+  await request('seller/products','POST',seller,product);
+  const [productStatus,productTab]=await request('admin?tab=products','GET',admin);
+  assert.equal(productStatus,200);
+  assert.equal(productTab.products.length,1);
+  assert.deepEqual(productTab.orders,[]);
+  assert.equal(productTab.totals,null);
+  const [overviewStatus,overview]=await request('admin?tab=overview','GET',admin);
+  assert.equal(overviewStatus,200);
+  assert.equal(overview.totals.pending_products,1);
+  assert.deepEqual(overview.products,[]);
+});
 
 test('seller approval, scoping, moderation and buyer order lifecycle', async () => {
   const request = await setup();
@@ -110,7 +177,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
   assert.equal((await request('stores/' + shopSlug))[0],404);
   for (const id of [seller[0],other[0]]) {
     if (id === 'other') await request('seller/register','POST',other,{name:'Other store'});
-    assert.equal((await request('admin/sellers/' + id,'PATCH',admin,{state:'approved'}))[0],200);
+    assert.equal((await approveSeller(request,id==='other'?other:seller))[0],200);
   }
   const [created,{id}] = await request('seller/products','POST',seller,product);
   assert.equal(created,201);
@@ -184,7 +251,7 @@ test('seller approval, scoping, moderation and buyer order lifecycle', async () 
 test('the whole multi-product request rolls back when later stock is unavailable', async () => {
   const request = await setup();
   await request('seller/register','POST',seller,{name:'Test store'});
-  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await approveSeller(request,seller))[0],200);
   const [,first] = await request('seller/products','POST',seller,product);
   const [,second] = await request('seller/products','POST',seller,{...product,stock:0});
   for (const item of [first,second]) {
@@ -246,7 +313,7 @@ test('agreements, listing moderation, inventory, favorites and commission enforc
 test('listing photos and color changes require approval for the exact revision', async () => {
   const request = await setup();
   await request('seller/register','POST',seller,{name:'Color store'});
-  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await approveSeller(request,seller))[0],200);
   for (const photos of [product.photos.slice(0,2),[product.photos[0],product.photos[0],product.photos[2]]]) {
     assert.deepEqual(await request('seller/products','POST',seller,{...product,photos}),[400,{error:'three_photos_required'}]);
   }
@@ -284,7 +351,7 @@ test('purchase snapshots survive listing changes and inline photos follow order 
   const image=readFileSync('public/assets/mark.png');
   const cover='data:image/png;base64,'+image.toString('base64');
   await request('seller/register','POST',seller,{name:'Snapshot store'});
-  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await approveSeller(request,seller))[0],200);
   const variants=[{label:'Blue · 6 months',price:20000,stock:3}];
   const [created,{id}]=await request('seller/products','POST',seller,{...product,photos:[cover,...product.photos.slice(1)],variants});
   assert.equal(created,201);
@@ -361,6 +428,7 @@ test('staff can reject and approve the exact seller submission and the seller ca
   assert.equal(updated.seller.application_revision,2);
   assert.equal(updated.seller.application_rejection_note,null);
   assert.equal((await request('admin','GET',admin))[1].totals.pending_sellers,1);
+  await signSellerAgreement(request,seller);
   assert.equal((await request(path,'PATCH',admin,{state:'approved',revision:1}))[0],409);
   assert.equal((await request(path,'PATCH',admin,decision))[0],409);
   assert.equal((await request(path,'PATCH',admin,{state:'approved',revision:2}))[0],200);
@@ -386,7 +454,7 @@ test('staff can reject and approve the exact seller submission and the seller ca
 test('product search and verified reviews work across the buyer journey', async () => {
   const request=await setup();
   await request('seller/register','POST',seller,{name:'Omar Baby Store'});
-  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await approveSeller(request,seller))[0],200);
   const [,listing]=await request('seller/products','POST',seller,product);
   const path='products/'+listing.id;
   const search=q=>'products?q='+encodeURIComponent(q);
@@ -428,21 +496,24 @@ test('product search and verified reviews work across the buyer journey', async 
 test('catalog applies age, SYP budget and variant stock before limiting the results', async () => {
   const request = await setup({seed:async db => {
     await db.prepare("INSERT INTO sellers(id,email,name,state) VALUES('catalog','catalog@momty.test','Catalog shop','approved')").run();
+    await db.prepare(`INSERT INTO seller_agreements(id,seller_id,title,body,issued_by,signed_name,signed_email,signed_at)
+      VALUES('catalog-agreement','catalog','Catalog agreement','Signed catalog fixture','admin','Catalog Seller','catalog@momty.test',CURRENT_TIMESTAMP)`).run();
     const insert = db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,
-      price,stock,state,currency,facts,created_at)
-      VALUES(?,'catalog','Cotton bib','مريلة قطنية','Cotton bib','مريلة قطنية','feeding',?,19500,3,?,?,?,?)`);
+      price,stock,state,review_state,currency,facts,created_at)
+      VALUES(?,'catalog','Cotton bib','مريلة قطنية','Cotton bib','مريلة قطنية','feeding',?,19500,3,?,'approved',?,?,?)`);
     const listing = (id,facts,createdAt,currency='SYP',state='active') => insert.bind(id,product.photo,state,currency,facts,createdAt);
     const recent = '2026-12-22 12:00:00';
-    const sixMonths = '{"age_months":6}';
+    const validFacts = age => JSON.stringify({age_months:age,material:'Cotton',size:'One size',care:'Machine wash cold',photos:product.photos});
+    const sixMonths = validFacts(6);
     await db.batch([
-      ...Array.from({length:121},(_,index)=>listing('new-'+index,'{"age_months":12}',recent)),
+      ...Array.from({length:121},(_,index)=>listing('new-'+index,validFacts(12),recent)),
       listing('older',sixMonths,'2026-12-21 12:00:00'),
       listing('sold-out',sixMonths,recent),
       listing('over-budget',sixMonths,recent),
       listing('legacy-currency',sixMonths,recent,'TRY'),
       listing('hidden',sixMonths,recent,'SYP','hidden'),
       listing('bad-facts','{',recent),
-      listing('newborn','{"age_months":0}',recent)
+      listing('newborn',validFacts(0),recent)
     ]);
     const variant = db.prepare("INSERT INTO product_variants(id,product_id,label,price,stock) VALUES(?,?,'Blue',?,?)");
     await db.batch([
@@ -477,7 +548,7 @@ test('notifications are transactional, role-scoped, and independently marked rea
   await request('notifications','PATCH',admin,{id:shopNotice.id});
   assert.equal((await feed(admin)).unread,0);
   assert.equal((await feed(secondStaff)).unread,1);
-  await request('admin/sellers/seller','PATCH',admin,{state:'approved'});
+  assert.equal((await approveSeller(request,seller))[0],200);
   assert.equal((await feed(seller)).items[0].kind,'seller_store_approved');
   const [,first]=await request('seller/products','POST',seller,product);
   const [,second]=await request('seller/products','POST',seller,{...product,name_en:'Second product'});
@@ -551,7 +622,7 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   const listingIds=[];
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' pilot shop'}))[0],201);
-    assert.equal((await request('admin/sellers/'+account[0],'PATCH',admin,{state:'approved'}))[0],200);
+    assert.equal((await approveSeller(request,account))[0],200);
     const [status,listing]=await request('seller/products','POST',account,{...product,stock:0,age_months:'6',material:'cotton',variants:[
       {label:'Sage, 6 months',stock:3,price:25000},{label:'Sold out',stock:0,price:1000}
     ]});
@@ -674,7 +745,7 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   const items = [];
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' COD shop'}))[0],201);
-    assert.equal((await request('admin/sellers/'+account[0],'PATCH',admin,{state:'approved'}))[0],200);
+    assert.equal((await approveSeller(request,account))[0],200);
     for (let i=0; i<(account===seller?2:1); i++) {
       const [created,{id}]=await request('seller/products','POST',account,product);
       assert.equal(created,201);
