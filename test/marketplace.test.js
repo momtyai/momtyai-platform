@@ -695,6 +695,23 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(dashboard.audit.filter(entry=>entry.target===a.id&&entry.decision==='return_approved').length,1);
   assert.equal(dashboard.audit.some(entry=>entry.actor===admin[1]&&entry.decision==='approved'),true);
 
+  const financeA=(await request('seller/finance','GET',seller))[1];
+  assert.deepEqual(financeA.totals,{gross:25000,refunds:25000,commission:0,sellerNet:0,deliveryFees:50000,cashCollected:0,completedItems:1,pendingOrderItems:0,testItems:1,codItems:0,requestOnlyItems:0,unconfirmedCollections:0});
+  assert.equal(financeA.items.length,1);
+  const financeB=(await request('seller/finance','GET',other))[1];
+  assert.equal(financeB.totals.gross,25000);
+  assert.equal(financeB.totals.commission,2500);
+  assert.equal(financeB.totals.sellerNet,22500);
+  assert.equal(financeB.items.length,1);
+  assert.equal((await request('seller/finance','GET',buyer))[0],403);
+  const reconciliation=(await request('admin/finance','GET',admin))[1];
+  assert.equal(reconciliation.sellers.length,2);
+  assert.equal(reconciliation.totals.gross,50000);
+  assert.equal(reconciliation.totals.refunds,25000);
+  assert.equal(reconciliation.totals.commission,2500);
+  assert.equal(reconciliation.totals.sellerNet,22500);
+  assert.equal((await request('admin/finance','GET',buyer))[0],403);
+
   const lastStock=[{...items[1],quantity:2}];
   const results=await Promise.all([
     request('orders','POST',buyer,{...data,id:crypto.randomUUID(),items:lastStock,delivery:50000}),

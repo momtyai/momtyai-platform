@@ -1,4 +1,5 @@
 import { syria, catalogFilters, listingReview } from '../public/market.js';
+import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
 const categories = ['newborn', 'feeding', 'bath'];
 const publicPrice = `COALESCE(
@@ -774,6 +775,20 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (path==='/api/admin/finance' && method==='GET') {
+      const [items,shipments,settings]=await Promise.all([
+        rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,
+          i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,o.payment_mode,o.currency,o.created_at,
+          s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
+          ORDER BY o.created_at DESC LIMIT 2000`),
+        rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
+          FROM shipments sh JOIN sellers s ON s.id=sh.seller_id ORDER BY sh.updated_at DESC LIMIT 1000`),
+        statement(db,'SELECT commission_bps,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first()
+      ]);
+      return json({...adminFinancialReconciliation(items,shipments),
+        currentCommissionBps:settings?.commission_bps??0,
+        deliveryRates:{damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null}});
+    }
     if (deliveryOperations(env) && path==='/api/admin/delivery-rates') {
       if (method==='GET') {
         const rates=await statement(db,'SELECT delivery_damascus_syp AS damascus,delivery_rif_dimashq_syp AS rif FROM marketplace_settings WHERE id=1').first();
@@ -1015,6 +1030,18 @@ async function api(request, env, path) {
   const seller = await statement(db, `SELECT id,name,state,shop_slug,description,application_revision,application_rejection_note,
     EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS agreement_signed
     FROM sellers WHERE id=?`, user.id).first();
+  if (method === 'GET' && path === '/api/seller/finance') {
+    if (seller?.state !== 'approved') fail(403,'store_approval_required');
+    if (!seller.agreement_signed) fail(403,'agreement_required');
+    const [items,shipments]=await Promise.all([
+      rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
+        i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,o.payment_mode,o.currency,o.created_at
+        FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 500`,user.id),
+      rows(db,`SELECT id,order_id,seller_id,status,delivery,collected,updated_at FROM shipments
+        WHERE seller_id=? ORDER BY updated_at DESC LIMIT 200`,user.id)
+    ]);
+    return json(sellerFinancialStatement(items,shipments));
+  }
   if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
     cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
   if (method === 'POST' && path === '/api/seller/register') {
