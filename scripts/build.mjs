@@ -20,7 +20,10 @@ for (const file of files.filter(entry => entry.isFile())) {
 
 await mkdir('dist/server', { recursive: true });
 const market = (await readFile('public/market.js','utf8')).replace(/^export /gm,'');
-const worker = (await readFile('worker/index.js', 'utf8')).replace(/^import \{[^}\n]+\} from '\.\.\/public\/market\.js';\r?$/m,'');
+const finance = (await readFile('server/finance.js','utf8')).replace(/^export /gm,'');
+const worker = (await readFile('worker/index.js', 'utf8'))
+  .replace(/^import \\{[^}\\n]+\\} from '\\.\\.\\/public\\/market\\.js';\\r?$/m,'')
+  .replace(/^import \\{ adminFinancialReconciliation, sellerFinancialStatement \\} from '\\.\\.\\/server\\/finance\\.js';\\r?$/m,'');
 const server = new URL('../dist/server/index.js', import.meta.url);
-await writeFile(server, 'const ASSETS = ' + JSON.stringify(assets) + ';\n' + market + worker);
+await writeFile(server, 'const ASSETS = ' + JSON.stringify(assets) + ';\\n' + market + finance + worker);
 await import(server);
