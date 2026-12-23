@@ -68,3 +68,16 @@ return pickup protocol and charge confirmation. Never place real shipments durin
 rehearsal. Obtain actual seller agreements, inventory and commercial rates; do not
 fabricate these records or use live customer data for the rehearsal.
 
+
+### Hosted rehearsal (protected Vercel Preview)
+
+Deploy the same `main` commit to Preview, not to a new branch. Keep deployment
+protection enabled. Preview accepts only the restricted `momty_pilot_preview`
+Postgres role on the isolated Pilot project. Store its expiring connection
+string as the sensitive, Preview-only `MOMTY_PILOT_POSTGRES_URL`; optionally
+configure the Pilot-specific `MOMTY_PILOT_POSTGRES_CA`. The application fails
+closed if the database is absent or mismatched and never falls back to the
+production database, real authentication credentials or live carrier. Sign-in
+uses individually issued short-lived, one-time links for existing fictional
+accounts. The bilingual banner marks the rehearsal and Joud updates are simulated.
+Do not share login links publicly or collect actual buyer information.

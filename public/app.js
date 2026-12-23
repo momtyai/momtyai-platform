@@ -7,7 +7,8 @@ const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const pageUrl = new URL(location.href);
 const publicDemos = document.querySelector('meta[name="momty-demos"]')?.content==='true';
-const deliveryDemo=pageUrl.searchParams.get('delivery-demo')==='1';
+const hostedPilot=document.querySelector('meta[name="momty-pilot"]')?.content==='true';
+const deliveryDemo=!hostedPilot && pageUrl.searchParams.get('delivery-demo')==='1';
 const tour = !deliveryDemo && publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
 const tourApi = tour ? createTour(tour, sessionStorage) : null;
 const tourPath = path => {
@@ -224,8 +225,8 @@ function shell() {
   const languageLink = `<a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>`;
   const logout = me.signedIn&&!deliveryDemo ? `<button type="button" class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : '';
   $('.skip').textContent = t('Skip to content','انتقل إلى المحتوى');
-  top.hidden = Boolean(workspacePath && !tour);
-  top.textContent = tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
+  top.hidden = Boolean(workspacePath && !tour && !hostedPilot);
+  top.textContent = hostedPilot ? t('PILOT · Fictional accounts and inventory. No real orders, payments or deliveries.','اختبار · حسابات ومنتجات افتراضية. لا طلبات أو مدفوعات أو توصيلات حقيقية.') : tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
   header.classList.toggle('workspace-bar', Boolean(workspacePath));
   if (workspacePath) {
     const label = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة') : t('Seller center','مركز البائع');
@@ -486,6 +487,7 @@ async function loginPage(signup = false) {
   const title = signup ? t('Create a Momty account','أنشئ حساب مومتي') : t('Sign in to Momty','سجّل الدخول إلى مومتي');
   if (token && /^[\w-]{43}$/.test(token)) return workspace(title,t('Confirm to sign in.','أكّد تسجيل الدخول.'),
     panel(t('Verify your email','تحقّق من بريدك الإلكتروني'),`<form data-form="verify-auth" data-token="${html(token)}"><button class="btn primary">${t('Confirm sign-in','أكّد تسجيل الدخول')}</button></form>`));
+  if(hostedPilot) return workspace(title,t('Use an individually issued, one-time pilot sign-in link.','استخدم رابط تسجيل الدخول التجريبي المخصص لمرة واحدة.'),panel(t('Private pilot access','وصول تجريبي خاص'),t('Real email and password registration is disabled in this preview.','التسجيل الحقيقي بالبريد الإلكتروني وكلمة المرور معطّل في هذه النسخة.')));
   const recovery = pageUrl.searchParams.has('recover');
   const fragment = new URLSearchParams(location.hash.slice(1));
   const recoveryToken = fragment.get('type')==='recovery' ? fragment.get('access_token') : null;
@@ -722,7 +724,7 @@ function bagPage() {
     <small>${item.variant_label?html(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
-  const address=checkoutAddress||(deliveryDemo?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، بناء ١٢',phone:'+963999000123'}:{});
+  const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const governorates=syria.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
   const checkout=me.signedIn?`<form data-form="quote"><h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     <div class="fields">
@@ -742,9 +744,9 @@ function bagPage() {
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
     ${shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
-    <p><b>${checkoutQuote.mode==='test'?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
-    <p>${checkoutQuote.mode==='test'?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
-    <button class="btn primary">${checkoutQuote.mode==='test'?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
+    <p><b>${(hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
+    <p>${(hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
+    <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
     '<div class="panel">'+lines+(bag.length?`<p><b>${t('Items','المنتجات')} · ${money(total)}</b></p>${checkout}${confirmation}`

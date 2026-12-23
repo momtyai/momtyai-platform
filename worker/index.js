@@ -675,7 +675,7 @@ async function api(request, env, path) {
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
-    return json({ status: 'ok', database: 'connected', schema: 'momty' });
+    return json({ status: 'ok', database: 'connected', schema: 'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
   }
   const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
   if (reviewProduct && method === 'GET') {
@@ -1299,8 +1299,10 @@ export default {
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
     let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
-    if (content && route==='/' && publicDemos) {
-      content = new TextDecoder().decode(content).replace('<head>','<head>\n  <meta name="momty-demos" content="true">');
+    if (content && route==='/') {
+      const meta=(publicDemos?'<meta name="momty-demos" content="true">':'')+
+        (env.MOMTY_HOSTED_PILOT==='1'?'<meta name="momty-pilot" content="true">':'');
+      if (meta) content = new TextDecoder().decode(content).replace('<head>','<head>\n  '+meta);
     }
     return new Response(content, {
       headers: {
