@@ -956,9 +956,37 @@ const shipmentLabels={
 };
 const shipmentLabel=state=>t(...shipmentLabels[state]);
 const shipmentStatus=state=>'<strong>'+shipmentLabel(state)+'</strong>';
+
+function shipmentTimeline(path) {
+  if (tour || deliveryDemo) return '';
+  return `<details data-shipment-timeline="${html(path)}/events">
+    <summary>${t('Shipment timeline','سجل حركة الشحنة')}</summary>
+    <div data-shipment-events aria-live="polite"></div>
+  </details>`;
+}
+
+main.addEventListener('toggle', async event => {
+  const details=event.target;
+  if (!details.matches('details[data-shipment-timeline]') || !details.open || details.dataset.loading) return;
+  const content=details.querySelector('[data-shipment-events]');
+  details.dataset.loading='true';
+  content.textContent=t('Loading shipment updates…','جارٍ تحميل تحديثات الشحنة…');
+  try {
+    const events=await api(details.dataset.shipmentTimeline);
+    content.innerHTML=events.length ? `<ol class="items">${events.map(event=>`<li><div>
+      ${shipmentStatus(event.status)}<small>${html(orderDate(event.created_at))}</small>
+    </div></li>`).join('')}</ol>` : empty(t('No shipment updates yet.','لا توجد تحديثات للشحنة بعد.'));
+  } catch {
+    content.textContent=t('Shipment updates could not load. Reopen the timeline to try again.','تعذّر تحميل تحديثات الشحنة. أعد فتح السجل للمحاولة مجددًا.');
+  } finally {
+    delete details.dataset.loading;
+  }
+},true);
+
 const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.slice(0,8))}</strong>
   <small>${shipmentStatus(shipment.status)} · ${html(orderDate(shipment.updated_at))}</small>
-  ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}</div>
+  ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}
+  ${shipmentTimeline('seller/shipments/'+shipment.id)}</div>
   ${shipment.status==='pending'?'<div class="actions">'+
     action(t('Order received','استلمت الطلب'),'seller/shipments/'+shipment.id,'accepted')+
     action(t('Decline shipment','ارفض الشحنة'),'seller/shipments/'+shipment.id,'cancelled')+'</div>':
@@ -1156,7 +1184,8 @@ async function myOrders() {
           action(t('Ask support to cancel','اطلب الإلغاء من الدعم'),path,'request_cancellation');
       const received=item.shipment_status==='delivered'&&item.shipment_collected!=null
         ?'<p>'+t('Cash collected','تم تحصيل المبلغ')+' · '+money(item.shipment_collected)+'</p>':'';
-      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${orderRows(lines,'buyer')}</section>`;
+      const history=item.shipment_id ? shipmentTimeline(path) : '';
+      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${history}${orderRows(lines,'buyer')}</section>`;
     }).join('');
     return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),content)}</section>`;
   }).join('');

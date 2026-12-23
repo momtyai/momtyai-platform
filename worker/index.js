@@ -538,6 +538,16 @@ async function shipmentList(db, request, role, user) {
     ${filters.length?'WHERE '+filters.join(' AND '):''} ORDER BY sh.updated_at DESC,sh.id LIMIT 100`,...params);
 }
 
+async function shipmentTimeline(db, id, user, role) {
+  if (!uuid.test(id)) fail(404,'not_found');
+  const owner = role==='seller' ? 'sh.seller_id' : 'o.buyer_id';
+  const events = await rows(db,`SELECT e.status,e.created_at FROM shipments sh JOIN orders o ON o.id=sh.order_id
+    LEFT JOIN shipment_events e ON e.shipment_id=sh.id
+    WHERE sh.id=? AND ${owner}=? ORDER BY e.revision`,id,user.id);
+  if (!events.length) fail(404,'not_found');
+  return json(events[0].status===null ? [] : events);
+}
+
 async function updateShipment(db, env, user, role, id, data) {
   const shipment=await statement(db,`SELECT sh.*,o.buyer_id,o.shipping_address,s.name AS seller ${shipmentScope} WHERE sh.id=?`,id).first();
   if (!shipment || (role==='seller'&&shipment.seller_id!==user.id) ||
@@ -892,8 +902,9 @@ async function api(request, env, path) {
     return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
-  const buyerShipment=path.match(/^\/api\/shipments\/([a-f0-9-]+)$/i)?.[1];
-  if (deliveryOperations(env) && buyerShipment && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment,data);
+  const buyerShipment=deliveryOperations(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);
+  if (buyerShipment?.[2] && method==='GET') return shipmentTimeline(db,buyerShipment[1],user,'buyer');
+  if (buyerShipment && !buyerShipment[2] && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment[1],data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
   if (method==='PATCH' && buyerItem) {
     if (data.action!=='return' && await statement(db,`SELECT 1 AS found FROM order_items i JOIN orders o ON o.id=i.order_id
@@ -981,11 +992,16 @@ async function api(request, env, path) {
     return json({ok:true});
   }
   if (!path.startsWith('/api/seller/')) fail(404, 'not_found');
-  const sellerShipment=path.match(/^\/api\/seller\/shipments\/([a-f0-9-]+)$/i)?.[1];
-  if (deliveryOperations(env) && ((path==='/api/seller/shipments' && method==='GET') || (sellerShipment && method==='PATCH'))) {
-    if (seller?.state!=='approved') fail(403,'store_approval_required');
-    if (sellerShipment) return updateShipment(db,env,user,'seller',sellerShipment,data);
-    return json(await shipmentList(db,request,'seller',user));
+  if (deliveryOperations(env)) {
+    const sellerShipment=path.match(/^\/api\/seller\/shipments\/([a-f0-9-]+)(\/events)?$/i);
+    const shipmentRead=method==='GET' && (path==='/api/seller/shipments' || sellerShipment?.[2]);
+    const shipmentUpdate=method==='PATCH' && sellerShipment && !sellerShipment[2];
+    if (shipmentRead || shipmentUpdate) {
+      if (seller?.state!=='approved') fail(403,'store_approval_required');
+      if (shipmentUpdate) return updateShipment(db,env,user,'seller',sellerShipment[1],data);
+      if (sellerShipment) return shipmentTimeline(db,sellerShipment[1],user,'seller');
+      return json(await shipmentList(db,request,'seller',user));
+    }
   }
   if (method==='GET' && path==='/api/seller/order-history') {
     if (!seller) fail(403,'forbidden');
