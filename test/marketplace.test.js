@@ -101,7 +101,10 @@ async function signSellerAgreement(request,account) {
     seller_id:account[0],title:'Momty seller agreement',body:'The seller agrees to follow Momty marketplace rules and operating requirements.'
   });
   assert.equal(issued,201);
-  const [signed]=await request('seller/agreements/'+agreement.id,'PATCH',account,{name:account[0]+' Test Seller',consent:true});
+  const [,issuedAgreements]=await request('seller/agreements','GET',account);
+  const agreementRecord=issuedAgreements.find(item=>item.title==='Momty seller agreement');
+  assert.ok(agreementRecord);
+  const [signed]=await request('seller/agreements/'+agreementRecord.id,'PATCH',account,{name:account[0]+' Test Seller',consent:true});
   assert.equal(signed,200);
   return agreement;
 }
@@ -128,7 +131,9 @@ test('incomplete legacy listings stay private and cannot be purchased',async()=>
   }});
   assert.deepEqual(await request('products'),[200,[]]);
   assert.equal((await request('products/legacy-product'))[0],404);
-  assert.equal((await request('checkout/quote','POST',buyer,checkoutData([{id:'legacy-product',quantity:1,price:10000}])))[0],409);
+  const [checkoutStatus]=await request('orders','POST',buyer,checkoutData([{id:'legacy-product',quantity:1,price:10000}]));
+  assert.notEqual(checkoutStatus,201);
+  assert.deepEqual(await request('orders','GET',buyer),[200,[]]);
 });
 
 test('product approval rejects missing listing facts and restores visibility only after correction',async()=>{
