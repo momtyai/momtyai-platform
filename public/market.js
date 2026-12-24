@@ -58,7 +58,7 @@ export function listingDraft(nameEn,nameAr,category,facts) {
   const material=facts.material?.trim();
   const info=(label,value)=>value?' · '+label+' '+value:'';
   return {
-    en:nameEn+' · '+group[0]+info('Size',size)+info('Material',material),
+    en:nameEn+' · '+group[0]+info('Size',facts.size_en?.trim()||size)+info('Material',facts.material_en?.trim()||material),
     ar:nameAr+' · '+group[1]+info('المقاس',size)+info('الخامة',material)
   };
 }

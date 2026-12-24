@@ -167,7 +167,7 @@ function deliveryAddress(data) {
 function sellerFacts(data,photos) {
   const optional = (key,max) => data[key] ? text(data[key],1,max) : '';
   const age = data.age_months === '' || data.age_months === undefined ? null : integer(Number(data.age_months),0,144);
-  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),photos});
+  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),material_en:optional('material_en',120),size_en:optional('size_en',100),care_en:optional('care_en',240),photos});
 }
 
 const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
@@ -1170,7 +1170,7 @@ async function api(request, env, path) {
         ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
         JOIN sellers s ON s.id=i.seller_id
         ${shipments?'LEFT JOIN shipments sh ON sh.order_id=o.id AND sh.seller_id=i.seller_id':''}
-        WHERE o.buyer_id=? AND (?='' OR o.id=?) ORDER BY o.created_at DESC LIMIT 120`,user.id,ref,ref));
+        WHERE o.buyer_id=? AND (?='' OR o.id=?) AND o.id IN (SELECT recent.id FROM orders recent WHERE recent.buyer_id=? AND (?='' OR recent.id=?) ORDER BY recent.created_at DESC,recent.id DESC LIMIT 120) ORDER BY o.created_at DESC,o.id DESC`,user.id,ref,ref,user.id,ref,ref));
   }
 
   if (reviewProduct && method === 'POST') {

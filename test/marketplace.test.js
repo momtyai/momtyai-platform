@@ -95,7 +95,7 @@ const product = {
   description_en:'Cotton baby feeding bib',description_ar:'مريلة قطنية لإطعام الطفل',
   photo:'https://example.com/bib.webp',
   photos:['https://example.com/bib.webp','https://example.com/bib-side.webp','https://example.com/bib-back.webp'],
-  material:'Cotton',size:'One size',care:'Machine wash cold',age_months:6,category:'feeding',price:19500,stock:2
+  material:'Cotton',material_en:'Cotton',size:'One size',care:'Machine wash cold',age_months:6,category:'feeding',price:19500,stock:2
 };
 
 test('support shows only valid public contacts and matches staff readiness',async()=>{
@@ -360,6 +360,7 @@ test('listing photos and color changes require approval for the exact revision',
   assert.equal((await request('products/'+id))[0],404);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
   assert.deepEqual(JSON.parse((await request('products/'+id))[1].facts).photos,product.photos);
+  assert.equal(JSON.parse((await request('products/'+id))[1].facts).material_en,'Cotton');
   const [card]=(await request('products?view=cards&stock=1'))[1];
   assert.equal(card.photo,product.photos[0]);
   assert.equal(card.facts,undefined);
