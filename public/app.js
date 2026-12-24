@@ -69,7 +69,74 @@ main.addEventListener('error', event => {
   image.src = missingProductPhoto;
 }, true);
 const money = (price, currency = 'SYP') => new Intl.NumberFormat(t('en-TR', 'ar'), { style: 'currency', currency }).format(price / 100);
-const categoryNames = { newborn: ['Newborn','حديثو الولادة'], feeding: ['Feeding','الإطعام'], bath: ['Bath time','وقت الاستحمام'] };
+const categoryNames = {
+ "newborn": [
+  "Newborn",
+  "حديثو الولادة",
+  "Swaddles & newborn sets",
+  "لفّات وأطقم المواليد"
+ ],
+ "feeding": [
+  "Feeding",
+  "الرضاعة والإطعام",
+  "Bottles & tableware",
+  "رضّاعات وأدوات طعام"
+ ],
+ "bath": [
+  "Bath time",
+  "الاستحمام والعناية",
+  "Tubs & towels",
+  "أحواض ومناشف"
+ ],
+ "clothing": [
+  "Clothing",
+  "الملابس والإكسسوارات",
+  "Clothes, hats & shoes",
+  "ملابس وقبعات وأحذية"
+ ],
+ "diapering": [
+  "Diapering",
+  "الحفاضات والتغيير",
+  "Diapers & changing mats",
+  "حفاضات وفرش تغيير"
+ ],
+ "nursery": [
+  "Nursery",
+  "النوم وغرفة الطفل",
+  "Beds & furniture",
+  "أسرّة وأثاث"
+ ],
+ "travel": [
+  "Travel",
+  "العربات والتنقل",
+  "Strollers & carriers",
+  "عربات وحمّالات"
+ ],
+ "car_seats": [
+  "Car seats",
+  "مقاعد السيارة",
+  "Seats & accessories",
+  "مقاعد وإكسسواراتها"
+ ],
+ "toys": [
+  "Toys",
+  "الألعاب والتعلّم",
+  "Toys & books",
+  "ألعاب وكتب"
+ ],
+ "safety": [
+  "Health & safety",
+  "الصحة والسلامة",
+  "Monitors & safety gates",
+  "أجهزة مراقبة وبوابات حماية"
+ ],
+ "maternity": [
+  "Maternity",
+  "مستلزمات الأم",
+  "Maternity wear & nursing",
+  "ملابس الحمل ومستلزمات الأم المرضعة"
+ ]
+};
 const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
 const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
@@ -148,6 +215,10 @@ function errorText(code) {
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
     review_purchase_required:['You can review this product after receiving it.','يمكنك تقييم هذا المنتج بعد استلامه.'],
+    option_length:['Use up to 77 characters across both option labels.','اختصر اسمي الخيار إلى ٧٧ حرفاً للغتين معاً.'],
+    campaign_terms:['Check commission, campaign dates and prices.','راجع العمولة ومواعيد الحملة والأسعار.'],
+    campaign_overlap:['Another campaign overlaps these dates.','توجد حملة أخرى تتداخل مع هذه المواعيد.'],
+    choose_department:['Choose at least one category.','اختر قسماً واحداً على الأقل.'],
     duplicate_color:['Give each option a different name.','استخدم اسمًا مختلفًا لكل خيار.'],
     photo_invalid:['Choose a valid JPG, PNG or WebP image.','اختر صورة JPG أو PNG أو WebP صالحة.'],
     forbidden: ['You do not have access to this action.', 'ليست لديك صلاحية لهذا الإجراء.'],
@@ -230,7 +301,27 @@ function setNotificationCount(unread) {
 
 async function refreshNotificationCount() {
   if (document.hidden || !$('.notification-bell') || notificationRoute) return;
-  try { setNotificationCount((await api(notificationApi+'&count=1')).unread); } catch { /* Keep the last count. */ }
+  try {
+    const staff=notificationArea==='admin';
+    const data=await api(notificationApi+(staff?'':'&count=1'));
+    setNotificationCount(data.unread);
+    if(!staff)return;
+    const signed=data.items.find(item=>item.kind==='admin_agreement_signed'&&!item.is_read);
+    let notice=$('#signature-alert');
+    if(!signed){notice?.remove();return;}
+    if(!notice){
+      notice=document.createElement('aside');
+      notice.id='signature-alert';
+      notice.className='notice';
+      notice.setAttribute('role','status');
+      main.before(notice);
+    }
+    if(notice.dataset.id===signed.id)return;
+    notice.dataset.id=signed.id;
+    notice.innerHTML='<strong>'+t('Agreement signed','تم توقيع الاتفاقية')+' · '+html(signed.signed_shop)+'</strong> '+
+      button(t('View signed copy','عرض الاتفاقية الموقّعة'),notificationDestination(signed),false,'data-notification="'+html(signed.id)+'" data-unread="true"')+
+      (signed.signed_seller?button(t('Review application','راجع الطلب'),tabLink('/admin','sellers')+'&focus='+encodeURIComponent(signed.signed_seller)+'#notice-store-'+encodeURIComponent(signed.signed_seller)):'');
+  } catch { /* Leave the last known count visible. */ }
 }
 
 function shell() {
@@ -255,7 +346,7 @@ function shell() {
   }
   header.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
     <a href="/shop">${t('Shop all','تسوّق الكل')}</a>
-    ${Object.keys(categoryNames).map(key => `<a href="/shop?category=${key}">${category(key)}</a>`).join('')}
+    ${Object.keys(categoryNames).filter(key=>catalog.some(item=>item.category===key)).slice(0,3).map(key => `<a href="/shop?category=${key}">${category(key)}</a>`).join('')}
     <a href="/stores">${t('Shops','المتاجر')}</a>
   </nav><div class="tools">
     ${languageLink}
@@ -318,7 +409,7 @@ function cards(products) {
       <img data-product-photo src="${productPhotoSrc(product.photo)}" alt="${product.photo ? localized(product) : missingProductPhotoLabel}" loading="lazy">
       <span class="meta">${category(product.category)}${product.demo ? ' · ' + sampleLabel() : ''}</span>
       <h3>${localized(product)}</h3>
-      <strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
+      ${product.original_price?'<span class="status">'+t('Special offer','عرض خاص')+'</span>':''}<strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
     </a>
     ${favoriteButton(product,true)}
     ${product.demo?'':`<a class="card-rating" href="${productPath(product)}#reviews">${ratingSummary(product)}</a>`}
@@ -340,10 +431,41 @@ function sampleCatalog(products) {
   </section>`;
 }
 
+function storeArt(shop) {
+  return '<div class="shop-art">'+(shop.banner?'<img class="shop-cover" loading="lazy" alt="" src="'+html(shop.banner)+'">':'<strong>'+storeName(shop)+'</strong>')+
+    (shop.logo?'<img class="shop-logo" alt="" src="'+html(shop.logo)+'">':'')+'</div>';
+}
+function contactFields(shop) {
+  const saved=JSON.parse(shop?.seller_contact||'{}');
+  const selected=(shop?.shop_categories||'').split(',');
+  return '<fieldset class="listing-options"><legend>'+t('Shop categories','أقسام المتجر')+'</legend>'+
+    '<details open><summary>'+t('Select categories','اختر الأقسام')+'</summary><div class="shop-choices">'+Object.entries(categoryNames).map(([key,[en,ar,ex,ax]])=>
+      '<label><input type="checkbox" name="departments" value="'+key+'" '+(selected.includes(key)?'checked':'')+'> '+t(en,ar)+'<small>'+t(ex,ax)+'</small></label>') .join('')+'</div></details></fieldset>'+
+    '<fieldset class="listing-options"><legend>'+t('Private pickup details','بيانات الاستلام الخاصة')+'</legend><p>'+t('Only you and Momty staff can see these details.','تظهر لك ولفريق مومتي فقط.')+'</p>'+
+    '<label class="field">'+t('Governorate','المحافظة')+'<select name="region" required><option value="">—</option>'+syria.map(([en,ar])=>'<option value="'+html(en)+'" '+(saved.governorate===en?'selected':'')+'>'+t(en,ar)+'</option>').join('')+'</select></label>'+
+    [['city',t('City or district','المدينة أو المنطقة'),2,100],['address',t('Full shop address','عنوان المتجر بالتفصيل'),5,250],['phone',t('Mobile number','رقم الموبايل'),9,20],['pickup',t('Pickup address if different','عنوان الاستلام إذا كان مختلفاً'),5,250]].map(([key,label,min,max])=>
+    '<label class="field">'+label+'<input name="'+key+'" value="'+html(saved[key])+'" minlength="'+min+'" maxlength="'+max+'" '+(key==='pickup'?'':'required')+(key==='phone'?' type="tel" dir="ltr" placeholder="+963…"':'')+'></label>').join('')+'</fieldset>';
+}
+function contactPayload(form,fields){
+  const categories=new FormData(form).getAll('departments');
+  if(!categories.length) throw new Error('choose_department');
+  return {categories,contact:{governorate:fields.region,city:fields.city,address:fields.address,phone:fields.phone,pickup:fields.pickup}};
+}
+function privateShopDetails(shop) {
+  const info=JSON.parse(shop.seller_contact||'{}');
+  return '<p>'+(shop.shop_categories||'').split(',').map(category).filter(Boolean).join(' · ')+'</p><p dir="auto">'+
+    [syria.find(([key])=>key===info.governorate)?.[lang==='ar'?1:0],info.city,info.address,info.phone,info.pickup&&t('Pickup: ','الاستلام من ')+info.pickup].filter(Boolean).map(html).join(' · ')+'</p>';
+}
+function brandingFields(shop){
+  return ['banner','logo'].map(key=>'<label class="field">'+(key==='banner'?t('Shop cover · 3:1','غلاف المتجر · ٣:١'):t('Logo · square','الشعار · مربع'))+
+    '<input type="file" data-brand="'+key+'" name="'+key+'" accept="image/jpeg,image/png,image/webp"><img class="shop-'+(key==='banner'?'cover':'mark')+'" alt="" '+(shop[key]?'src="'+html(shop[key])+'"':'hidden')+'></label>'+
+    (shop[key]?'<label><input type="checkbox" name="remove-'+key+'">'+t('Remove image','حذف الصورة')+'</label>':'')).join('');
+}
+
 function storeHeader(store, demo) {
   return `<section class="store-header">
     ${demo ? `<span class="status">${t('Sample shop','متجر تجريبي')}</span>` : ''}
-    <h1>${storeName(store)}</h1>
+    ${storeArt(store)}<h1>${storeName(store)}</h1>
     ${demo ? `<p class="muted">${localized(store,'description')}</p>` : store.description ? `<p class="muted">${html(store.description)}</p>` : ''}
   </section>`;
 }
@@ -351,7 +473,7 @@ function storeHeader(store, demo) {
 async function storesPage() {
   const stores = await api('stores');
   const directory = shops => '<div class="store-grid">' + shops.map(shop => `<a class="panel store-tile" href="${storePath(shop.slug)}">
-    <h3>${storeName(shop)}</h3>
+    ${storeArt(shop)}<h3>${storeName(shop)}</h3>
     ${shop.description_en ? `<p class="muted">${localized(shop,'description')}</p>` : ''}
     <span class="link">${t('Visit shop','زيارة المتجر')}</span>
   </a>`).join('') + '</div>';
@@ -389,7 +511,7 @@ function home() {
       ${button(t('Open a shop','افتح متجرك'), '/seller/signup')}</div></div>
     <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
   </section><nav class="categories" aria-label="${t('Shop by category','تسوّق حسب القسم')}">
-    ${Object.keys(categoryNames).map(key => `<a class="category" href="/shop?category=${key}">${icon(key)}${category(key)}</a>`).join('')}
+    ${Object.keys(categoryNames).filter(key=>catalog.some(item=>item.category===key)).map(key => `<a class="category" href="/shop?category=${key}">${category(key)}</a>`).join('')}
   </nav><section class="section">
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
@@ -448,11 +570,11 @@ function details(product) {
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
-    <p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
+    ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : product.stock ? `<form class="actions" id="buy" data-form="bag-add">
-        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${html(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
+        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${optionName(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
         <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
         <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form><div id="bag-added" hidden></div>`
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
@@ -578,7 +700,7 @@ function orderItemHeading(item,details='') {
   const photo = item.has_inline_photo ? '/api/order-items/'+encodeURIComponent(item.id)+'/photo' : item.photo;
   const image = photo ? `<img class="order-thumb" data-product-photo src="${html(photo)}" alt="${t('Product photo at purchase','صورة المنتج وقت الشراء')}" loading="lazy">` : '';
   return `<div class="order-line">${image}<div>
-    <strong>${orderLabel(item)}${item.variant_label?' · '+html(item.variant_label):''}</strong>
+    <strong>${orderLabel(item)}${item.variant_label?' · '+optionName(item.variant_label):''}</strong>
     ${!photo && !tour && !deliveryDemo ? `<small>${t('Order photo unavailable','صورة الطلب غير متاحة')}</small>` : ''}
     ${details}</div></div>`;
 }
@@ -786,7 +908,7 @@ async function helpPage() {
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
-    <small>${item.variant_label?html(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
+    <small>${item.variant_label?optionName(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
@@ -819,8 +941,18 @@ function bagPage() {
       :button(t('Browse products','تصفّح المنتجات'),'/shop',true))+'</div>');
 }
 
+function optionName(label){
+  const [ar,en]=String(label||'').split(' | ');
+  return html(t(en||ar,ar));
+}
+function optionPair(ar,en){
+  const label=[ar.trim(),en?.trim()].filter(Boolean).join(' | ');
+  if(label.length>80)throw new Error('option_length');
+  return label;
+}
 function colorFields(entry, prefix='') {
-  return `<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')}<input name="${prefix}label" maxlength="80" value="${html(entry?.label)}" required></label>
+  const [ar,en]=String(entry?.label||'').split(' | ');
+  return `<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')} · عربي<input name="${prefix}label" maxlength="80" value="${html(ar)}" required></label><label>Size / color · English<input name="${prefix}english" dir="ltr" maxlength="80" value="${html(en)}"></label>
     <label>${t('Stock','المخزون')}<input name="${prefix}stock" type="number" min="0" max="100000" value="${entry?.stock ?? ''}" required></label>
     <label>${t('Price (SYP)','السعر بالليرة السورية')}<input name="${prefix}price" type="number" min=".01" max="10000000" step=".01" value="${entry ? entry.price/100 : ''}" required></label>`;
 }
@@ -858,11 +990,12 @@ function photoFields(item) {
   const photos=productPhotos(item);
   return `<fieldset class="listing-options"><legend>${t('Product photos','صور المنتج')}</legend>
     <p>${t('Add 3–5 different photos. The first is the cover.','أضف من ٣ إلى ٥ صور مختلفة. الصورة الأولى هي الغلاف.')}</p>
+    <label class="field">${t('Select several photos at once','اختيار عدة صور دفعة واحدة')}<input type="file" data-multi-photo multiple accept="image/jpeg,image/png,image/webp"></label>
     <p data-photo-status role="status" tabindex="-1">${photos.length} / 3 ${t('minimum','كحد أدنى')}</p>
     <div class="listing-photo-fields">${Array.from({length:5},(_,i)=>{
       const photo=photos[i] || '';
       return `<div data-photo-slot="${i}"><strong>${i===0?t('Cover photo','صورة الغلاف'):t('Photo','صورة')+' '+(i+1)}${i>=3?' · '+t('Optional','اختيارية'):''}</strong>
-        <img data-preview ${photo ? 'src="'+html(photo)+'"' : 'hidden'} alt="${t('Preview','معاينة')} ${i+1}">
+        <div class="actions"><button type="button" class="btn small" data-position="cover">${t("Make cover","اجعلها الغلاف")}</button><button type="button" class="btn small" data-position="previous">${t("Move earlier","تقديم")}</button></div><img data-preview ${photo ? 'src="'+html(photo)+'"' : 'hidden'} alt="${t('Preview','معاينة')} ${i+1}">
         <small role="status" data-photo-error></small>
         <label class="field">${t('Upload image','ارفع صورة')}<input name="upload-${i}" type="file" accept="image/jpeg,image/png,image/webp"></label>
         <label class="field">${t('Or enter an HTTPS image URL','أو أدخل رابط صورة HTTPS')}<input name="photo-${i}" type="url" maxlength="900" value="${photo.startsWith('https:')?html(photo):''}"></label>
@@ -884,7 +1017,7 @@ function productForm(item) {
       ${field('name_ar',t('Product name in Arabic','اسم المنتج بالعربية'),120)}
       ${field('description_en',t('Description in English','الوصف بالإنجليزية'),2400,true)}
       ${field('description_ar',t('Description in Arabic','الوصف بالعربية'),2400,true)}
-      <label>${t('Category','القسم')}<select name="category">${categoryOptions(item?.category)}</select></label>
+      <label>${t('Category','القسم')}<select name="category">${categoryOptions(item?.category||me.seller?.shop_categories?.split(',')[0])}</select></label>
       ${details.map(([key,label,max])=>`<label>${label} · عربي<input dir="rtl" name="${key}" required maxlength="${max}" value="${html(facts[key])}"></label><label>${label} · English<input dir="ltr" name="${key}_en" maxlength="${max}" value="${html(facts[key+'_en'])}"></label>`).join('')}
       <label>${t('Age in months','العمر بالأشهر')}<input name="age_months" type="number" min="0" max="144" required value="${html(facts.age_months)}"></label>
       <label data-base-field>${t('Price','السعر')} (${item?.currency||'SYP'})<input name="price" type="number" min=".01" max="10000000" step=".01" required value="${item ? item.price / 100 : ''}"></label>
@@ -903,14 +1036,14 @@ function productForm(item) {
       : t('Momty reviews the listing before it appears in the shop.','تراجع مومتي المنتج قبل عرضه في المتجر.')}</p>
     <div class="actions"><button class="btn primary">${t('Send for review','أرسل للمراجعة')}</button>
     <button type="button" class="btn" data-draft>${t('Draft bilingual descriptions','جهّز وصفًا باللغتين')}</button></div>
-    <p role="status" class="muted" data-draft-status></p>
+    <p role="status" class="muted" data-draft-status></p><button class="btn" type="button" data-preview-specs>${t('Preview both languages','معاينة باللغتين')}</button><div data-specs></div>
     ${item ? button(t('Cancel editing','إلغاء التعديل'),tabLink('/seller','listings')) : ''}</form></div>`;
 }
 
 function sellerApplicationForm(application) {
   return `<form data-form="${application ? 'resubmit-shop' : 'register'}"${application ? ` data-revision="${html(application.application_revision)}"` : ''}>
     <label class="field">${t('Store name','اسم المتجر')}<input name="name" minlength="2" maxlength="100" required value="${html(application?.name)}"></label>
-    <label class="field">${t('Business description and location','وصف النشاط وموقعه')}<textarea name="description" maxlength="800" required minlength="10" placeholder="${t('Tell us what you sell and where your shop is based.','أخبرنا بما تبيعه وأين يقع متجرك.')}">${html(application?.description)}</textarea></label>
+    <label class="field">${t('Business description','وصف النشاط')}<textarea name="description" maxlength="800" required minlength="10" placeholder="${t('What do you sell?','شو المنتجات اللي بتبيعها؟')}">${html(application?.description)}</textarea></label>${contactFields(application)}
     <p class="muted">${t('Account email:','بريد الحساب:')} ${html(me.email)}</p>
     ${application ? '' : `<div class="notice">${t('After submission, review your application status and any agreements in Seller Center. Listing publication requires approval.','بعد الإرسال، تابع حالة الطلب والاتفاقيات في مركز البائع. يتطلب نشر المنتجات الموافقة.')}</div>`}
     <button class="btn primary">${application ? t('Resubmit for review','أعد الإرسال للمراجعة') : t('Submit application','أرسل الطلب')}</button>
@@ -965,6 +1098,8 @@ function listingNotice(item) {
 }
 
 function listingStatus(item) {
+  if(item.archived) return '<span class="status">'+t('Archived','مؤرشف')+'</span>';
+  if(item.paused) return '<span class="status">'+t('Paused','متوقف مؤقتاً')+'</span>';
   if (item.state === 'hidden') return status('hidden');
   if (item.review_state === 'pending') return status('review');
   if (item.review_state === 'rejected') return status('rejected');
@@ -1016,10 +1151,12 @@ async function sellerPage() {
   const approved = me.seller.state === 'approved';
   const labels = {overview:t('Overview','نظرة عامة'),agreements:t('Agreements','الاتفاقيات')};
   if (approved && me.seller.agreement_signed) Object.assign(labels,{
-    shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات'),finance:t('Financial statement','الكشف المالي')
+    ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات')}:{}),shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات'),finance:t('Financial statement','الكشف المالي')
   });
   const requested = pageUrl.searchParams.get('tab');
-  const selected = approved && !me.seller.agreement_signed ? 'agreements' : Object.hasOwn(labels,requested) ? requested : 'overview';
+  const firstVisit=approved&&me.seller.agreement_signed&&!requested&&!tour&&!deliveryDemo&&!read('shop-welcome-'+me.seller.id,false);
+  const selected = approved && !me.seller.agreement_signed ? 'agreements' : firstVisit?'shop':Object.hasOwn(labels,requested) ? requested : 'overview';
+  if(firstVisit)write('shop-welcome-'+me.seller.id,true);
   let content;
   if (selected === 'agreements') {
     const agreements=await api('seller/agreements');
@@ -1041,27 +1178,33 @@ async function sellerPage() {
       (pending?t('Your agreement is ready for signature.','اتفاقيتك جاهزة للتوقيع.'):me.seller.agreement_signed?t('Signed. Awaiting shop approval.','تم التوقيع. بانتظار موافقة مومتي على المتجر.'):t('Awaiting Momty review. No signature needed now.','بانتظار مراجعة مومتي. لا يلزم توقيعك حالياً.'))+
       '</p>'+button(pending?t('Review and sign','راجع الاتفاقية ووقّعها'):t('View agreements','راجع الاتفاقيات'),tabLink('/seller','agreements'),pending));
   } else if (selected === 'shop') {
-    content = panel(labels.shop,`<form data-form="shop">
+    content = panel(labels.shop,`<p>${firstVisit||pageUrl.searchParams.has("welcome")?t("Your shop is approved!","مبروك، متجرك معتمد!"):""} ${button(t("Add a product","أضف منتجاً"),tabLink("/seller","new"))}</p><form data-form="shop">
       <label class="field">${t('Shop name','اسم المتجر')}<input required name="name" minlength="2" maxlength="100" value="${html(me.seller.name)}"></label>
-      <label class="field">${t('Public shop description','وصف المتجر للزوار')}<textarea name="description" maxlength="800">${html(me.seller.description)}</textarea></label>
+      <label class="field">${t('Public shop description','وصف المتجر للزوار')}<textarea name="description" maxlength="800">${html(me.seller.description)}</textarea></label>${brandingFields(me.seller)}${contactFields(me.seller)}
       <button class="btn primary">${t('Save shop profile','احفظ ملف المتجر')}</button>
       ${button(t('View public shop','عرض صفحة المتجر'),storePath(me.seller.shop_slug))}
     </form>`);
   } else {
     const {products,orders,variants} = await api(focusedApi('seller/dashboard'));
-    if (selected === 'new') {content=productForm();}
+    if(selected==='campaigns') content=campaignPage(await api('seller/campaigns'),{products,variants});
+    else if (selected === 'new') {content=productForm();}
     else if (selected === 'listings') {
-      const edit = products.find(item => item.id === pageUrl.searchParams.get('edit') && item.state !== 'hidden');
-      content = (edit?productForm(edit):'') + panel(labels.listings,list(products.map(item => {
+      const edit = products.find(item => item.id === pageUrl.searchParams.get('edit') && item.state !== 'hidden'&&!item.archived);
+      const archived=pageUrl.searchParams.has('archive');
+      const shown=products.filter(item=>Boolean(item.archived)===archived);
+      content=(edit?productForm(edit):'')+'<label class="field">'+t('Search my products','ابحث في منتجاتي')+'<input type="search" data-listing-search></label>'+button(archived?t('Back to products','العودة للمنتجات'):t('Archived','المؤرشفة')+' ('+(products.length-shown.length)+')',tabLink('/seller','listings')+(archived?'':'&archive=1'))+
+        panel(archived?t('Archived','المؤرشفة'):labels.listings,list(shown.map(item => {
         const path = 'seller/products/' + item.id;
-        const buttons = item.state === 'hidden' ? '' : button(t('Edit product','تعديل المنتج'),tabLink('/seller','listings') + '&edit='+item.id+'#product-editor') +
-          (item.state === 'active' || item.review_state === 'pending' ? action(item.state==='active'?t('Stop selling · move to draft','أوقف البيع وانقل للمسودة'):t('Withdraw to draft','اسحب للمسودة'),path,'draft',item.review_revision)
-            : action(t('Submit for approval','أرسل للمراجعة'),path,'submit',item.review_revision));
-        return `<li id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
+        const buttons = item.state==='hidden'?'':item.archived?action(t('Restore to draft','استعادة للمسودة'),path,'restore',item.review_revision):
+          (item.state==='active'?action(item.paused?t('Resume sales','استئناف البيع'):t('Pause sales','إيقاف البيع مؤقتاً'),path,item.paused?'resume':'pause',item.review_revision):'')+
+          button(t('Edit product','تعديل المنتج'),tabLink('/seller','listings') + '&edit='+item.id+'#product-editor') +
+          (item.state === 'active' || item.review_state === 'pending' ? action(item.state==='active'?t('Move to draft','إعادة للمسودة'):t('Withdraw to draft','اسحب للمسودة'),path,'draft',item.review_revision)
+            : action(t('Submit for approval','أرسل للمراجعة'),path,'submit',item.review_revision))+action(t('Archive','أرشفة'),path,'archive',item.review_revision);
+        return `<li data-listing-name="${html(item.name_ar+' '+item.name_en)}" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
           <div class="actions">${listingStatus(item)}${buttons}</div></li>`;
       })));
     } else if (selected === 'inventory') {
-      content = panel(labels.inventory,list(products.filter(item=>item.state!=='hidden').map(item=>{
+      content = panel(labels.inventory,list(products.filter(item=>!item.archived&&item.state!=='hidden').map(item=>{
         const options=variants.filter(option=>option.product_id===item.id);
         const form=(entry,variant='')=>`<form class="inventory-form" data-form="${variant?'variant':'inventory'}" data-id="${item.id}" data-variant="${variant}" data-stock="${entry.stock}" data-price="${entry.price}" data-revision="${item.review_revision}">
           ${variant ? colorFields(entry) : `<label>${t('Stock','المخزون')}<input type="number" name="stock" min="0" max="100000" value="${entry.stock}" required></label>
@@ -1109,7 +1252,7 @@ async function sellerPage() {
       '<p class="notice">'+t('This is a calculated statement, not a payout confirmation. Momty does not transfer money from this screen. Test orders are simulations.','هذا كشف حساب محسوب وليس تأكيدًا للدفع. مومتي لا تحوّل الأموال من هذه الشاشة. الطلبات التجريبية محاكاة.')+'</p></section>';
     } else {
       content = (!products.length?panel(t('Your shop is approved','مبروك، متجرك معتمد'),button(t('Complete shop profile','أكمل ملف المتجر'),tabLink('/seller','shop'))+' '+button(t('Add your first product','أضف أول منتج'),tabLink('/seller','new'),true)):'')+metrics([
-        [t('Available listings','المنتجات المتاحة للبيع'),products.filter(item=>item.state==='active' && item.review_state==='approved' && !listingIssues(item).length).length],
+        [t('Available listings','المنتجات المتاحة للبيع'),products.filter(item=>item.state==='active' && !item.paused && item.review_state==='approved' && !listingIssues(item).length).length],
         [t('Low stock (0–5)','مخزون منخفض (٠–٥)'),products.filter(item=>item.state==='active'&&(item.available_stock ?? item.stock)<=5).length],
         [t('New order items','عناصر الطلبات الجديدة'),orders.filter(item=>item.state==='requested').length]
       ]);
@@ -1341,6 +1484,56 @@ function auditRow(item) {
     (item.order_id?'<small dir="ltr">'+html(item.target)+'</small>':'')+'</details></div></li>';
 }
 
+const campaignDate=ms=>new Intl.DateTimeFormat(lang,{timeZone:'Asia/Damascus',dateStyle:'medium',timeStyle:'short'}).format(ms);
+function campaignPage(data, dashboard) {
+  const staff=!dashboard;
+  const {rate,prices,campaigns}=data;
+  const info=rate>0?t('Standard commission','العمولة العادية')+' '+rate/100+'%':t('Set a positive standard commission before opening a campaign.','يلزم اعتماد عمولة عادية أكبر من صفر لفتح حملة.');
+  const heading=panel(t('Sales campaigns','حملات التخفيضات'),'<p>'+info+'</p><p>'+t('Damascus time. Each participating product uses its full available stock and a reduced commission.','المواعيد بتوقيت دمشق. يشمل العرض كامل المخزون المتاح للمنتج المشارك بعمولة مخفّضة.')+'</p>');
+  const create=staff&&rate>0?panel(t('New campaign','حملة جديدة'),`<form data-form="campaign">
+    <label class="field">${t('Campaign name','اسم الحملة')}<input name="title" required minlength="2" maxlength="100"></label>
+    <label class="field">${t('Starts','تبدأ')}<input name="start" type="datetime-local" required></label>
+    <label class="field">${t('Ends','تنتهي')}<input name="end" type="datetime-local" required></label>
+    <label class="field">${t('Reduced commission %','العمولة المخفضة ٪')}<input name="commission" type="number" min="0" max="${(rate-1)/100}" step=".01" required></label>
+    <label class="field">${t('Minimum discount %','أقل خصم ٪')}<input name="discount" type="number" min=".01" max="99.99" step=".01" required></label>
+    <button class="btn primary">${t('Publish and notify sellers','انشر وأبلغ البائعين')}</button></form>`):'';
+  const cards=campaigns.map(c=>{
+    const active=!c.cancelled&&c.ends_at>Date.now();
+    const state=c.cancelled?t('Cancelled','ملغاة'):!active?t('Ended','منتهية'):c.starts_at>Date.now()?t('Upcoming','قادمة'):t('Running','جارية');
+    const entries=prices.filter(x=>x.campaign_id===c.id);
+    const summary='<p><span class="status">'+state+'</span> '+campaignDate(c.starts_at)+' – '+campaignDate(c.ends_at)+'</p><p>'+t('Commission','العمولة')+' '+c.commission_bps/100+'% · '+t('Minimum discount','أقل خصم')+' '+c.discount_bps/100+'%</p>';
+    let content=entries.map(x=>'<p>'+html(x.shop)+' · '+localized(x)+' '+html(x.label)+' · '+money(x.offer_price)+(x.revision!==x.review_revision?' · '+t('Resubmit after edit','يلزم إعادة المشاركة بعد التعديل'):'')+'</p>').join('');
+    if(staff&&active) content+='<form data-form="cancel-campaign" data-id="'+html(c.id)+'"><button class="btn">'+t('End campaign','إنهاء الحملة')+'</button></form>';
+    if(!staff&&active&&rate>c.commission_bps){
+      const items=dashboard.products.filter(p=>p.state==='active'&&!p.archived&&!p.paused&&p.review_state==='approved'&&p.currency==='SYP');
+      content+=items.length?items.map(p=>{
+        const options=dashboard.variants.filter(v=>v.product_id===p.id);
+        if(!options.length)options.push({id:'',price:p.price,stock:p.stock});
+        return '<details><summary>'+localized(p)+'</summary><form data-form="offer" data-id="'+c.id+'" data-product="'+p.id+'" data-revision="'+p.review_revision+'">'+
+          options.map(v=>{
+            const current=entries.find(r=>r.product_id===p.id&&r.option_key===v.id&&r.revision===p.review_revision);
+            const max=Math.floor(v.price*(10000-c.discount_bps)/10000)/100;
+            return '<label class="field">'+html(v.label)+' · '+money(v.price)+' · '+t('Stock','المخزون')+' '+v.stock+' · '+t('Maximum offer price','أعلى سعر للعرض')+' '+money(max*100)+
+              '<input data-offer="'+html(v.id)+'" data-bps="'+c.commission_bps+'" required type="number" min=".01" max="'+max+'" step=".01" value="'+(current?current.offer_price/100:'')+'"><small></small></label>';
+          }).join('')+'<button class="btn primary">'+t('Confirm offer for this product','تأكيد العرض لهذا المنتج')+'</button></form></details>';
+      }).join(''):empty(t('No eligible published products.','لا توجد منتجات منشورة مؤهلة.'));
+    }
+    return '<section id="notice-campaign-'+html(c.id)+'">'+panel(html(c.title),summary+content)+'</section>';
+  }).join('');
+  return heading+create+(cards||empty(t('No campaigns yet.','لا توجد حملات حالياً.')));
+}
+main.addEventListener('input',event=>{
+  const input=event.target;
+  if(input.matches('[data-listing-search]')){
+    try{sessionStorage.setItem('listing-filter-'+me.seller.id,input.value);}catch{}
+    const term=normalizeSearch(input.value);
+    for(const el of main.querySelectorAll('[data-listing-name]'))el.hidden=!normalizeSearch(el.dataset.listingName).includes(term);
+  }
+  if (!input.matches('[data-offer]')) return;
+  const price=Math.round(input.valueAsNumber*100);
+  input.nextElementSibling.textContent=input.validity.valid?t('After commission','بعد العمولة')+' · '+money(price-Math.round(price*Number(input.dataset.bps)/10000)):'';
+});
+
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
@@ -1350,17 +1543,18 @@ async function adminPage() {
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
-    ...(!tour&&!deliveryDemo?{schedule:t('Seller deadlines','مُهل البائعين')}:{}),
+    ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
   if (focus) query.set('focus',focus);
-  const data=['schedule','shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
+  const data=['campaigns','schedule','shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
   const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
-  if (selected==='schedule') {
+  if(selected==='campaigns') content=campaignPage(await api('admin/campaigns'));
+  else if (selected==='schedule') {
     content=panel(labels.schedule,scheduleForm(await api('admin/schedule')));
   } else if (selected === 'readiness') {
     if(tour) return workspace(title,hint,tabs('/admin',labels,selected)+panel(labels.readiness,t('Sign in as staff to see current launch blockers.','سجّل الدخول كموظف لرؤية متطلبات الإطلاق الحالية.')));
@@ -1389,8 +1583,10 @@ async function adminPage() {
           ? action(seller.state==='suspended' ? t('Reactivate','إعادة التفعيل') : t('Approve','موافقة'),path,'approved',seller.application_revision)
           : '';
       return `<li class="moderation-item" id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small>
+        ${privateShopDetails(seller)}
         ${seller.description ? `<p class="agreement-text" dir="auto">${html(seller.description)}</p>` : ''}
         ${rejected ? `<p class="notice" dir="auto">${html(seller.application_rejection_note)}</p>` : ''}
+        ${!signedAgreement&&!pendingAgreement?'<span class="status">'+t('Not issued','لم تصدر اتفاقية')+'</span>':''}
         ${!signedAgreement && !pendingAgreement && !rejected ? button(t('Issue agreement','إصدار اتفاقية'),tabLink('/admin','agreements')+'&focus='+encodeURIComponent(seller.id)) : ''}
         ${signedAgreement ? button(t('Signed · View agreement','تم التوقيع · عرض الاتفاقية'),tabLink('/admin','agreements')+'&focus='+encodeURIComponent(signedAgreement.id)+'#notice-agreement-'+signedAgreement.id):''}
         ${pendingAgreement ? '<p>'+t('Awaiting seller signature','بانتظار توقيع البائع')+'</p>' : ''}
@@ -1507,7 +1703,7 @@ function orderDocument(id,items) {
   return '<div>'+printDocumentButton(t('Save order summary as PDF','حفظ ملخص الطلب بصيغة PDF'))+
     '<section data-document hidden><h2>'+t('Order summary','ملخص الطلب')+'</h2><bdi>'+html(id)+'</bdi><p>'+html(orderDate(first.created_at))+'</p>'+
     (first.payment_mode==='test'?'<p>'+t('Simulation','طلب تجريبي')+'</p>':'')+
-    '<ol>'+items.map(i=>'<li>'+html(i.seller)+' · '+orderLabel(i)+' '+html(i.variant_label)+' · '+money(i.unit_price*i.quantity,currency)+' · '+status(i.state)+'</li>').join('')+'</ol>'+
+    '<ol>'+items.map(i=>'<li>'+html(i.seller)+' · '+orderLabel(i)+' '+optionName(i.variant_label)+' · '+money(i.unit_price*i.quantity,currency)+' · '+status(i.state)+'</li>').join('')+'</ol>'+
     '<p>'+t('Original merchandise','قيمة المنتجات عند الطلب')+' · '+money(subtotal,currency)+'</p><p>'+t('Delivery','التوصيل')+' · '+money(fee,currency)+'</p><p>'+
     t('Original total before cancellations and returns','الإجمالي الأصلي قبل الإلغاء والإرجاع')+' · '+money(subtotal+fee,currency)+'</p><p>'+
     t('Order record only. This does not confirm payment.','ملخص للطلب فقط ولا يثبت الدفع.')+'</p></section></div>';
@@ -1556,6 +1752,8 @@ const notificationMessages = {
   admin_shipment_cancellation:['Shipment cancellation request','طلب إلغاء شحنة'],
   admin_cancellation_requested:['Cancellation request needs attention','طلب إلغاء يحتاج متابعة'],
   admin_agreement_signed:['Seller signed an agreement','البائع وقّع اتفاقية'],
+  seller_product_empty:['Out of stock. Review your inventory.','نفد مخزون منتجك. راجع الكميات.'],
+  seller_campaign_open:['A sales campaign is open. Choose your products.','حملة تخفيضات جديدة. اختر منتجاتك للمشاركة.'],
   seller_store_approved:['Your shop was approved','تمت الموافقة على متجرك'],
   seller_store_rejected:['Your shop application needs changes','طلب فتح متجرك يحتاج تعديلات'],
   seller_store_suspended:['Your shop was suspended','تم إيقاف متجرك'],
@@ -1587,13 +1785,16 @@ function notificationDestination(item) {
   const {kind,target_id:target}=item;
   const id=encodeURIComponent(target);
   const order='#notice-order-'+id;
+  if(kind==='seller_campaign_open')return tabLink('/seller','campaigns')+'#notice-campaign-'+id;
   if (kind.startsWith('buyer_')) return withLang('/orders')+'&ref='+id+order;
   if (kind==='admin_shipment_cancellation') return tabLink('/admin','shipments')+'&cancellation=1&shipment='+id;
   if (kind.startsWith('admin_order_') || kind==='admin_cancellation_requested') return tabLink('/admin','orders')+'&ref='+id+order;
   if (kind.startsWith('seller_order_') || kind.startsWith('seller_return_')) return tabLink('/seller','orders')+'&ref='+id+order;
   if (kind.startsWith('admin_product_')) return tabLink('/admin','products')+'&focus='+id+'#notice-product-'+id;
+  if(kind==='seller_product_empty')return tabLink('/seller','inventory')+'#inventory-'+id;
   if (kind.startsWith('seller_product_')) return tabLink('/seller','listings')+'&focus='+id+'#notice-product-'+id;
   if (kind.startsWith('admin_store_')) return tabLink('/admin','sellers')+'&focus='+id+'#notice-store-'+id;
+  if(kind==='seller_store_approved') return tabLink('/seller','shop')+'&welcome=1';
   if (kind.startsWith('seller_store_')) return tabLink('/seller','overview');
   if (kind.includes('_agreement_')) return tabLink(kind.startsWith('admin_')?'/admin':'/seller','agreements')+'&focus='+id+'#notice-agreement-'+id;
   return withLang(notificationPath);
@@ -1613,7 +1814,7 @@ async function notificationsPage() {
     const label=notificationMessages[item.kind]||[ 'Marketplace update','تحديث من مومتي'];
     const href=notificationDestination(item);
     return `<li class="${item.is_read?'':'unread'}"><a href="${html(href)}" data-notification="${html(item.id)}" data-unread="${!item.is_read}">
-      <strong>${t(...label)}</strong>
+      <strong>${t(...label)}${item.signed_shop?' · '+html(item.signed_shop):''}</strong>
       ${item.is_read?'':`<span class="status">${t('Unread','غير مقروء')}</span>`}
       <time>${orderDate(item.created_at)}</time></a></li>`;
   });
@@ -1671,6 +1872,10 @@ async function render() {
     }
   }
   main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  const searchInput=main.querySelector('[data-listing-search]');
+  if(searchInput&&!pageUrl.searchParams.has('focus')&&!pageUrl.searchParams.has('archive')){
+    try {searchInput.value=sessionStorage.getItem('listing-filter-'+me.seller.id)||'';searchInput.dispatchEvent(new Event('input',{bubbles:true}));} catch {}
+  }
   if (deliveryDemo) {
     const links=[[tabLink('/admin','delivery'),t('Delivery rates','أسعار التوصيل')],[withLang('/bag'),t('Checkout','جرّب الطلب')],
       [tabLink('/seller','orders'),t('Seller orders','طلبات البائع')],[tabLink('/admin','shipments'),t('Shipments','الشحنات')],
@@ -1752,6 +1957,21 @@ async function update(control, task) {
 }
 
 main.addEventListener('change',async event=>{
+  if(event.target.matches('[data-multi-photo]')){
+    const inputs=[...event.target.form.querySelectorAll('[data-photo-slot] input[type=file]')].filter(input=>input.closest('[data-photo-slot]').querySelector('[data-preview]').hidden&&!input.files.length);
+    if(event.target.files.length>inputs.length){toast(t('Not enough empty photo slots.','عدد الصور أكبر من الأماكن الفارغة.'));event.target.value='';return;}
+    [...event.target.files].forEach((file,i)=>{const data=new DataTransfer();data.items.add(file);inputs[i].files=data.files;inputs[i].dispatchEvent(new Event('change',{bubbles:true}));});
+    event.target.value='';
+    return;
+  }
+  if(event.target.matches('[data-brand]')){
+    const img=event.target.nextElementSibling;
+    if(event.target.files[0]){
+      try { img.src=await uploadedProductPhoto(event.target.files[0]); img.hidden=false; }
+      catch {event.target.value='';toast(errorText('photo_invalid'));}
+    }
+    return;
+  }
   const slot=event.target.closest('[data-photo-slot]');
   if (slot) {
     const input=slot.querySelector('input[type=file]');
@@ -1803,6 +2023,18 @@ main.addEventListener('submit', event => {
   const control = form.querySelector('button[type=submit],button:not([type])');
   update(control, async () => {
     switch (form.dataset.form) {
+      case 'campaign':
+        if(!confirm(t('Publish and notify all approved sellers?','نشر الحملة وإبلاغ جميع البائعين المعتمدين؟')))return;
+        await api('admin/campaigns','POST',{title:fields.title,start:Date.parse(fields.start+':00+03:00'),end:Date.parse(fields.end+':00+03:00'),commission:Math.round(Number(fields.commission)*100),discount:Math.round(Number(fields.discount)*100)});
+        break;
+      case 'cancel-campaign':
+        if(!confirm(t('End this campaign for all participants?','إنهاء هذه الحملة لجميع المشاركين؟')))return;
+        await api('admin/campaigns','PATCH',{id:form.dataset.id});
+        break;
+      case 'offer':
+        await api('seller/campaigns','POST',{id:form.dataset.id,product:form.dataset.product,revision:Number(form.dataset.revision),
+          prices:[...form.querySelectorAll('[data-offer]')].map(input=>({option:input.dataset.offer,price:Math.round(input.valueAsNumber*100)}))});
+        break;
       case 'bag-add': {
         await addToBag(currentProduct.id,fields.variant,Number(fields.quantity));
         const status=$('#bag-added');
@@ -1873,15 +2105,15 @@ main.addEventListener('submit', event => {
         break;
       case 'variant':
         await api('seller/products/'+form.dataset.id+'/variants'+(form.dataset.variant?'/'+form.dataset.variant:''),
-          form.dataset.variant?'PATCH':'POST',{label:fields.label,price:Math.round(Number(fields.price)*100),stock:Number(fields.stock),
+          form.dataset.variant?'PATCH':'POST',{label:optionPair(fields.label,fields.english),price:Math.round(Number(fields.price)*100),stock:Number(fields.stock),
           expected_stock:Number(form.dataset.stock),expected_price:Number(form.dataset.price),revision:Number(form.dataset.revision)});
         break;
       case 'register':
-        await api('seller/register','POST',{ name:fields.name,description:fields.description });
+        await api('seller/register','POST',{ name:fields.name,description:fields.description,...contactPayload(form,fields) });
         location.assign(tourPath(withLang('/seller')));
         return;
       case 'resubmit-shop':
-        await api('seller/application','PATCH',{name:fields.name,description:fields.description,revision:Number(form.dataset.revision)});
+        await api('seller/application','PATCH',{name:fields.name,description:fields.description,...contactPayload(form,fields),revision:Number(form.dataset.revision)});
         location.assign(withLang('/seller'));
         return;
       case 'reject-shop':
@@ -1901,7 +2133,7 @@ main.addEventListener('submit', event => {
         }
         if (!form.dataset.id) {
           fields.variants=[...form.querySelectorAll('[data-color-row]')].map(row=>({
-            label:row.querySelector('[name="color-label"]').value,
+            label:optionPair(row.querySelector('[name="color-label"]').value,row.querySelector('[name="color-english"]').value),
             price:Math.round(Number(row.querySelector('[name="color-price"]').value)*100),
             stock:Number(row.querySelector('[name="color-stock"]').value)
           }));
@@ -1926,7 +2158,14 @@ main.addEventListener('submit', event => {
           stock:Number(fields.stock),expected_stock:Number(form.dataset.stock),expected_price:Number(form.dataset.price),revision:Number(form.dataset.revision)});
         break;
       case 'shop':
-        await api('seller/shop','PATCH',fields);
+        {
+          const payload={name:fields.name,description:fields.description,...contactPayload(form,fields)};
+          for (const key of ['banner','logo']) {
+            if(fields['remove-'+key]) payload[key]='';
+            else if(fields[key]?.size) payload[key]=await uploadedProductPhoto(fields[key]);
+          }
+          await api('seller/shop','PATCH',payload);
+        }
         me = await api('me');
         break;
       case 'sign':
@@ -2003,6 +2242,14 @@ document.addEventListener('click', event => {
     for (const button of thumbnail.parentElement.children) button.setAttribute('aria-pressed',String(button===thumbnail));
     return;
   }
+  const move=event.target.closest('[data-position]');
+  if(move){
+    const slot=move.closest('[data-photo-slot]');
+    const parent=slot.parentElement;
+    if(slot.previousElementSibling)parent.insertBefore(slot,move.dataset.position==='cover'?parent.firstElementChild:slot.previousElementSibling);
+    [...parent.querySelectorAll('[data-photo-slot]')].forEach((el,i)=>el.querySelector('strong').textContent=i?t('Photo','صورة')+' '+(i+1):t('Cover photo','صورة الغلاف'));
+    move.focus();return;
+  }
   const printControl=event.target.closest('[data-print-document]');
   if(printControl){
     const page=printControl.nextElementSibling.cloneNode(true);
@@ -2061,6 +2308,16 @@ document.addEventListener('click', event => {
     add.focus();
     return;
   }
+  const spec=event.target.closest('[data-preview-specs]');
+  if(spec){
+    const f=spec.form,values=Object.fromEntries(new FormData(f)),out=f.querySelector('[data-specs]');
+    out.innerHTML=['ar','en'].map(l=>{
+      const facts=['material','size','care'].map(k=>l==='en'?values[k+'_en']||values[k]:values[k]);
+      const options=[...f.querySelectorAll('[data-color-row]')].map(row=>l==='en'&&row.querySelector('[name=color-english]').value||row.querySelector('[name=color-label]').value);
+      return '<article class="panel" lang="'+l+'" dir="'+(l==='ar'?'rtl':'ltr')+'"><h3>'+html(values['name_'+l])+'</h3><p>'+html(values['description_'+l])+'</p><p>'+[...facts,...options].filter(Boolean).map(html).join(' · ')+'</p></article>';
+    }).join('');
+    out.scrollIntoView({block:'nearest'});return;
+  }
   const draft=event.target.closest('[data-draft]');
   if (draft) {
     const form=draft.closest('form');
@@ -2118,6 +2375,7 @@ document.addEventListener('click', event => {
       await render();
       $('#reviews-title')?.scrollIntoView({block:'start'});
     } else if (control.dataset.action) {
+      if(control.dataset.state==='archive'&&!confirm(t('Archive this product? It will leave the shop. Order history is preserved.','أرشفة المنتج وإخفاؤه من المتجر؟ سيبقى سجل الطلبات محفوظاً.')))return;
       await api(control.dataset.action,'PATCH',{state:control.dataset.state,action:control.dataset.state,revision:control.hasAttribute('data-revision') ? Number(control.dataset.revision) : undefined});
       await render();
       toast(control.dataset.state==='request_cancellation'
@@ -2161,7 +2419,6 @@ async function start() {
     if ($('.notification-bell') && !notificationRoute) {
       refreshNotificationCount();
       setInterval(refreshNotificationCount,notificationArea==='admin'?15000:45000);
-      document.addEventListener('visibilitychange',refreshNotificationCount);
       document.addEventListener('visibilitychange',refreshNotificationCount);
     }
     if (location.hash.startsWith('#notice-')) {

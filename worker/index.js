@@ -2,13 +2,16 @@ import { validSchedule, workingWindows } from '../public/deadlines.js';
 import { syria, catalogFilters, listingReview } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
-const categories = ['newborn', 'feeding', 'bath'];
+const categories = ["newborn","feeding","bath","clothing","diapering","nursery","travel","car_seats","toys","safety","maternity"];
 const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
+const offerPrice=`COALESCE(
+  (SELECT MIN(COALESCE(a.offer_price,v.price)) FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=p.id AND v.stock>0),
+  (SELECT MIN(offer_price) FROM active_offers WHERE product_id=p.id),${publicPrice})`;
 const publicStock = 'COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock)';
 const cardColumns = `p.id,p.name_en,p.name_ar,p.category,p.photo,
-  ${publicPrice} AS price,${publicStock} AS stock,p.currency,s.name AS seller,s.shop_slug,
+  ${offerPrice} AS price,(SELECT MIN(base_price) FROM active_offers WHERE product_id=p.id) AS original_price,${publicStock} AS stock,p.currency,s.name AS seller,s.shop_slug,
   (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
   (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
@@ -57,7 +60,7 @@ function visible(db) {
         AND json_type(p.facts,'$.age_months')='integer'
         AND CAST(json_extract(p.facts,'$.age_months') AS INTEGER) BETWEEN 0 AND 144
       ELSE 0 END`;
-  return `p.state='active' AND p.review_state='approved' AND s.state='approved'
+  return `p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
     AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
     AND (${ready})`;
 }
@@ -114,8 +117,8 @@ function imageUrl(value) {
   return url.href;
 }
 
-async function listingPhotos(values) {
-  if (!Array.isArray(values) || values.length < 3 || values.length > 5) fail(400,'three_photos_required');
+async function listingPhotos(values, minimum=3) {
+  if (!Array.isArray(values) || values.length < minimum || values.length > 5) fail(400,'three_photos_required');
   const photos = values.map(imageUrl);
   if (new Set(photos).size !== photos.length) fail(400,'three_photos_required');
   for (const photo of photos) {
@@ -162,6 +165,20 @@ function deliveryAddress(data) {
   const name=data.name?text(data.name,2,120):undefined;
   return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone,
     ...(name?{name}:{}) };
+}
+
+function shopFields(data, seller) {
+  if (!data.contact && !data.categories) return [seller?.seller_contact||'{}',seller?.shop_categories||''];
+  const contact=deliveryAddress(data.contact);
+  if (data.contact.pickup) contact.pickup=text(data.contact.pickup,5,250);
+  if (!Array.isArray(data.categories)||!data.categories.length||!data.categories.every(c=>categories.includes(c))) fail(400,'invalid_fields');
+  return [JSON.stringify(contact),[...new Set(data.categories)].join(',')];
+}
+async function shopImage(value) {
+  if (!value) return '';
+  if (typeof value!=='string'||!value.startsWith('data:image/')) fail(400,'photo_invalid');
+  await listingPhotos([value],1);
+  return value;
 }
 
 function sellerFacts(data,photos) {
@@ -213,10 +230,11 @@ async function orderQuote(db,env,data) {
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
     const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,
-      CASE WHEN v.id IS NULL THEN p.price ELSE v.price END AS price,
+      COALESCE(a.offer_price,v.price,p.price) AS price,a.commission_bps,a.campaign_id,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
       LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
+      LEFT JOIN active_offers a ON a.product_id=p.id AND a.option_key=COALESCE(v.id,'')
       WHERE p.id=? AND ${visible(db)} AND ((CAST(? AS TEXT) IS NOT NULL AND v.id IS NOT NULL)
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
@@ -263,9 +281,9 @@ async function placeOrder(db, env, user, data) {
     VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(address),quote.mode)];
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
-      unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee,purchased_photo)
-      VALUES(?,?,?,?,?,?,?, ?, (SELECT commission_bps FROM marketplace_settings WHERE id=1),?,?,'requested',?,?)`,
-      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,variant,product.variant_label,deliveryFee,product.photo||null));
+      unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee,purchased_photo,campaign_id)
+      VALUES(?,?,?,?,?,?,?, ?, COALESCE(CAST(? AS INTEGER),(SELECT commission_bps FROM marketplace_settings WHERE id=1)),?,?,'requested',?,?,?)`,
+      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,product.commission_bps??null,variant,product.variant_label,deliveryFee,product.photo||null,product.campaign_id??null));
   }
   if (quote.mode==='cod') {
     const subtotals=new Map();
@@ -728,6 +746,55 @@ async function updateShipment(db, env, user, role, id, data) {
   return json({ok:true});
 }
 
+async function campaignRoute(db,method,data,user,staff) {
+  const settings=await statement(db,'SELECT commission_bps,updated_by FROM marketplace_settings WHERE id=1').first();
+  const rate=settings?.updated_by?settings.commission_bps:null;
+  if(method==='GET'){
+    const campaigns=await rows(db,'SELECT id,title,starts_at,ends_at,commission_bps,discount_bps,cancelled FROM campaigns ORDER BY starts_at DESC LIMIT 50');
+    const prices=await rows(db,`SELECT cp.*,p.name_en,p.name_ar,s.name AS shop,v.label,p.review_revision FROM campaign_prices cp
+      JOIN products p ON p.id=cp.product_id JOIN sellers s ON s.id=p.seller_id LEFT JOIN product_variants v ON v.id=cp.option_key
+      WHERE cp.campaign_id IN (SELECT id FROM campaigns ORDER BY starts_at DESC LIMIT 50) ${staff?'':'AND p.seller_id=?'}`,...(staff?[]:[user.id]));
+    return json({campaigns,prices,rate});
+  }
+  if(staff&&method==='POST'){
+    const start=integer(data.start,1,4102444800000),end=integer(data.end,start+60000,4102444800000);
+    if (end<=Date.now()||rate==null||rate<=0) fail(400,'campaign_terms');
+    const id=crypto.randomUUID(),title=text(data.title,2,100);
+    const commission=integer(data.commission,0,rate-1),discount=integer(data.discount,1,9999);
+    if(await statement(db,'SELECT id FROM campaigns WHERE cancelled=0 AND starts_at<? AND ends_at>?',end,start).first()) fail(409,'campaign_overlap');
+    await db.batch([
+      statement(db,'INSERT INTO campaigns(id,title,actor,starts_at,ends_at,commission_bps,discount_bps) VALUES(?,?,?,?,?,?,?)',id,title,user.email,start,end,commission,discount),
+      statement(db,`INSERT INTO notifications(id,recipient_id,kind,target_id) SELECT ?||s.id,s.id,'seller_campaign_open',? FROM sellers s
+        WHERE s.state='approved' AND EXISTS(SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)`,id+':',id)
+    ]);
+    return json({id},201);
+  }
+  if(staff&&method==='PATCH'){
+    const result=await statement(db,'UPDATE campaigns SET cancelled=1 WHERE id=? AND cancelled=0',text(data.id,36,36)).run();
+    if(!result.meta.changes) fail(409,'campaign_terms');
+    return json({ok:true});
+  }
+  if(!staff&&method==='POST'){
+    const id=text(data.id,36,36),productId=text(data.product,36,36);
+    const campaign=await statement(db,'SELECT * FROM campaigns WHERE id=? AND cancelled=0 AND ends_at>?',id,Date.now()).first();
+    if(!campaign||rate==null||campaign.commission_bps>=rate)fail(409,'campaign_terms');
+    const product=await statement(db,`SELECT id,price,review_revision FROM products WHERE id=? AND seller_id=? AND state='active' AND review_state='approved' AND paused=0 AND archived=0 AND currency='SYP'`,productId,user.id).first();
+    if(!product||product.review_revision!==data.revision)fail(409,'listing_changed');
+    const options=await rows(db,'SELECT id,price FROM product_variants WHERE product_id=?',productId);
+    if(!options.length)options.push({id:'',price:product.price});
+    if(!Array.isArray(data.prices)||data.prices.length!==options.length)fail(400,'campaign_terms');
+    const changes=options.map(option=>{
+      const price=integer(data.prices.find(p=>p?.option===option.id)?.price,1,Math.floor(option.price*(10000-campaign.discount_bps)/10000));
+      return statement(db,`INSERT INTO campaign_prices(campaign_id,product_id,option_key,base_price,offer_price,revision)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(product_id,option_key,campaign_id) DO UPDATE SET offer_price=excluded.offer_price,base_price=excluded.base_price,revision=excluded.revision`,
+        id,productId,option.id,option.price,price,product.review_revision);
+    });
+    await db.batch(changes);
+    return json({ok:true});
+  }
+  fail(405,'invalid_fields');
+}
+
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
@@ -769,24 +836,24 @@ async function api(request, env, path) {
         conditions.push(`(${ageValue})=?`);
         args.push(String(age));
       }
-      if (max!==null) { conditions.push(`p.currency='SYP' AND ${publicPrice}<=?`); args.push(max*100); }
+      if (max!==null) { conditions.push(`p.currency='SYP' AND ${offerPrice}<=?`); args.push(max*100); }
       if (onlyStock) conditions.push(`${publicStock}>0`);
       const where = conditions.length ? ' AND ' + conditions.join(' AND ') : '';
       return json(await rows(db,projection + where + ' ORDER BY p.created_at DESC,p.id LIMIT 120',...args));
     }
     const product = await statement(db, projection + ' AND p.id=?', productId).first();
     if (!product) return json({error:'not_found'},404);
-    product.variants = await rows(db,'SELECT id,label,price,stock FROM product_variants WHERE product_id=? ORDER BY label',productId);
+    product.variants = await rows(db,`SELECT v.id,v.label,COALESCE(a.offer_price,v.price) AS price,v.stock FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=? ORDER BY v.label`,productId);
     return json(product);
   }
   if (method === 'GET' && path === '/api/stores') {
-    return json(await rows(db, `SELECT shop_slug AS slug,name FROM sellers WHERE state='approved'
+    return json(await rows(db, `SELECT shop_slug AS slug,name,banner,logo FROM sellers WHERE state='approved'
       AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
       ORDER BY name LIMIT 120`));
   }
   const shopSlug = path.match(/^\/api\/stores\/([a-f0-9]{32})$/)?.[1];
   if (method === 'GET' && shopSlug) {
-    const store = await statement(db, `SELECT name,description,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'
+    const store = await statement(db, `SELECT name,description,banner,logo,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'
       AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)`,shopSlug).first();
     if (!store) fail(404, 'not_found');
     const products = await rows(db, `SELECT ${catalogColumns(request)} FROM products p JOIN sellers s ON s.id=p.seller_id
@@ -804,7 +871,7 @@ async function api(request, env, path) {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > (path.startsWith('/api/seller/products') ? 1130000 : 235000)) fail(413, 'invalid_fields');
+    if (body.length > (path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 1130000 : 235000)) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -825,8 +892,10 @@ async function api(request, env, path) {
       const count = await statement(db,`SELECT COUNT(*) AS unread ${join} WHERE ${scope} AND r.notification_id IS NULL`,...params).first();
       if (query.get('count')==='1') return json(count);
       const page = integer(Number(query.get('page')||1),1,1000);
-      const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read
-        ${join} WHERE ${scope} ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET ?`,...params,(page-1)*30);
+      const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read,
+        s.name AS signed_shop,s.id AS signed_seller
+        ${join} LEFT JOIN seller_agreements a ON n.kind='admin_agreement_signed' AND a.id=n.target_id
+        LEFT JOIN sellers s ON s.id=a.seller_id WHERE ${scope} ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET ?`,...params,(page-1)*30);
       return json({...count,items:feed.slice(0,30),has_next:feed.length>30});
     }
     if (method === 'PATCH') {
@@ -843,6 +912,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
     if (path==='/api/admin/schedule') {
       if (method==='GET') {
         const latest=(await scheduleHistory(db,true))[0]?.settings;
@@ -1202,7 +1272,7 @@ async function api(request, env, path) {
     } else fail(400,'invalid_fields');
     return json({ok:true});
   }
-  const seller = await statement(db, `SELECT id,name,state,shop_slug,description,application_revision,application_rejection_note,
+  const seller = await statement(db, `SELECT id,name,state,shop_slug,description,seller_contact,shop_categories,banner,logo,application_revision,application_rejection_note,
     EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS agreement_signed
     FROM sellers WHERE id=?`, user.id).first();
   if (method === 'GET' && path === '/api/seller/finance') {
@@ -1222,14 +1292,14 @@ async function api(request, env, path) {
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
-    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description).run();
+    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description,seller_contact,shop_categories) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description,...shopFields(data)).run();
     if (!result.meta.changes) fail(409, 'store_exists');
     return json({ ok: true }, 201);
   }
   if (method==='PATCH' && path==='/api/seller/application') {
-    const result = await statement(db,`UPDATE sellers SET name=?,description=?,application_revision=application_revision+1,
+    const result = await statement(db,`UPDATE sellers SET name=?,description=?,seller_contact=?,shop_categories=?,application_revision=application_revision+1,
       application_rejection_note=NULL,moderation_actor=NULL WHERE id=? AND state='pending'
-      AND application_rejection_note IS NOT NULL AND application_revision=?`,text(data.name,2,100),text(data.description,10,800),
+      AND application_rejection_note IS NOT NULL AND application_revision=?`,text(data.name,2,100),text(data.description,10,800),...shopFields(data,seller),
       user.id,integer(data.revision,1,2147483647)).run();
     if (!result.meta.changes) fail(409,'seller_application_changed');
     return json({ok:true});
@@ -1268,7 +1338,7 @@ async function api(request, env, path) {
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
     if (!seller.agreement_signed) fail(403,'agreement_required');
     const [products, orders, variants] = await Promise.all([
-      rows(db, `SELECT p.*,${publicStock} AS available_stock,${publicPrice} AS available_price FROM products p WHERE p.seller_id=? ORDER BY CASE WHEN p.id=? THEN 0 ELSE 1 END,p.created_at DESC LIMIT 150`,user.id,focus),
+      rows(db, `SELECT p.*,${publicStock} AS available_stock,${publicPrice} AS available_price FROM products p WHERE p.seller_id=? ORDER BY CASE WHEN p.id=? THEN 0 ELSE 1 END,p.created_at DESC`,user.id,focus),
       rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
       rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);
@@ -1276,9 +1346,10 @@ async function api(request, env, path) {
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
   if (!seller.agreement_signed) fail(403,'agreement_required');
+  if(path==='/api/seller/campaigns') return campaignRoute(db,method,data,user,false);
   if (path === '/api/seller/shop' && method === 'PATCH') {
-    const result = await statement(db,"UPDATE sellers SET name=?,description=? WHERE id=? AND state='approved'",
-      text(data.name,2,100), typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields'), user.id).run();
+    const result = await statement(db,"UPDATE sellers SET name=?,description=?,seller_contact=?,shop_categories=?,banner=COALESCE(?,banner),logo=COALESCE(?,logo) WHERE id=? AND state='approved'",
+      text(data.name,2,100), typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields'), ...shopFields(data,seller),data.banner===undefined?null:await shopImage(data.banner),data.logo===undefined?null:await shopImage(data.logo),user.id).run();
     if (!result.meta.changes) fail(403,'store_approval_required');
     return json({ok:true});
   }
@@ -1303,9 +1374,20 @@ async function api(request, env, path) {
   }
   const sellerProduct = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)$/i)?.[1];
   const variantPath = path.match(/^\/api\/seller\/products\/([a-f0-9-]+)\/variants(?:\/([a-f0-9-]+))?$/i);
-  const enabled = "seller_id=? AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
+  const enabled = "seller_id=? AND archived=0 AND state<>'hidden' AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved')";
   if (sellerProduct && method === 'PATCH') {
     const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
+    if(['pause','resume','archive','restore'].includes(data.state)){
+      const [set,guard]={
+        pause:['paused=1',"state='active' AND paused=0 AND archived=0"],
+        resume:['paused=0',"state='active' AND review_state='approved' AND paused=1 AND archived=0"],
+        archive:["archived=1,paused=0,state='draft',review_state='draft',review_revision=review_revision+1",'archived=0'],
+        restore:['archived=0,review_revision=review_revision+1','archived=1']
+      }[data.state];
+      const changed=await statement(db,`UPDATE products SET ${set} WHERE id=? AND seller_id=? AND review_revision=? AND state<>'hidden' AND ${guard}`,sellerProduct,user.id,revision).run();
+      if(!changed.meta.changes) fail(409,'listing_changed');
+      return json({ok:true});
+    }
     const current=await statement(db,`SELECT facts,name_en,name_ar,description_en,description_ar FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
     if (!current) fail(409,'listing_changed');
     const scope=`WHERE id=? AND ${enabled} AND review_revision=?`;
@@ -1316,9 +1398,13 @@ async function api(request, env, path) {
       requireListingFacts(current.facts,current.description_en+' '+current.description_ar);
       result = await statement(db,`UPDATE products SET ${pendingReview} ${scope} AND state='draft' AND review_state<>'pending'`,...args).run();
     } else if (data.state === 'draft') {
-      result = await statement(db,`UPDATE products SET state='draft',review_state='draft',review_revision=review_revision+1,review_note='' ${scope}`,...args).run();
+      result = await statement(db,`UPDATE products SET paused=0,state='draft',review_state='draft',review_revision=review_revision+1,review_note='' ${scope}`,...args).run();
     } else {
       const expected=[integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)];
+      if(data.inventory===true && data.price===expected[1]){
+        const saved=await statement(db,`UPDATE products SET stock=? ${scope} AND stock=? AND price=? AND state='active' AND review_state='approved'`,integer(data.stock,0,100000),...args,...expected).run();
+        if(saved.meta.changes) return json({ok:true});
+      }
       if (data.inventory === true) {
         await listingPhotos(savedPhotos(current.facts));
         result = await statement(db,`UPDATE products SET price=?,stock=?,${pendingReview} ${scope} AND stock=? AND price=?`,
@@ -1345,6 +1431,12 @@ async function api(request, env, path) {
     const expected=variantId
       ? [integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)]
       : [];
+    if(variantId && price===expected[1] && current.state==='active' && current.review_state==='approved'){
+      const saved=await statement(db,`UPDATE product_variants SET stock=? WHERE id=? AND product_id=? AND stock=? AND price=? AND label=?
+        AND EXISTS(SELECT 1 FROM products WHERE id=? AND ${enabled} AND state='active' AND review_revision=?)`,
+        stock,variantId,id,...expected,label,id,user.id,revision).run();
+      if(saved.meta.changes)return json({ok:true});
+    }
     const variantGuard=variantId
       ? " AND EXISTS (SELECT 1 FROM product_variants WHERE id=? AND product_id=products.id AND stock=? AND price=?)"
       : "";

@@ -13,7 +13,7 @@ CREATE TABLE products (
   name_ar TEXT NOT NULL,
   description_en TEXT NOT NULL,
   description_ar TEXT NOT NULL,
-  category TEXT NOT NULL CHECK (category IN ('newborn','feeding','bath')),
+  category TEXT NOT NULL CHECK (category IN ('newborn','feeding','bath','clothing','diapering','nursery','travel','car_seats','toys','safety','maternity')),
   photo TEXT NOT NULL,
   price INTEGER NOT NULL CHECK (price > 0),
   stock INTEGER NOT NULL CHECK (stock >= 0),
