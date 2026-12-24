@@ -6,6 +6,19 @@ import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
+// Supabase can fall back to the production site root instead of /login.
+// Keep recovery credentials in memory only, never in history or outbound links.
+const callback = new URLSearchParams(location.hash.slice(1));
+const callbackType = callback.get('type');
+const callbackFailed = callback.has('error') || callback.has('error_code');
+const callbackSuccess = ['signup','recovery'].includes(callbackType) && callback.has('access_token') && !callbackFailed;
+const recoveryToken = callbackSuccess && callbackType==='recovery' ? callback.get('access_token') : null;
+const productionAlias = location.hostname==='momtyai-platform-momtyai3-5302.vercel.app';
+const loginOrigin = productionAlias ? 'https://momtyai-platform.vercel.app' : '';
+if (callbackSuccess || callbackFailed) {
+  history.replaceState(null,'','/login');
+  if (productionAlias && !recoveryToken) location.replace(loginOrigin+'/login?notice='+(callbackFailed?'expired':'confirmed'));
+}
 const pageUrl = new URL(location.href);
 const publicDemos = document.querySelector('meta[name="momty-demos"]')?.content==='true';
 const hostedPilot=document.querySelector('meta[name="momty-pilot"]')?.content==='true';
@@ -499,8 +512,7 @@ async function loginPage(signup = false) {
     panel(t('Verify your email','تحقّق من بريدك الإلكتروني'),`<form data-form="verify-auth" data-token="${html(token)}"><button class="btn primary">${t('Confirm sign-in','أكّد تسجيل الدخول')}</button></form>`));
   if(hostedPilot) return workspace(title,t('Use an individually issued, one-time pilot sign-in link.','استخدم رابط تسجيل الدخول التجريبي المخصص لمرة واحدة.'),panel(t('Private pilot access','وصول تجريبي خاص'),t('Real email and password registration is disabled in this preview.','التسجيل الحقيقي بالبريد الإلكتروني وكلمة المرور معطّل في هذه النسخة.')));
   const recovery = pageUrl.searchParams.has('recover');
-  const fragment = new URLSearchParams(location.hash.slice(1));
-  const recoveryToken = fragment.get('type')==='recovery' ? fragment.get('access_token') : null;
+
   const link = signup ? '/login' : '/signup';
   const authLink = link+'?lang='+lang+'&next='+encodeURIComponent(destination);
   const form = recoveryToken ? `<form data-form="password-reset"><label class="field">${t('New password','كلمة مرور جديدة')}<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label><label class="field">${t('Confirm password','أكّد كلمة المرور')}<input name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label><button class="btn primary">${t('Reset password','إعادة تعيين كلمة المرور')}</button></form>` :
@@ -518,7 +530,11 @@ async function loginPage(signup = false) {
   const google = opts.google ? button(t('Continue with Google','المتابعة بحساب Google'),'/api/auth/google?next='+encodeURIComponent(destination)) : '';
   const legacy = opts.legacy ? button(t('Use existing ChatGPT access','استخدم دخول ChatGPT الحالي'),signin(destination),false,'target="_top"') : '';
   const error = pageUrl.searchParams.has('auth_error') ? '<p class="notice">'+t('Google sign-in did not finish. Try again or use your email.','لم يكتمل تسجيل الدخول بحساب Google. حاول مجددًا أو استخدم بريدك.')+'</p>' : '';
-  const verification = fragment.get('type')==='signup' ? '<p class="notice">'+t('Email confirmation returned. Sign in with your password.','تم تأكيد البريد. سجّل الدخول بكلمة المرور.')+'</p>' : '';
+  const notice=pageUrl.searchParams.get('notice');
+  const verification = callbackFailed || notice==='expired'
+    ? '<p class="notice">'+t('This link is invalid or expired. Request a new email.','الرابط غير صالح أو انتهت صلاحيته. اطلب رسالة جديدة.')+'</p>'
+    : notice==='reset' ? '<p class="notice">'+t('Password updated. Sign in with your new password.','تم تغيير كلمة المرور. سجّل الدخول بكلمة المرور الجديدة.')+'</p>'
+    : (callbackSuccess && callbackType==='signup') || notice==='confirmed' ? '<p class="notice">'+t('Email confirmation returned. Sign in with your password.','تم تأكيد البريد. سجّل الدخول بكلمة المرور.')+'</p>' : '';
   const intro = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة')
     : workspacePath === '/seller' ? t('Seller center','مركز البائع') : t('Welcome to Momty','أهلاً بك في مومتي');
   const accountLinks = signup
@@ -1884,10 +1900,10 @@ main.addEventListener('submit', event => {
       case 'password-reset': {
         const kind=form.dataset.form.slice('password-'.length);
         if(fields.confirm!==undefined && fields.confirm!==fields.password){toast(t('Passwords do not match.','كلمتا المرور غير متطابقتين.'));return;}
-        const token=kind==='reset'?new URLSearchParams(location.hash.slice(1)).get('access_token'):undefined;
+        const token=kind==='reset'?recoveryToken:undefined;
         const result=await api('auth/password/'+kind,'POST',{email:fields.email,password:fields.password,next:form.dataset.next,token});
         if(kind==='login'){location.replace(result.next);return;}
-        if(kind==='reset'){history.replaceState(null,'','/login');location.replace('/login');return;}
+        if(kind==='reset'){location.replace(loginOrigin+'/login?notice=reset');return;}
         const message=kind==='signup'?t('Check your inbox to confirm your address. Then return to Momty and sign in with your password.','تحقّق من بريدك لتأكيد عنوانك ثم عد إلى مومتي وسجّل الدخول بكلمة المرور.'):t('If your account exists, check your inbox for recovery instructions.','إذا كان حسابك موجودًا، تحقّق من بريدك لتعليمات الاستعادة.');
         form.replaceWith(Object.assign(document.createElement('p'),{className:'notice',textContent:message}));return;
       }
