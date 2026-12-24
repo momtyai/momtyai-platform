@@ -259,6 +259,7 @@ function shell() {
     <button class="icon-btn" aria-label="${t('Search','بحث')}">${icon('search')}</button>
   </form>`;
   footer.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
+    ${helpLink()}
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
     <a href="/orders">${t('My orders','طلباتي')}</a>
     <a href="${me.seller?'/seller':'/seller/signup'}">${me.seller?t('Seller center','مركز البائع'):t('Sell on Momty','بِع على مومتي')}</a>
@@ -446,6 +447,7 @@ function details(product) {
     ${product.demo?'':`<div class="actions favorite-action">${favoriteButton(product)}${!tour?`<a class="link" href="#reviews">${ratingSummary(product)}</a>`:''}</div>`}
     ${product.demo?'':`<p class="notice">${me.checkoutPaused ? errorText('checkout_paused') : me.cashOnDelivery ? t('Damascus and Rif Dimashq. Each shop has a separate delivery fee.','دمشق وريف دمشق. لكل متجر أجرة توصيل مستقلة.') : t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
     ${product.demo?'':'<details><summary>'+t('Who pays for returns?','مين بيتحمّل أجرة الإرجاع؟')+'</summary><p>'+returnPolicy()+'</p></details>'}
+    ${product.demo?'':helpLink()}
     <section class="product-description" aria-labelledby="description-heading">
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
       <p class="description">${localized(product,'description')}</p>
@@ -750,6 +752,21 @@ let checkoutAddress=null;
 const bagKey=item=>item.id+':'+(item.variant||'');
 const bagPayload=()=>bag.map(({id,variant,quantity,price})=>({id,variant,quantity,price}));
 
+const helpLink = () => '<a class="link" href="'+withLang('/help')+'">'+t('Delivery, returns and support','التوصيل والإرجاع والدعم')+'</a>';
+async function helpPage() {
+  let contact={}, failed=false;
+  if (!tour && !deliveryDemo) {
+    try { contact=await api('support'); } catch { failed=true; }
+  }
+  const links=[];
+  if(contact.email) links.push('<a class="link" dir="ltr" href="mailto:'+html(contact.email)+'">'+html(contact.email)+'</a>');
+  if(contact.whatsapp) links.push('<a class="link" href="https://wa.me/'+html(contact.whatsapp.slice(1))+'">'+t('WhatsApp','واتساب')+'</a>');
+  return workspace(t('Shopping help','دليل التسوّق'),me.checkoutPaused?errorText('checkout_paused'):t('Keep your order number handy.','احتفظ برقم طلبك.'),
+    panel(t('Delivery and payment','التوصيل والدفع'),t('Our initial delivery area is Damascus and Rif Dimashq. Each shop ships separately. Check delivery fees and the total before confirming. Pay on delivery.','نطاق التوصيل الأولي هو دمشق وريف دمشق. لكل متجر شحنة وأجرة توصيل مستقلة. راجع الأجور والمجموع قبل التأكيد. الدفع عند الاستلام.'))+
+    panel(t('Orders and returns','الطلبات والإرجاع'),'<p>'+t('Open My orders to check each shipment. After delivery, select the item and request a return.','افتح طلباتي لمتابعة كل شحنة. بعد التسليم اختر المنتج واطلب إرجاعه.')+'</p><p>'+returnPolicy()+'</p>'+button(t('My orders','طلباتي'),withLang('/orders')))+
+    panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):links.length?'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p><div class="actions">'+links.join(' ')+'</div>':t('Support contact details have not been published yet.','لم تُنشر بيانات التواصل مع الدعم بعد.')));
+}
+
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
@@ -782,7 +799,7 @@ function bagPage() {
     <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
-    '<div class="panel">'+lines+(bag.length?`<p><b>${t('Items','المنتجات')} · ${money(total)}</b></p>${checkout}${confirmation}`
+    '<div class="panel">'+helpLink()+lines+(bag.length?`<p><b>${t('Items','المنتجات')} · ${money(total)}</b></p>${checkout}${confirmation}`
       :button(t('Browse products','تصفّح المنتجات'),'/shop',true))+'</div>');
 }
 
@@ -1287,6 +1304,7 @@ async function adminPage() {
     if(tour) return workspace(title,hint,tabs('/admin',labels,selected)+panel(labels.readiness,t('Sign in as staff to see current launch blockers.','سجّل الدخول كموظف لرؤية متطلبات الإطلاق الحالية.')));
     const ready=await api('admin/readiness');
     const checks=[
+      [Boolean(ready.support?.email||ready.support?.whatsapp),t('Customer support','دعم العملاء'),[ready.support?.email,ready.support?.whatsapp].filter(Boolean).join(' · ')||t('Set a support email or WhatsApp number before launch.','أدخل بريد الدعم أو رقم واتساب قبل الإطلاق.'),null],
       [ready.counts.signed_sellers>=2,t('Two approved shops with active signed agreements','متجران معتمدان باتفاقيات موقعة'),ready.counts.signed_sellers, 'agreements'],
       [ready.counts.buyable_sellers>=2,t('In-stock approved listings from two shops','منتجات معتمدة ومتوفرة من متجرين'),ready.counts.buyable_products, 'products'],
       [ready.rates.damascus!=null&&ready.rates.rif!=null,t('Confirmed Damascus and Rif Dimashq rates','رسوم دمشق وريف دمشق المؤكدة'),(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
@@ -1295,7 +1313,7 @@ async function adminPage() {
       [ready.settlementVerified,t('Return fees, payout and carrier reconciliation signed off','تم اعتماد رسوم الإرجاع والتسوية ومستحقات البائعين'),t('Sign-off pending','بانتظار الاعتماد'),'finance']
     ];
     content=panel(labels.readiness,`<p class="notice">${ready.checkoutPaused ? t('Orders are paused pending verified Joud integration.','الطلبات متوقفة حتى التحقق من الربط مع جود.') : ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
-      list(checks.map(([ok,label,detail,tab])=>`<li><div><strong>${html(label)}</strong><small>${html(detail)}</small><small>${ok?t('Configured','تم الإعداد'):t('Action required','إجراء مطلوب')}</small></div>${button(t('Review','مراجعة'),tabLink('/admin',tab))}</li>`)))+
+      list(checks.map(([ok,label,detail,tab])=>`<li><div><strong>${html(label)}</strong><small>${html(detail)}</small><small>${ok?t('Configured','تم الإعداد'):t('Action required','إجراء مطلوب')}</small></div>${tab?button(t('Review','مراجعة'),tabLink('/admin',tab)):helpLink()}</li>`)))+
       metrics([[t('COD orders','طلبات الدفع عند الاستلام'),ready.counts.cod_orders],[t('Unconfirmed collections','تحصيلات غير مؤكدة'),ready.counts.unconfirmed_collections]]);
   } else if (selected === 'sellers') {
     const queue = sellers.length ? list(sellers.map(seller => {
@@ -1540,6 +1558,7 @@ async function render() {
   ].map(([role,path,title,copy])=>`<a class="panel account-tile" href="${path}?tour=${role}&lang=${lang}" data-exit-tour><h2>${title}</h2><p>${copy}</p><span class="link">${t('Explore','استكشف')} →</span></a>`).join('')+'</div>');
   else if (route === '/') content = home();
   else if (route === '/shop') content = shop();
+  else if (route === '/help') content = await helpPage();
   else if (route === '/bag') content = bagPage();
   else if (route === '/stores') content = await storesPage();
   else if (route.startsWith('/store/')) {

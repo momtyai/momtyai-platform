@@ -175,6 +175,14 @@ const deliveryRateColumns=new Map([['Damascus','delivery_damascus_syp'],['Rif Di
 
 // Live bookings are blocked until the verified carrier adapter is wired in.
 // The isolated pilot continues to use its simulated carrier.
+function supportContact(env) {
+  const email=String(env.MOMTY_SUPPORT_EMAIL||'').trim();
+  const phone=String(env.MOMTY_SUPPORT_WHATSAPP||'').trim();
+  return {
+    email:email.length<=254 && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)?email:null,
+    whatsapp:/^\+[1-9]\d{7,14}$/.test(phone)?phone:null
+  };
+}
 const checkoutPaused = env => env.VERCEL_ENV === 'production';
 
 async function orderQuote(db,env,data) {
@@ -783,6 +791,7 @@ async function api(request, env, path) {
       WHERE ${visible(db)} AND s.shop_slug=? ORDER BY p.created_at DESC LIMIT 120`,shopSlug);
     return json({ store, products });
   }
+  if (method==='GET' && path==='/api/support') return json(supportContact(env));
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if (method === 'GET' && path === '/api/me' && !user) return json(checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
@@ -859,7 +868,7 @@ async function api(request, env, path) {
         (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
         (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
       const rates={damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
-      return json({counts,rates,commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
+      return json({counts,rates,support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
         checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false});
@@ -1390,7 +1399,7 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;

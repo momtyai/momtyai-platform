@@ -97,6 +97,15 @@ const product = {
   material:'Cotton',size:'One size',care:'Machine wash cold',age_months:6,category:'feeding',price:19500,stock:2
 };
 
+test('support shows only valid public contacts and matches staff readiness',async()=>{
+  const request=await setup({env:{MOMTY_SUPPORT_EMAIL:' help@example.org ',MOMTY_SUPPORT_WHATSAPP:'+963911111111'}});
+  const contact={email:'help@example.org',whatsapp:'+963911111111'};
+  assert.deepEqual(await request('support'),[200,contact]);
+  assert.deepEqual((await request('admin/readiness','GET',admin))[1].support,contact);
+  const invalid=await setup({env:{MOMTY_SUPPORT_EMAIL:'x@y.org?bcc=evil',MOMTY_SUPPORT_WHATSAPP:'javascript:1'}});
+  assert.deepEqual(await invalid('support'),[200,{email:null,whatsapp:null}]);
+});
+
 test('live checkout stays closed for both request and COD until Joud is integrated',async()=>{
   for (const mode of ['request','cod']) {
     const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:mode}});
