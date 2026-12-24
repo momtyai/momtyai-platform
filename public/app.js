@@ -1069,7 +1069,7 @@ async function sellerPage() {
     } else if (selected === 'finance') {
       const statement=await api('seller/finance');
       const totals=statement.totals;
-      content=metrics([
+      content=settlementNote()+balanceReview(statement)+metrics([
         [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
         [t('Net refunds to buyers','صافي المبالغ المعادة للمشترين'),money(totals.refunds-(totals.buyerReturnFees||0),'SYP')],
       [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
@@ -1295,6 +1295,39 @@ async function shipmentAdminPage() {
     })));
 }
 
+function balanceReview(statement) {
+  const {totals,items=[]}=statement;
+  const open=items.filter(item=>item.return_state==='requested').length;
+  const flags=[
+    totals.sellerNet<0 && t('Negative balance. The treatment is pending review.','رصيد سالب. آلية المعالجة بانتظار قرار.'),
+    open && t('Unresolved returns','مرتجعات غير محسومة')+' · '+open,
+    totals.unconfirmedCollections && t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد')+' · '+totals.unconfirmedCollections,
+    totals.cashShortfall && t('Collection shortfall','نقص التحصيل')+' · '+money(totals.cashShortfall)
+  ].filter(Boolean);
+  return flags.length?'<ul class="notice">'+flags.map(message=>'<li>'+message+'</li>').join('')+'</ul>':'';
+}
+function settlementNote() {
+  return '<p class="notice">'+t('Thursday payouts follow collection confirmation and return reconciliation. These cumulative estimates do not subtract previous payouts.','الصرف يوم الخميس بعد تأكيد التحصيل وتسوية الإرجاعات. الأرقام تقديرية وتراكمية ولا تخصم الدفعات السابقة.')+'</p>';
+}
+
+function auditRow(item) {
+  const kinds={seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
+    cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
+    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع']};
+  const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
+    pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع']};
+  const kind=Object.hasOwn(kinds,item.kind)?t(...kinds[item.kind]):html(item.kind);
+  let decision=Object.hasOwn(decisions,item.decision)?t(...decisions[item.decision]):html(item.decision);
+  if(item.kind==='cod_return_received') decision=t('Return fee','أجرة الإرجاع')+' · '+money(Number(item.decision));
+  if(item.kind==='cancellation_support') decision=t('Requested','تم الطلب');
+  const name=t(item.name_en,item.name_ar)||item.name_ar||item.name_en;
+  const label=[item.shop_name,name,item.order_id?'#'+item.order_id.slice(0,8):''].filter(Boolean).map(html).join(' · ');
+  const note=item.kind==='seller_schedule'?'':html(item.note||'');
+  return '<li><div><strong>'+kind+' · '+decision+'</strong><small dir="auto">'+label+'</small><small>'+html(item.actor)+' · '+html(orderDate(item.created_at))+'</small>'+
+    (note?'<p dir="auto">'+note+'</p>':'')+'<details><summary>'+t('Reference','المرجع')+'</summary><small dir="ltr">'+html(item.order_id||item.target)+'</small>'+
+    (item.order_id?'<small dir="ltr">'+html(item.target)+'</small>':'')+'</details></div></li>';
+}
+
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
@@ -1398,7 +1431,7 @@ async function adminPage() {
     const totals=statement.totals;
     const warnings=(!statement.commissionConfigured?'<p class="notice">'+t('Commission is pending. Confirm the rate with merchants before accepting orders.','العمولة قيد الاتفاق. اعتمد النسبة مع البائعين قبل استقبال الطلبات.')+'</p>':'')+
       (statement.deliveryRates.damascus==null||statement.deliveryRates.rif==null?'<p class="notice">'+t('Delivery rates are incomplete. Configure the supported governorates before enabling cash-on-delivery checkout.','أسعار التوصيل غير مكتملة. اضبط المحافظات المدعومة قبل تفعيل الدفع عند الاستلام.')+'</p>':'');
-    content=warnings+metrics([
+    content=warnings+settlementNote()+metrics([
       [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
       [t('Net refunds to buyers','صافي المبالغ المعادة للمشترين'),money(totals.refunds-(totals.buyerReturnFees||0),'SYP')],
       [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
@@ -1414,7 +1447,7 @@ async function adminPage() {
       <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(seller.totals.refunds,'SYP')}</small>
       <small>${t('Commission','العمولة')} · ${money(seller.totals.commission,'SYP')} · ${t('Estimated net','الصافي التقديري')} · ${money(seller.totals.sellerNet,'SYP')}</small>
       <small>${t('Delivery fees','رسوم التوصيل')} · ${money(seller.totals.deliveryFees,'SYP')} · ${t('Cash collected','النقد المحصّل')} · ${money(seller.totals.cashCollected,'SYP')}</small>
-      ${seller.totals.cashShortfall?'<p class="notice">'+t('Collection shortfall','نقص التحصيل')+' · '+money(seller.totals.cashShortfall,'SYP')+'</p>':''}
+      ${balanceReview(seller)}
       <small>${seller.totals.pendingOrderItems} ${t('open financial order items','عناصر مالية مفتوحة')} · ${seller.totals.unconfirmedCollections} ${t('delivery collections unconfirmed','تحصيلات تسليم غير مؤكدة')}</small>
       </div></li>`)):empty(t('No COD or simulated transactions to reconcile yet.','لا توجد معاملات دفع عند الاستلام أو تجريبية لتسويتها بعد.')))+
       '<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
@@ -1427,8 +1460,7 @@ async function adminPage() {
     </form>` : empty(t('Seller applications will appear here and can be sent agreements.','تظهر هنا طلبات البائعين لإرسال الاتفاقيات إليهم.'))) +
       panel(t('Signature records','سجل التوقيعات'),agreementsList(agreements,true));
   } else if (selected === 'audit') {
-    content=panel(labels.audit,list(audit.map(item=>`<li><div><strong>${item.kind==='seller' ? t('Seller application','طلب البائع') : item.kind==='product' ? t('Product','منتج') : html(item.kind)} · ${Object.hasOwn(states,item.decision) ? t(...states[item.decision]) : html(item.decision)}</strong>
-      <small>${html(item.actor)} · ${html(item.created_at)}</small><small>${html(item.target)} ${html(item.note)}</small></div></li>`)));
+    content=panel(labels.audit,'<p>'+t('Latest 100 decisions','آخر ١٠٠ قرار')+'</p>'+list(audit.map(auditRow)));
   } else if (selected === 'commission') {
     content = panel(labels.commission,`<p>${t('The rate applies to new order items. Totals use each item’s saved rate.','تُطبّق النسبة على عناصر الطلبات الجديدة ويُحسب الإجمالي بحسب النسبة المحفوظة لكل عنصر.')}</p>
       <form data-form="commission"><label class="field">${t('Commission %','نسبة العمولة %')}<input required type="number" name="rate" min="0" max="100" step=".01" value="${commission.updated_at || commission.commission_bps ? commission.commission_bps/100 : ''}"></label>

@@ -72,6 +72,7 @@ async function setup(options = {}) {
   const db = postgres ? await postgresFixture() : sqliteFixture();
   await options.seed?.(db);
   const env = { DB:db,MOMTY_ADMIN_EMAIL:admin[1], ...options.env };
+  options.captureEnv?.(env);
   return async (path, method='GET', user, body, requestOrigin=origin, session) => {
     const headers = { origin:requestOrigin };
     if (session) headers.cookie = session;
@@ -658,7 +659,8 @@ test('Momty verified email session is single-use and revocable', async () => {
 });
 
 test('Syria pilot completes a two-seller order, preserves variant stock and reconciles a return',async()=>{
-  const request=await setup({env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500',MOMTY_PILOT_GOVERNORATE:'Damascus'}});
+  let runtime;
+  const request=await setup({captureEnv:value=>{runtime=value},env:{MOMTY_CHECKOUT_MODE:'test',MOMTY_PILOT_SHIPPING_SYP:'500',MOMTY_PILOT_GOVERNORATE:'Damascus'}});
   const listingIds=[];
   for (const account of [seller,other]) {
     assert.equal((await request('seller/register','POST',account,{name:account[0]+' pilot shop'}))[0],201);
@@ -747,6 +749,13 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(reconciliation.totals.sellerNet,22500);
   assert.equal((await request('admin/finance','GET',buyer))[0],403);
 
+  const event=dashboard.audit.find(row=>row.target===a.id&&row.decision==='return_approved');
+  assert.ok(event.shop_name&&event.name_ar&&event.order_id);
+  runtime.VERCEL_ENV='production';
+  assert.equal((await request('admin/finance','GET',admin))[1].totals.gross,0);
+  assert.equal((await request('seller/finance','GET',seller))[1].items.length,0);
+  assert.equal((await request('admin','GET',admin))[1].totals.commission,0);
+  delete runtime.VERCEL_ENV;
   const lastStock=[{...items[1],quantity:2}];
   const results=await Promise.all([
     request('orders','POST',buyer,{...data,id:crypto.randomUUID(),items:lastStock,delivery:50000}),

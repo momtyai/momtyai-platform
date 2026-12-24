@@ -183,6 +183,8 @@ function supportContact(env) {
     whatsapp:/^\+[1-9]\d{7,14}$/.test(phone)?phone:null
   };
 }
+// Historical simulations must never contribute to production reconciliation.
+const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode<>'test'" : '';
 const checkoutPaused = env => env.VERCEL_ENV === 'production';
 
 async function orderQuote(db,env,data) {
@@ -877,10 +879,10 @@ async function api(request, env, path) {
       const [items,shipments,settings]=await Promise.all([
         rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,
           i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at,
-          s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
+          s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE 1=1${financeScope(env)}
           ORDER BY o.created_at DESC`),
         rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
-          FROM shipments sh JOIN sellers s ON s.id=sh.seller_id ORDER BY sh.updated_at DESC`),
+          FROM shipments sh JOIN sellers s ON s.id=sh.seller_id JOIN orders o ON o.id=sh.order_id WHERE 1=1${financeScope(env)} ORDER BY sh.updated_at DESC`),
         statement(db,'SELECT commission_bps,updated_by,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first()
       ]);
       return json({...adminFinancialReconciliation(items,shipments),
@@ -941,8 +943,14 @@ async function api(request, env, path) {
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
           (SELECT CAST(COALESCE(SUM(((CASE WHEN i.return_state='approved' THEN quantity-COALESCE(return_quantity,quantity) ELSE quantity END)*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
-            WHERE i.state='completed' AND o.currency='SYP') AS commission`).first() : null,
-        include('audit') ? rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100') : [],
+            WHERE i.state='completed' AND o.currency='SYP'${financeScope(env)}) AS commission`).first() : null,
+        include('audit') ? rows(db,`SELECT a.*,s.name AS shop_name,COALESCE(i.name_en,p.name_en) AS name_en,
+          COALESCE(i.name_ar,p.name_ar) AS name_ar,i.order_id
+          FROM marketplace_audit a
+          LEFT JOIN products p ON a.kind='product' AND p.id=a.target
+          LEFT JOIN order_items i ON a.kind IN ('order','cod_return','cod_return_received','cancellation_support') AND i.id=a.target
+          LEFT JOIN sellers s ON s.id=CASE WHEN a.kind='seller' THEN a.target ELSE COALESCE(i.seller_id,p.seller_id) END
+          ORDER BY a.created_at DESC,a.id DESC LIMIT 100`) : [],
         include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
       ]);
       return json({sellers,products,orders,agreements,commission,totals,audit,variants});
@@ -1203,9 +1211,9 @@ async function api(request, env, path) {
     const [items,shipments]=await Promise.all([
       rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
         i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
-        FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC`,user.id),
+        FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=?${financeScope(env)} ORDER BY o.created_at DESC`,user.id),
       rows(db,`SELECT id,order_id,seller_id,status,subtotal,delivery,collected,updated_at FROM shipments
-        WHERE seller_id=? ORDER BY updated_at DESC`,user.id)
+        WHERE seller_id=? AND EXISTS (SELECT 1 FROM orders o WHERE o.id=shipments.order_id${financeScope(env)}) ORDER BY updated_at DESC`,user.id)
     ]);
     return json(sellerFinancialStatement(items,shipments));
   }
