@@ -1,3 +1,4 @@
+import { validSchedule, workingWindows } from '../public/deadlines.js';
 import { syria, catalogFilters, listingReview } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
@@ -6,21 +7,27 @@ const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
 const publicStock = 'COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock)';
-const publicColumns = `p.id,p.name_en,p.name_ar,p.description_en,p.description_ar,p.category,p.photo,
-  ${publicPrice} AS price,${publicStock} AS stock,p.currency,p.facts,s.name AS seller,s.shop_slug,
+const cardColumns = `p.id,p.name_en,p.name_ar,p.category,p.photo,
+  ${publicPrice} AS price,${publicStock} AS stock,p.currency,s.name AS seller,s.shop_slug,
   (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
   (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
+const publicColumns = cardColumns + ',p.description_en,p.description_ar,p.facts';
+const catalogColumns = request => new URL(request.url).searchParams.get('view')==='cards' ? cardColumns : publicColumns;
 const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN i.purchased_photo END AS photo,
   CASE WHEN i.purchased_photo LIKE 'data:image/%' THEN 1 ELSE 0 END AS has_inline_photo`;
 // Recorded operational gates: no carrier booking or payment is implied.
-const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_approved')";
+const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision IN ('pickup_approved','pickup_change_of_mind'))";
+const buyerPaysReturn = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_change_of_mind')";
+const recordedFee = "(SELECT CAST(a.decision AS BIGINT) FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
 const returnReceived = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
 const returnDetails = `i.return_quantity,i.return_restock_quantity,CASE WHEN i.return_state='requested' AND ${returnReceived} THEN 'received'
   WHEN i.return_state='requested' AND ${returnPickup} THEN 'pickup_approved' ELSE i.return_state END AS return_progress,
   (SELECT a.note FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='return_requested'
     ORDER BY a.created_at DESC LIMIT 1) AS return_reason,
-  (SELECT CAST(a.decision AS BIGINT) FROM marketplace_audit a WHERE a.id='return-received:' || i.id) AS return_delivery_fee`;
+  ${buyerPaysReturn} AS buyer_pays_return,
+  CASE WHEN ${buyerPaysReturn} THEN ${recordedFee} END AS buyer_return_fee,
+  CASE WHEN NOT ${buyerPaysReturn} THEN ${recordedFee} END AS return_delivery_fee`;
 const scopedOrderColumns = `i.id,i.order_id,i.product_id,i.seller_id,i.name_en,i.name_ar,i.quantity,i.state,
   i.unit_price,i.commission_bps,i.variant_id,i.variant_label,i.fulfillment,i.return_state,i.delivery_fee,i.tracking,
   i.refund_amount,i.refund_recorded_at,${returnDetails},${purchasedPhotoColumns}`;
@@ -573,9 +580,20 @@ const shipmentMoves = {
 const shipmentScope = `FROM shipments sh JOIN orders o ON o.id=sh.order_id
   JOIN sellers s ON s.id=sh.seller_id`;
 const shipmentStatusSql="CASE WHEN sh.status='pending' AND sh.seller_received_at IS NOT NULL THEN 'accepted' ELSE sh.status END";
-const shipmentColumns = `sh.id,sh.order_id,${shipmentStatusSql} AS status,sh.subtotal,sh.delivery,sh.collected,
+const shipmentColumns = `sh.id,sh.order_id,o.created_at AS placed_at,${shipmentStatusSql} AS status,sh.subtotal,sh.delivery,sh.collected,
   sh.carrier_id,sh.updated_at,sh.seller_received_at,sh.cancellation_requested_at,s.name AS seller`;
 const supportCancellationStates=['accepted','ready','picked_up','out_for_delivery','delivery_failed'];
+
+function timestampMs(value) {
+  if (value instanceof Date) return value.getTime();
+  return Date.parse(String(value).replace(' ','T').replace(/(T\d\d:\d\d:\d\d)$/,'$1Z'));
+}
+
+async function scheduleHistory(db,includeDraft=false) {
+  const records=await rows(db,`SELECT created_at,note FROM marketplace_audit
+    WHERE kind='seller_schedule' ${includeDraft?'':"AND decision='activated'"} ORDER BY created_at DESC,id DESC`);
+  return records.map(record=>({from:timestampMs(record.created_at),settings:JSON.parse(record.note)}));
+}
 
 async function shipmentList(db, request, role, user) {
   const query=new URL(request.url).searchParams;
@@ -591,8 +609,20 @@ async function shipmentList(db, request, role, user) {
   if (role==='admin' && query.get('cancellation')==='1') {
     filters.push("sh.cancellation_requested_at IS NOT NULL AND sh.status NOT IN ('cancelled','returned','delivered')");
   }
-  return rows(db,`SELECT ${shipmentColumns}${role==='admin'?',o.shipping_address,o.buyer_email':''} ${shipmentScope}
+  const shipments=await rows(db,`SELECT ${shipmentColumns}${role==='admin'?',o.shipping_address,o.buyer_email':''} ${shipmentScope}
     ${filters.length?'WHERE '+filters.join(' AND '):''} ORDER BY sh.updated_at DESC,sh.id LIMIT 100`,...params);
+  const history=await scheduleHistory(db);
+  for (const shipment of shipments) {
+    if (!['pending','accepted'].includes(shipment.status) || shipment.cancellation_requested_at) continue;
+    const accepted=shipment.status==='accepted';
+    const start=timestampMs(accepted?shipment.seller_received_at:shipment.placed_at);
+    const schedule=history.find(entry=>entry.from<=start)?.settings;
+    if (!schedule) continue;
+    const hours=accepted?schedule.prepareHours:schedule.acceptHours;
+    shipment.windows=workingWindows(start,hours,schedule);
+    shipment.serverTime=Date.now();
+  }
+  return shipments;
 }
 
 async function shipmentTimeline(db, id, user, role) {
@@ -713,7 +743,7 @@ async function api(request, env, path) {
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
-    const projection = `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
+    const projection = `SELECT ${productId ? publicColumns : catalogColumns(request)} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
     if (!productId) {
       const search = new URL(request.url).searchParams;
       const category = search.get('category');
@@ -749,7 +779,7 @@ async function api(request, env, path) {
     const store = await statement(db, `SELECT name,description,shop_slug AS slug FROM sellers WHERE shop_slug=? AND state='approved'
       AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)`,shopSlug).first();
     if (!store) fail(404, 'not_found');
-    const products = await rows(db, `SELECT ${publicColumns} FROM products p JOIN sellers s ON s.id=p.seller_id
+    const products = await rows(db, `SELECT ${catalogColumns(request)} FROM products p JOIN sellers s ON s.id=p.seller_id
       WHERE ${visible(db)} AND s.shop_slug=? ORDER BY p.created_at DESC LIMIT 120`,shopSlug);
     return json({ store, products });
   }
@@ -802,6 +832,23 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if (path==='/api/admin/schedule') {
+      if (method==='GET') {
+        const latest=(await scheduleHistory(db,true))[0]?.settings;
+        const active=(await scheduleHistory(db))[0]?.settings;
+        return json({latest,active});
+      }
+      if (method==='PATCH') {
+        const {open,close,off,holidays,acceptHours,prepareHours}=data;
+        const schedule={open,close,off,holidays,acceptHours,prepareHours,active:data.active===true};
+        if (!validSchedule(schedule)) fail(400,'invalid_schedule');
+        await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+          VALUES(?,?,'marketplace','seller_schedule',?,?)`,
+          'schedule:'+Date.now()+':'+crypto.randomUUID(),user.email,schedule.active?'activated':'draft',JSON.stringify(schedule)).run();
+        return json({ok:true});
+      }
+      fail(405,'method_not_allowed');
+    }
     if (path==='/api/admin/readiness' && method==='GET') {
       const settings=await statement(db,'SELECT commission_bps,updated_by,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first();
       const counts=await statement(db,`SELECT
@@ -822,13 +869,13 @@ async function api(request, env, path) {
         rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,
           i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at,
           s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
-          ORDER BY o.created_at DESC LIMIT 2000`),
-        rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
-          FROM shipments sh JOIN sellers s ON s.id=sh.seller_id ORDER BY sh.updated_at DESC LIMIT 1000`),
-        statement(db,'SELECT commission_bps,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first()
+          ORDER BY o.created_at DESC`),
+        rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
+          FROM shipments sh JOIN sellers s ON s.id=sh.seller_id ORDER BY sh.updated_at DESC`),
+        statement(db,'SELECT commission_bps,updated_by,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first()
       ]);
       return json({...adminFinancialReconciliation(items,shipments),
-        currentCommissionBps:settings?.commission_bps??0,
+        currentCommissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         deliveryRates:{damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null}});
     }
     if (deliveryOperations(env) && path==='/api/admin/delivery-rates') {
@@ -867,7 +914,10 @@ async function api(request, env, path) {
       const [sellers,products,orders,agreements,commission,totals,audit,variants]=await Promise.all([
         include('sellers','agreements') ? rows(db,`SELECT * FROM sellers ORDER BY CASE WHEN id=? THEN 0
           WHEN state='pending' AND application_rejection_note IS NULL THEN 1 ELSE 2 END,created_at DESC LIMIT 150`,focus) : [],
-        include('products') ? rows(db,"SELECT p.*,s.name AS seller FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150",focus) : [],
+        include('products') ? rows(db,`SELECT p.*,s.name AS seller,s.state AS shop_state,
+          EXISTS(SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS signed,
+          ${publicStock} AS available_stock,${publicPrice} AS available_price
+          FROM products p JOIN sellers s ON s.id=p.seller_id ORDER BY CASE WHEN p.id=? THEN 0 WHEN p.review_state='pending' THEN 1 ELSE 2 END,p.created_at DESC LIMIT 150`,focus) : [],
         include('orders') ? rows(db,`SELECT ${scopedOrderColumns},i.restock_return,i.operation_actor,i.operation_note,o.created_at,o.currency,o.payment_mode,s.name AS seller,
           ${cancellationTicket} AS cancellation_requested FROM order_items i JOIN orders o ON o.id=i.order_id
           JOIN sellers s ON s.id=i.seller_id ORDER BY CASE WHEN i.state='accepted' AND ${cancellationTicket} THEN 0 ELSE 1 END,
@@ -921,7 +971,11 @@ async function api(request, env, path) {
       const base=`FROM order_items i JOIN orders o ON o.id=i.order_id
         WHERE i.id=? AND o.payment_mode='cod' AND i.state='completed' AND i.fulfillment='delivered' AND i.return_state='requested'`;
       if (data.state==='cod_return_approve'||data.state==='cod_return_reject') {
-        const decision=data.state==='cod_return_approve'?'pickup_approved':'rejected';
+        let decision='rejected';
+        if (data.state==='cod_return_approve') {
+          if (!['seller_error','change_of_mind'].includes(data.reason_code)) fail(400,'return_reason_required');
+          decision=data.reason_code==='change_of_mind'?'pickup_change_of_mind':'pickup_approved';
+        }
         const result=await db.batch([
           statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
             SELECT ?,?,i.id,'cod_return',?,? ${base} ON CONFLICT(id) DO NOTHING`,
@@ -936,10 +990,14 @@ async function api(request, env, path) {
         // The charged return fee is entered in SYP by staff after carrier confirmation.
         const fee=integer(data.fee,0,9999999)*100;
         const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
-          SELECT ?,?,i.id,'cod_return_received',?,? ${base} AND ${returnPickup} ON CONFLICT(id) DO NOTHING`,
-          'return-received:'+staffOrder,user.email,String(fee),note,staffOrder).run();
+          SELECT ?,?,i.id,'cod_return_received',?,? ${base} AND ${returnPickup}
+          AND (NOT ${buyerPaysReturn} OR ? <= COALESCE(i.return_quantity,i.quantity)*i.unit_price)
+          ON CONFLICT(id) DO NOTHING`,
+          'return-received:'+staffOrder,user.email,String(fee),note,staffOrder,fee).run();
         if (!result.meta.changes) fail(409,'order_changed');
       } else {
+        // The ledger reverses gross merchandise value. The buyer receives that value
+        // less any buyer-paid carrier fee. Bind confirmation to the displayed net.
         const explicitQuantity=data.restock_quantity!==undefined;
         if (data.refund_confirmed!==true||(!explicitQuantity&&typeof data.restock!=='boolean')) fail(400,'invalid_fields');
         const confirmed=explicitQuantity?integer(data.restock_quantity,0,20):null;
@@ -950,9 +1008,10 @@ async function api(request, env, path) {
           WHERE id=? AND return_state='requested' AND refund_recorded_at IS NULL
           AND COALESCE(?,0)<=COALESCE(return_quantity,quantity)
           AND EXISTS (SELECT 1 ${base} AND ${returnPickup} AND ${returnReceived}
+            AND (NOT ${buyerPaysReturn} OR ?=COALESCE(i.return_quantity,i.quantity)*i.unit_price-${recordedFee})
             AND EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_id=i.order_id AND sh.seller_id=i.seller_id
             AND sh.status='delivered' AND sh.collected=sh.subtotal+sh.delivery))`,
-          Number(restock),confirmed,Number(restock),user.email,note,staffOrder,confirmed,staffOrder).run();
+          Number(restock),confirmed,Number(restock),user.email,note,staffOrder,confirmed,staffOrder,Number.isSafeInteger(data.net_refund)?data.net_refund:null).run();
         if (!result.meta.changes) fail(409,'order_changed');
       }
       return json({ok:true});
@@ -1113,7 +1172,7 @@ async function api(request, env, path) {
     return json(saved.map(row=>row.product_id));
   }
   if (method === 'GET' && path === '/api/favorites') {
-    return json(await rows(db, `SELECT ${publicColumns} FROM favorites f JOIN products p ON p.id=f.product_id
+    return json(await rows(db, `SELECT ${catalogColumns(request)} FROM favorites f JOIN products p ON p.id=f.product_id
       JOIN sellers s ON s.id=p.seller_id WHERE f.buyer_id=? AND ${visible(db)} ORDER BY f.created_at DESC`,user.id));
   }
   const favorite = path.match(/^\/api\/favorites\/([a-f0-9-]+)$/i)?.[1];
@@ -1135,9 +1194,9 @@ async function api(request, env, path) {
     const [items,shipments]=await Promise.all([
       rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
         i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
-        FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 500`,user.id),
-      rows(db,`SELECT id,order_id,seller_id,status,delivery,collected,updated_at FROM shipments
-        WHERE seller_id=? ORDER BY updated_at DESC LIMIT 200`,user.id)
+        FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC`,user.id),
+      rows(db,`SELECT id,order_id,seller_id,status,subtotal,delivery,collected,updated_at FROM shipments
+        WHERE seller_id=? ORDER BY updated_at DESC`,user.id)
     ]);
     return json(sellerFinancialStatement(items,shipments));
   }
@@ -1192,7 +1251,7 @@ async function api(request, env, path) {
     if (seller?.state !== 'approved') fail(403, 'store_approval_required');
     if (!seller.agreement_signed) fail(403,'agreement_required');
     const [products, orders, variants] = await Promise.all([
-      rows(db, 'SELECT * FROM products WHERE seller_id=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 150',user.id,focus),
+      rows(db, `SELECT p.*,${publicStock} AS available_stock,${publicPrice} AS available_price FROM products p WHERE p.seller_id=? ORDER BY CASE WHEN p.id=? THEN 0 ELSE 1 END,p.created_at DESC LIMIT 150`,user.id,focus),
       rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
       rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);

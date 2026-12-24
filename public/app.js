@@ -1,3 +1,4 @@
+import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
 import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
@@ -103,6 +104,8 @@ const sellerName = product => product.demo ? localized(product,'seller') : html(
 
 function errorText(code) {
   const messages = {
+    invalid_schedule:['Check opening hours, days off, deadlines and holiday dates.','تحقق من الدوام والعطل والمُهل والتواريخ.'],
+    return_reason_required:['Choose who is responsible for the return before approval.','حدّد سبب الإرجاع قبل الموافقة.'],
     checkout_paused:['Ordering will open after delivery is confirmed. You can still save products.','سيُفتح الطلب بعد تأكيد خدمة التوصيل. يمكنك حفظ المنتجات الآن.'],
     tour_only: ['This action is not simulated in the walkthrough. No live data was submitted.','هذه العملية غير متاحة في الجولة. لم تُرسل بيانات حقيقية.'],
     invalid_credentials:['Incorrect email or password.','البريد الإلكتروني أو كلمة المرور غير صحيحة.'],
@@ -273,7 +276,9 @@ const empty = text => `<p class="empty">${text}</p>`;
 const checkoutTourLink = () => !publicDemos || tour ? '' : button(
   t('Try a simulated order','جرّب طلبًا تجريبيًا'),'/shop?tour=buyer',true
 );
-const emptyMarketplace = () => empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
+const emptyMarketplace = () => me.checkoutPaused
+  ? empty(t('We’re preparing our first shops for Damascus and Rif Dimashq. Orders will open after delivery testing.','نجهّز أول متاجرنا في دمشق وريف دمشق. سنفتح الطلبات بعد اختبار التوصيل.'))
+  : empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
 const favoriteLabel = saved => saved ? t('Remove from favorites','أزل من المفضّلة') : t('Save to favorites','احفظ في المفضّلة');
 function favoriteButton(product,compact=false) {
   if (product.demo) return '';
@@ -345,7 +350,7 @@ async function storePage(slug) {
   const sample = publicDemos && demoShops.find(shop => shop.slug === slug);
   const { store, products } = sample
     ? { store: sample, products: demoProducts.filter(product => product.shop_slug === slug) }
-    : await api('stores/' + encodeURIComponent(slug));
+    : await api('stores/' + encodeURIComponent(slug) + (tour || deliveryDemo ? '' : '?view=cards'));
   return `<div class="crumb"><a href="/stores">${t('Shops','المتاجر')}</a></div>
     ${storeHeader(store, Boolean(sample))}
     <section class="section"><div class="heading-row"><h2>${sample ? t('Sample products','منتجات تجريبية') : t('Products','المنتجات')}</h2></div>
@@ -358,6 +363,7 @@ async function loadCatalog() {
     const value=pageUrl.searchParams.get(key);
     if (value) search.set(key,value);
   }
+  if (!tour && !deliveryDemo) search.set('view','cards');
   catalog = await api('products'+(search.size?'?'+search:''));
 }
 
@@ -436,9 +442,10 @@ function details(product) {
         <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
         <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form><div id="bag-added" hidden></div>`
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
-    ${product.demo?'':`<p class="stock-line">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+product.stock:t('Currently unavailable','غير متوفر حالياً')}</p>`}
+    ${product.demo?'':`<p class="stock-line" role="status">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+(selected?.stock ?? product.stock):t('Currently unavailable','غير متوفر حالياً')}</p>`}
     ${product.demo?'':`<div class="actions favorite-action">${favoriteButton(product)}${!tour?`<a class="link" href="#reviews">${ratingSummary(product)}</a>`:''}</div>`}
     ${product.demo?'':`<p class="notice">${me.checkoutPaused ? errorText('checkout_paused') : me.cashOnDelivery ? t('Damascus and Rif Dimashq. Each shop has a separate delivery fee.','دمشق وريف دمشق. لكل متجر أجرة توصيل مستقلة.') : t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
+    ${product.demo?'':'<details><summary>'+t('Who pays for returns?','مين بيتحمّل أجرة الإرجاع؟')+'</summary><p>'+returnPolicy()+'</p></details>'}
     <section class="product-description" aria-labelledby="description-heading">
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
       <p class="description">${localized(product,'description')}</p>
@@ -542,7 +549,10 @@ function buyerAccount() {
 }
 
 const action = (label, route, state, revision) => `<button type="button" class="btn small" data-action="${html(route)}" data-state="${state}"${revision !== undefined ? ' data-revision="'+revision+'"' : ''}>${label}</button>`;
-const readFacts=item=>JSON.parse(item?.facts||'{}');
+function readFacts(item) {
+  try { return JSON.parse(item?.facts || '{}') || {}; }
+  catch { return {}; }
+}
 const orderLabel = item => localized(item) + ' × ' + item.quantity;
 const list = items => items.length ? '<ul class="items">' + items.join('') + '</ul>' : empty(t('Nothing here yet.','لا توجد بيانات بعد.'));
 
@@ -583,25 +593,37 @@ function pilotBalances(orders) {
   }
   if (!balances.size) return '';
   return panel(t('Simulated reconciliation for listed orders','التسوية التجريبية للطلبات المعروضة'),list([...balances.values()].map(summary=>`<li><div><strong>${html(summary.name)}</strong>
-    <small>${t('Products','المنتجات')} · ${money(summary.gross)} · ${t('Refunds','الاستردادات')} · ${money(summary.refunds)}</small>
+    <small>${t('Products','المنتجات')} · ${money(summary.gross)} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(summary.refunds)}</small>
     <small>${t('Delivery retained','رسوم التوصيل المحصّلة')} · ${money(summary.fees)} · ${t('Commission','العمولة')} · ${money(summary.commission)}</small>
     <small>${t('Seller net','صافي البائع')} · ${money(summary.gross-summary.refunds-summary.commission)}</small>
     </div></li>`)));
 }
 
+const returnPolicy = () => t(
+  'For a defective or incorrect item, the seller pays return delivery. If you change your mind, the return delivery fee is deducted from your refund.',
+  'إذا كان المنتج معيباً أو مخالفاً للطلب يتحمّل البائع أجرة الإرجاع. إذا غيّرت رأيك تُخصم أجرة الإرجاع من المبلغ المسترد.'
+);
+
 function codReturnActions(item) {
   if(item.return_state!=='requested') return '';
   const state=item.return_progress||'requested';
   const returnQuantity=item.return_quantity??item.quantity;
+  const productValue=returnQuantity*item.unit_price;
+  const netRefund=productValue-(item.buyer_return_fee||0);
   const options=state==='requested'?[['cod_return_approve',t('Approve return pickup','وافق على استلام المرتجع')],['cod_return_reject',t('Reject return','ارفض الإرجاع')]]:
     state==='pickup_approved'?[['cod_return_received',t('Confirm seller received return','أكّد وصول المرتجع للبائع')]]:
     state==='received'?[['cod_return_refund',t('Record confirmed product refund','سجّل استرداد ثمن المنتج المؤكد')]]:[];
   if(!options.length) return '';
   return `<form data-form="cod-return" data-id="${html(item.id)}">
     <label class="field">${t('Action','الإجراء')}<select name="state">${options.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
-    ${state==='requested'?'<small>'+t('Arrange pickup separately with the carrier. The seller pays the return delivery fee.','نسّق الاستلام بشكل منفصل مع شركة التوصيل. يتحمّل البائع رسوم إرجاع المنتج.')+'</small>':''}
-    ${state==='pickup_approved'?`<label class="field">${t('Confirmed return delivery fee charged to seller (SYP)','رسوم الإرجاع المؤكدة على البائع (ل.س)')}<input name="fee" type="number" min="0" max="9999999" step="1" required></label>`:''}
-    ${state==='received'?`<label class="check"><input required type="checkbox" name="refund_confirmed" value="yes">${t('I confirm the buyer received the product refund','أؤكد أن المشتري استلم قيمة المنتجات المرتجعة')} · ${money(returnQuantity*item.unit_price,item.currency)}</label>
+    ${state==='requested'?`<label class="field">${t('Reason for approval','سبب الموافقة')}
+      <select name="reason_code"><option value="">${t('Select for approval','اختر عند الموافقة')}</option>
+      <option value="seller_error">${t('Defect or error · seller pays','عيب أو خطأ · على البائع')}</option>
+      <option value="change_of_mind">${t('Change of mind · deduct from refund','تغيير الرأي · تُخصم من المبلغ المسترد')}</option></select></label>
+      <small>${t('Arrange pickup separately with the carrier.','نسّق استلام المرتجع مع شركة التوصيل.')}</small>`:''}
+    ${state==='pickup_approved'?`<label class="field">${item.buyer_pays_return?t('Return fee deducted from buyer refund (SYP)','أجرة الإرجاع المخصومة من المشتري (ل.س)'):t('Return fee charged to seller (SYP)','أجرة الإرجاع على البائع (ل.س)')}<input name="fee" type="number" min="0" max="${item.buyer_pays_return?Math.min(9999999,Math.floor(productValue/100)):9999999}" step="1" required></label>`:''}
+    ${state==='received'?`<input type="hidden" name="net_refund" value="${netRefund}">
+    <label class="check"><input required type="checkbox" name="refund_confirmed" value="yes">${t('I confirm the buyer received the net refund','أؤكد أن المشتري استلم صافي المبلغ المسترد')} · ${money(netRefund,item.currency)}</label>
     <label class="field">${t('Inspected units suitable for resale','عدد القطع المفحوصة الصالحة لإعادة البيع')}<input name="restock_quantity" type="number" min="0" max="${html(returnQuantity)}" step="1" value="0" required></label>`:''}
     <label class="field">${t('Evidence or reference','دليل أو مرجع')}<input name="note" minlength="3" maxlength="300" required></label>
     <button class="btn small">${t('Save decision','احفظ القرار')}</button></form>`;
@@ -628,6 +650,7 @@ function orderRows(orders, mode) {
       item.fulfillment==='delivered' && !item.return_state ? (tour?action(t('Request return','اطلب الإرجاع'),'orders/'+item.id,'return'):
         `<form data-form="buyer-return" data-id="${html(item.id)}">
           ${cod?`<label class="field">${t('Quantity to return','الكمية المراد إرجاعها')}<input name="quantity" type="number" min="1" max="${html(item.quantity)}" step="1" value="1" required></label>`:''}
+          ${cod?'<small>'+returnPolicy()+'</small>':''}
           <label class="field">${t('Reason for return','سبب الإرجاع')}<textarea name="reason" required minlength="3" maxlength="300"></textarea></label><button class="btn small">${t('Request return','اطلب الإرجاع')}</button></form>`) : ''
     ].join('') : [
       cancellationPending && (!item.fulfillment || item.fulfillment==='preparing')
@@ -650,7 +673,9 @@ function orderRows(orders, mode) {
       ${mode!=='buyer'&&item.return_restock_quantity!=null?`<small>${t('Units returned to stock','القطع المعادة إلى المخزون')} · ${html(item.return_restock_quantity)}</small>`:''}
       ${item.return_reason?`<small>${t('Return reason','سبب الإرجاع')} · ${html(item.return_reason)}</small>`:''}
       ${item.return_delivery_fee!=null?`<small>${t('Return delivery charged to seller','رسوم الإرجاع على البائع')} · ${money(item.return_delivery_fee,item.currency)}</small>`:''}
-      ${item.refund_recorded_at?`<small>${cod?t('Confirmed refund','استرداد مؤكد'):t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount,item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
+      ${item.buyer_pays_return?`<small>${t('Change of mind · product value','تغيير الرأي · قيمة المنتجات المرتجعة')} · ${money((item.return_quantity??item.quantity)*item.unit_price,item.currency)}</small>
+      <small>${t('Return fee deducted from refund','أجرة الإرجاع المخصومة من المبلغ المسترد')} · ${item.buyer_return_fee==null?t('Awaiting carrier fee','بانتظار تأكيد الأجرة'):money(item.buyer_return_fee,item.currency)}</small>`:''}
+      ${item.refund_recorded_at?`<small>${cod?t('Confirmed refund','استرداد مؤكد'):t('Simulated refund','استرداد تجريبي')} · ${money(item.refund_amount-(item.buyer_return_fee||0),item.currency)} · ${html(item.refund_recorded_at)}</small>`:''}
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
       ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}`;
@@ -734,7 +759,7 @@ function bagPage() {
   const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const zones=me.cashOnDelivery ? syria.filter(([key])=>['Damascus','Rif Dimashq'].includes(key)) : syria;
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
-  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>' : me.signedIn?`<form data-form="quote">${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
+  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>' : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     <div class="fields">
       ${me.cashOnDelivery?`<label>${t('Recipient name','اسم المستلم')}<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="${html(address.name)}" required></label>`:''}
       <label>${t('Governorate','المحافظة')}<select name="governorate" required><option value="">${t('Select','اختر')}</option>${governorates}</select></label>
@@ -887,10 +912,30 @@ function panel(title,content) {
   return `<section class="panel"><h2>${title}</h2>${content}</section>`;
 }
 
+function listingIssues(item) {
+  if (tour) return [];
+  const facts=readFacts(item);
+  const labels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care instructions','تعليمات العناية'),age_months:t('age in months','العمر بالأشهر')};
+  const issues=listingReview(facts,'').missing.map(key=>labels[key]);
+  if (!Array.isArray(facts.photos) || facts.photos.length<3) issues.push(t('three photos','ثلاث صور'));
+  if (item.currency!=='SYP') issues.push(t('SYP price','سعر بالليرة السورية'));
+  if ((item.available_stock ?? item.stock)===0) issues.push(t('stock','المخزون'));
+  if (item.shop_state && item.shop_state!=='approved') issues.push(t('shop approval','اعتماد المتجر'));
+  if (item.signed===false || item.signed===0) issues.push(t('signed agreement','اتفاقية موقّعة'));
+  return issues;
+}
+
+function listingNotice(item) {
+  const issues=listingIssues(item);
+  if (!issues.length) return '';
+  return '<p class="notice">'+t('Needed to sell: ','متطلبات البيع الناقصة: ')+issues.join(t(', ','، '))+'</p>';
+}
+
 function listingStatus(item) {
   if (item.state === 'hidden') return status('hidden');
   if (item.review_state === 'pending') return status('review');
   if (item.review_state === 'rejected') return status('rejected');
+  if (item.state==='active' && listingIssues(item).length) return '<span class="status">'+t('Unavailable for sale','غير متاح للبيع')+'</span>';
   return status(item.state);
 }
 
@@ -963,13 +1008,10 @@ async function sellerPage() {
       const edit = products.find(item => item.id === pageUrl.searchParams.get('edit') && item.state !== 'hidden');
       content = (edit?productForm(edit):button(t('Create listing','إنشاء منتج'),tabLink('/seller','new'),true)) + panel(labels.listings,list(products.map(item => {
         const path = 'seller/products/' + item.id;
-        const options=variants.filter(option=>option.product_id===item.id);
-        const stock=options.length?options.reduce((total,option)=>total+option.stock,0):item.stock;
-        const price=options.length?Math.min(...options.map(option=>option.price)):item.price;
         const buttons = item.state === 'hidden' ? '' : button(t('Edit','تعديل'),tabLink('/seller','listings') + '&edit='+item.id+'#product-editor') +
           (item.state === 'active' || item.review_state === 'pending' ? action(t('Move to draft','أعد إلى المسودة'),path,'draft',item.review_revision)
             : action(t('Submit for approval','أرسل للمراجعة'),path,'submit',item.review_revision));
-        return `<li id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
+        return `<li id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
           <div class="actions">${listingStatus(item)}${buttons}</div></li>`;
       })));
     } else if (selected === 'inventory') {
@@ -996,28 +1038,33 @@ async function sellerPage() {
       const totals=statement.totals;
       content=metrics([
         [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
-        [t('Refunds recorded','الاستردادات المسجّلة'),money(totals.refunds,'SYP')],
+        [t('Net refunds to buyers','صافي المبالغ المعادة للمشترين'),money(totals.refunds-(totals.buyerReturnFees||0),'SYP')],
+      [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
         [t('Commission','العمولة'),money(totals.commission,'SYP')],
         [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
         [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
-        [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')]
+        [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
+      [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
+      [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
+      [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
       ])+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
         const gross=item.quantity*item.unit_price;
         const commission=item.commission_amount;
         return `<li><div><strong>${localized(item)}</strong><small>#${html(item.order_id.slice(0,8))} · ${html(orderDate(item.created_at))} · ${item.payment_mode==='test'?t('Simulated','تجريبي'):t('Cash on delivery','الدفع عند الاستلام')}</small>
-          <small>${t('Gross','الإجمالي')} · ${money(gross,item.currency)} · ${t('Refund','الاسترداد')} · ${money(item.refund_amount||0,item.currency)}</small>
+          <small>${t('Gross','الإجمالي')} · ${money(gross,item.currency)} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(item.refund_amount||0,item.currency)}</small>
           <small>${t('Commission','العمولة')} · ${money(commission,item.currency)} · ${t('Estimated net','الصافي التقديري')} · ${money(gross-(item.refund_amount||0)-commission-(item.return_delivery_fee||0),item.currency)}</small>
           ${item.return_state?'<small>'+t('Return status','حالة الإرجاع')+' · '+html(item.return_state)+'</small>':''}</div></li>`;
       })):empty(t('No completed cash-on-delivery or simulated sales yet.','لا توجد مبيعات مكتملة بالدفع عند الاستلام أو مبيعات تجريبية بعد.')))+
       panel(t('Carrier collections','تحصيلات شركة التوصيل'),statement.shipments.length?list(statement.shipments.map(shipment=>`<li><div><strong>#${html(shipment.order_id.slice(0,8))}</strong>
+        <small>${t('Amount due','المبلغ المطلوب')} · ${money(shipment.subtotal+shipment.delivery,'SYP')}</small>
         <small>${shipmentStatus(shipment.status)} · ${t('Delivery fee','رسوم التوصيل')} · ${money(shipment.delivery,'SYP')}</small>
         <small>${t('Cash collected','النقد المحصّل')} · ${shipment.collected==null?t('Not confirmed','غير مؤكّد'):money(shipment.collected,'SYP')}</small></div></li>`)):empty(t('No carrier collection records yet.','لا توجد سجلات تحصيل من شركة التوصيل بعد.')))+
       '<p class="notice">'+t('This is a calculated statement, not a payout confirmation. Momty does not transfer money from this screen. Test orders are simulations.','هذا كشف حساب محسوب وليس تأكيدًا للدفع. مومتي لا تحوّل الأموال من هذه الشاشة. الطلبات التجريبية محاكاة.')+'</p>';
     } else {
       content = metrics([
-        [t('Published listings','المنتجات المنشورة'),products.filter(item=>item.state==='active').length],
-        [t('Low stock (0–5)','مخزون منخفض (٠–٥)'),products.filter(item=>item.state==='active'&&item.stock<=5).length],
+        [t('Available listings','المنتجات المتاحة للبيع'),products.filter(item=>item.state==='active' && item.review_state==='approved' && !listingIssues(item).length).length],
+        [t('Low stock (0–5)','مخزون منخفض (٠–٥)'),products.filter(item=>item.state==='active'&&(item.available_stock ?? item.stock)<=5).length],
         [t('New order items','عناصر الطلبات الجديدة'),orders.filter(item=>item.state==='requested').length]
       ]);
     }
@@ -1062,10 +1109,86 @@ main.addEventListener('toggle', async event => {
   }
 },true);
 
+const exampleSchedule={open:'09:00',close:'18:00',off:[5],holidays:[],acceptHours:2,prepareHours:8};
+
+function scheduleValues(form) {
+  const fields=new FormData(form);
+  return {
+    open:fields.get('open'),close:fields.get('close'),
+    off:fields.getAll('off').map(Number),
+    holidays:fields.get('holidays').trim().split(/[\s,،]+/).filter(Boolean),
+    acceptHours:Number(fields.get('acceptHours')),prepareHours:Number(fields.get('prepareHours')),
+    active:fields.has('active')
+  };
+}
+
+function scheduleForm({latest,active}) {
+  const config=latest || exampleSchedule;
+  const days=t(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت']);
+  const status=active
+    ? t('Active schedule','الجدول المفعّل')+' · '+active.open+'–'+active.close+' · '+active.acceptHours+' / '+active.prepareHours+' '+t('hours','ساعات')
+    : t('Preview only. Timers are off.','معاينة فقط. العدّادات غير مفعّلة.');
+  return `<form data-form="schedule">
+    <p class="notice">${status}</p>
+    <p>${t('Damascus time. Timers pause outside working hours and on days off. Changes apply to new stages only.','بتوقيت دمشق. تتوقف العدّادات خارج الدوام وفي العطل. تنطبق التغييرات على المراحل الجديدة فقط.')}</p>
+    <div class="fields">
+      <label>${t('Opens','بداية الدوام')}<input required type="time" name="open" value="${config.open}"></label>
+      <label>${t('Closes','نهاية الدوام')}<input required type="time" name="close" value="${config.close}"></label>
+      <label>${t('Hours to accept','ساعات قبول الطلب')}<input type="number" required min="1" max="48" name="acceptHours" value="${config.acceptHours}"></label>
+      <label>${t('Hours from acceptance to pickup request','ساعات التجهيز من القبول لطلب المندوب')}<input type="number" required min="1" max="48" name="prepareHours" value="${config.prepareHours}"></label>
+    </div>
+    <fieldset class="listing-options"><legend>${t('Weekly days off','العطلة الأسبوعية')}</legend><div class="actions">${days.map((day,i)=>`<label class="check"><input type="checkbox" name="off" value="${i}" ${config.off.includes(i)?'checked':''}>${day}</label>`).join('')}</div></fieldset>
+    <label class="field">${t('Holidays, one date per line','العطل، تاريخ في كل سطر')}<textarea name="holidays" dir="ltr" placeholder="YYYY-MM-DD">${config.holidays.join('\n')}</textarea></label>
+    <label class="field">${t('Try an order time in Damascus','جرّب وقت وصول طلب بتوقيت دمشق')}<input type="datetime-local" name="example"></label>
+    <p data-deadline-preview role="status"></p>
+    <label class="check"><input type="checkbox" name="active">${t('Activate for new stages when saving','تفعيل العدّادات للمراحل الجديدة عند الحفظ')}</label>
+    <button class="btn primary">${t('Save draft','حفظ المسودة')}</button>
+  </form>`;
+}
+
+main.addEventListener('input',event=>{
+  const form=event.target.closest('form[data-form=schedule]');
+  if (!form) return;
+  const config=scheduleValues(form);
+  form.querySelector('button').textContent=config.active?t('Activate schedule','تفعيل الجدول'):t('Save draft','حفظ المسودة');
+  const output=form.querySelector('[data-deadline-preview]');
+  const example=form.elements.example.value;
+  output.textContent='';
+  if (!validSchedule(config)) {output.textContent=errorText('invalid_schedule');return;}
+  if (!example) return;
+  const start=Date.parse(example+'+03:00');
+  const accept=workingWindows(start,config.acceptHours,config).at(-1)?.[1];
+  const ready=workingWindows(accept,config.prepareHours,config).at(-1)?.[1];
+  if (ready) output.textContent=t('Accept by ','القبول حتى ')+orderDate(new Date(accept).toISOString())+
+    t(' · If accepted then, request pickup by ',' · عند القبول في هذا الموعد، اطلب المندوب قبل ')+orderDate(new Date(ready).toISOString());
+});
+
+function shipmentTimer(shipment) {
+  if (!shipment.windows?.length) return '';
+  const due=shipment.windows.at(-1)[1];
+  const label=shipment.status==='pending'?t('Accept by','مهلة القبول'):t('Request pickup by','مهلة طلب المندوب');
+  return `<p class="notice">${label} · ${orderDate(new Date(due).toISOString())}
+    <strong data-windows="${html(JSON.stringify(shipment.windows))}" data-clock="${shipment.serverTime-Date.now()}"></strong></p>`;
+}
+
+function refreshDeadlines() {
+  for (const element of main.querySelectorAll('[data-windows]')) {
+    const windows=JSON.parse(element.dataset.windows);
+    const now=Date.now()+Number(element.dataset.clock);
+    const minutes=Math.ceil(timeLeft(windows,now)/60000);
+    const open=windows.some(([from,until])=>now>=from && now<until);
+    const label=open?t('Remaining','المتبقي'):t('Paused outside hours','متوقف خارج الدوام');
+    element.textContent=minutes ? label+' · '+Math.floor(minutes/60)+' '+t('h','س')+' '+minutes%60+' '+t('min','د') : t('Overdue','تجاوز المهلة');
+    element.classList.toggle('overdue',!minutes);
+  }
+}
+setInterval(refreshDeadlines,15000);
+
 const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.slice(0,8))}</strong>
   <small>${shipmentStatus(shipment.status)} · ${html(orderDate(shipment.updated_at))}</small>
   ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}
   ${shipmentTimeline('seller/shipments/'+shipment.id)}</div>
+  ${shipmentTimer(shipment)}
   ${shipment.status==='pending'?'<div class="actions">'+
     action(t('Order received','استلمت الطلب'),'seller/shipments/'+shipment.id,'accepted')+
     action(t('Decline shipment','ارفض الشحنة'),'seller/shipments/'+shipment.id,'cancelled')+'</div>':
@@ -1125,6 +1248,7 @@ async function shipmentAdminPage() {
         </form></details>`:'';
       return `<li><div><strong>#${html(shipment.order_id.slice(0,8))} · ${html(shipment.seller)}</strong>
         <small>${shipmentStatus(shipment.status)} · ${html(orderDate(shipment.updated_at))}</small>
+        ${shipmentTimer(shipment)}
         <small>${html([address.name,address.city,address.address,address.phone].filter(Boolean).join(' · '))}</small>
         ${shipment.buyer_email?'<small>'+html(shipment.buyer_email)+'</small>':''}
         ${shipment.seller_received_at?'<small>'+t('Seller received','استلم البائع')+' · '+html(orderDate(shipment.seller_received_at))+'</small>':''}
@@ -1147,16 +1271,19 @@ async function adminPage() {
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
+    ...(!tour&&!deliveryDemo?{schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : 'overview';
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
   if (focus) query.set('focus',focus);
-  const data=['shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
+  const data=['schedule','shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
   const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
-  if (selected === 'readiness') {
+  if (selected==='schedule') {
+    content=panel(labels.schedule,scheduleForm(await api('admin/schedule')));
+  } else if (selected === 'readiness') {
     if(tour) return workspace(title,hint,tabs('/admin',labels,selected)+panel(labels.readiness,t('Sign in as staff to see current launch blockers.','سجّل الدخول كموظف لرؤية متطلبات الإطلاق الحالية.')));
     const ready=await api('admin/readiness');
     const checks=[
@@ -1203,7 +1330,8 @@ async function adminPage() {
       const options=(variants||[]).filter(option=>option.product_id===item.id);
       const warning=listingReview(readFacts(item),item.description_en+' '+item.description_ar);
       const fieldLabels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care','العناية'),age_months:t('age','العمر')};
-      return `<li class="moderation-item" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.price,item.currency)} · ${item.stock} ${t('in stock','في المخزون')}</small>
+      return `<li class="moderation-item" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}
+        ${!tour && !item.signed ? button(t('Review shop agreement','راجع اتفاقية المتجر'),tabLink('/admin','sellers')+'&focus='+encodeURIComponent(item.seller_id)) : ''}
         <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
           ${photos.length<3&&!tour?`<p class="notice">${t('Three photos are required before approval.','الموافقة تتطلب ثلاث صور للمنتج.')}</p>`:''}
@@ -1234,20 +1362,25 @@ async function adminPage() {
   } else if (selected === 'finance') {
     const statement=await api('admin/finance');
     const totals=statement.totals;
-    const warnings=(statement.currentCommissionBps===0?'<p class="notice">'+t('Commission is currently 0%. Set Momty’s agreed rate before accepting live orders.','العمولة الحالية ٠٪. حدّد نسبة مومتي المتفق عليها قبل استقبال طلبات حقيقية.')+'</p>':'')+
+    const warnings=(!statement.commissionConfigured?'<p class="notice">'+t('Commission is pending. Confirm the rate with merchants before accepting orders.','العمولة قيد الاتفاق. اعتمد النسبة مع البائعين قبل استقبال الطلبات.')+'</p>':'')+
       (statement.deliveryRates.damascus==null||statement.deliveryRates.rif==null?'<p class="notice">'+t('Delivery rates are incomplete. Configure the supported governorates before enabling cash-on-delivery checkout.','أسعار التوصيل غير مكتملة. اضبط المحافظات المدعومة قبل تفعيل الدفع عند الاستلام.')+'</p>':'');
     content=warnings+metrics([
       [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
-      [t('Refunds recorded','الاستردادات المسجّلة'),money(totals.refunds,'SYP')],
+      [t('Net refunds to buyers','صافي المبالغ المعادة للمشترين'),money(totals.refunds-(totals.buyerReturnFees||0),'SYP')],
+      [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
       [t('Commission earned','العمولة المحسوبة'),money(totals.commission,'SYP')],
       [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
       [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
-      [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')]
+      [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
+      [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
+      [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
+      [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
     ])+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
-      <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Refunds','الاستردادات')} · ${money(seller.totals.refunds,'SYP')}</small>
+      <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(seller.totals.refunds,'SYP')}</small>
       <small>${t('Commission','العمولة')} · ${money(seller.totals.commission,'SYP')} · ${t('Estimated net','الصافي التقديري')} · ${money(seller.totals.sellerNet,'SYP')}</small>
       <small>${t('Delivery fees','رسوم التوصيل')} · ${money(seller.totals.deliveryFees,'SYP')} · ${t('Cash collected','النقد المحصّل')} · ${money(seller.totals.cashCollected,'SYP')}</small>
+      ${seller.totals.cashShortfall?'<p class="notice">'+t('Collection shortfall','نقص التحصيل')+' · '+money(seller.totals.cashShortfall,'SYP')+'</p>':''}
       <small>${seller.totals.pendingOrderItems} ${t('open financial order items','عناصر مالية مفتوحة')} · ${seller.totals.unconfirmedCollections} ${t('delivery collections unconfirmed','تحصيلات تسليم غير مؤكدة')}</small>
       </div></li>`)):empty(t('No COD or simulated transactions to reconcile yet.','لا توجد معاملات دفع عند الاستلام أو تجريبية لتسويتها بعد.')))+
       '<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
@@ -1260,7 +1393,7 @@ async function adminPage() {
     </form>` : empty(t('Seller applications will appear here and can be sent agreements.','تظهر هنا طلبات البائعين لإرسال الاتفاقيات إليهم.'))) +
       panel(t('Signature records','سجل التوقيعات'),agreementsList(agreements,true));
   } else if (selected === 'audit') {
-    content=panel(labels.audit,list(audit.map(item=>`<li><div><strong>${item.kind==='seller' ? t('Seller application','طلب البائع') : html(item.kind)} · ${Object.hasOwn(states,item.decision) ? t(...states[item.decision]) : html(item.decision)}</strong>
+    content=panel(labels.audit,list(audit.map(item=>`<li><div><strong>${item.kind==='seller' ? t('Seller application','طلب البائع') : item.kind==='product' ? t('Product','منتج') : html(item.kind)} · ${Object.hasOwn(states,item.decision) ? t(...states[item.decision]) : html(item.decision)}</strong>
       <small>${html(item.actor)} · ${html(item.created_at)}</small><small>${html(item.target)} ${html(item.note)}</small></div></li>`)));
   } else if (selected === 'commission') {
     content = panel(labels.commission,`<p>${t('The rate applies to new order items. Totals use each item’s saved rate.','تُطبّق النسبة على عناصر الطلبات الجديدة ويُحسب الإجمالي بحسب النسبة المحفوظة لكل عنصر.')}</p>
@@ -1279,7 +1412,7 @@ async function favoritesPage() {
   const title = t('Favorites','المفضّلة');
   const copy = t('Keep the products you want to revisit in one place.','احتفظ بالمنتجات التي تريد الرجوع إليها في مكان واحد.');
   if (!me.signedIn) return workspace(title,copy,signInPanel(withLang('/favorites')));
-  const saved = await api('favorites');
+  const saved = await api(tour || deliveryDemo ? 'favorites' : 'favorites?view=cards');
   return workspace(title,copy,saved.length ? cards(saved) : `<div class="empty-state"><p>${t('You have not saved any products yet. Tap the heart on a product to save it here.','لم تحفظ أي منتجات بعد. اضغط القلب على أي منتج ليظهر هنا.')}</p>${button(t('Explore the catalog','استكشف المنتجات'),'/shop',true)}</div>`);
 }
 
@@ -1433,7 +1566,7 @@ async function render() {
     }
     if (currentProduct) {
       if (!currentProduct.demo && !tour) reviewData=await api('products/'+id+'/reviews?page='+reviewPage).catch(()=>null);
-      const related = currentProduct.demo ? demoProducts : await api('products');
+      const related = currentProduct.demo ? demoProducts : await api(tour || deliveryDemo ? 'products' : 'products?view=cards');
       const similar=related.filter(p=>p.id!==id).sort((a,b)=>Number(b.category===currentProduct.category)-Number(a.category===currentProduct.category)).slice(0,4);
       content = details(currentProduct)+productReviews(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
       document.title = currentProduct['name_' + lang] + ' | Momty';
@@ -1472,6 +1605,7 @@ async function render() {
     review.addEventListener('toggle',check);
     if (review.open) check();
   }
+  refreshDeadlines();
   main.setAttribute('aria-busy','false');
 }
 
@@ -1553,6 +1687,7 @@ main.addEventListener('change',async event=>{
   quantity.max = Math.min(variant.stock,20);
   quantity.value = Math.min(Number(quantity.value) || 1,Number(quantity.max));
   $('#product-price').textContent = money(variant.price,currentProduct.currency);
+  $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
 });
 
 main.addEventListener('input',event=>{
@@ -1624,7 +1759,12 @@ main.addEventListener('submit', event => {
         await api('orders/'+form.dataset.id,'PATCH',{action:'return',reason:fields.reason,quantity:fields.quantity==null?undefined:Number(fields.quantity)});
         break;
       case 'cod-return':
+        if (fields.state==='cod_return_approve' && !fields.reason_code) {
+          form.elements.reason_code.focus();
+          throw new Error('return_reason_required');
+        }
         await api('admin/orders/'+form.dataset.id,'PATCH',{state:fields.state,note:fields.note,
+          reason_code:fields.reason_code,net_refund:fields.net_refund==null?undefined:Number(fields.net_refund),
           fee:fields.fee==null?undefined:Number(fields.fee),refund_confirmed:fields.refund_confirmed==='yes',restock_quantity:fields.restock_quantity==null?undefined:Number(fields.restock_quantity)});
         break;
       case 'pilot-order':
@@ -1700,6 +1840,9 @@ main.addEventListener('submit', event => {
         break;
       case 'reject':
         await api('admin/products/'+form.dataset.id,'PATCH',{state:'reject',note:fields.note,revision:Number(form.dataset.revision)});
+        break;
+      case 'schedule':
+        await api('admin/schedule','PATCH',scheduleValues(form));
         break;
       case 'delivery-rates':
         await api('admin/delivery-rates','PATCH',{

@@ -97,7 +97,7 @@ export async function rehearsePilotJourney(call, listingIds, uuid) {
   const returning=delivered.find(l=>l.product_id===picks[0].id);
   const returnPath='admin/orders/'+returning.id;
   await call('buyer','orders/'+returning.id,'PATCH',{action:'return',reason:'PILOT — simulated wrong size'});
-  await call('staff',returnPath,'PATCH',{state:'cod_return_approve',note:'PILOT — manual simulated approval'});
+  await call('staff',returnPath,'PATCH',{state:'cod_return_approve',reason_code:'seller_error',note:'PILOT — manual simulated approval'});
   await call('staff',returnPath,'PATCH',{state:'cod_return_received',fee:pilotSettings.returnFee,note:'PILOT — simulated seller receipt'});
   await call('staff',returnPath,'PATCH',{state:'cod_return_refund',refund_confirmed:true,restock:true,note:'PILOT — simulated refund, no money moved'});
   const after=await call('buyer','orders?ref='+order.id,'GET');

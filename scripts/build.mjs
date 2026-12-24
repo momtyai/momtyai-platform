@@ -20,13 +20,14 @@ for (const file of files.filter(entry => entry.isFile())) {
 }
 
 await mkdir('dist/server', { recursive: true });
+const deadlines = (await readFile('public/deadlines.js','utf8')).replace(/^export /gm,'');
 const market = (await readFile('public/market.js','utf8')).replace(/^export /gm,'');
 const finance = (await readFile('server/finance.js','utf8')).replace(/^export /gm,'');
 const worker = (await readFile('worker/index.js', 'utf8'))
-  .replace(/^import \{[^}\n]+\} from '\.\.\/public\/market\.js';\r?$/m,'')
-  .replace(/^import \{ adminFinancialReconciliation, sellerFinancialStatement \} from '\.\.\/server\/finance\.js';\r?$/m,'');
+  .replace(/^import \{[^}\n]+\} from '\.\.\/public\/(?:market|deadlines)\.js';\r?$/gm,'')
+  .replace(/^import \{ adminFinancialReconciliation, sellerFinancialStatement \} from '\.\.\/server\/finance\.js';\r?$/gm,'');
 const server = new URL('../dist/server/index.js', import.meta.url);
-await writeFile(server, 'const ASSETS = ' + JSON.stringify(assets) + ';\n' + market + finance + worker);
+await writeFile(server, 'const ASSETS = ' + JSON.stringify(assets) + ';\n' + market + deadlines + finance + worker);
 const { default: app } = await import(server);
 for (const route of ['/', '/shop', '/seller/signup', '/admin', '/app.js', '/assets/hero.webp']) {
   const response = await app.fetch(new Request('https://build.test' + route), {});

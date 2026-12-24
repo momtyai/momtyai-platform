@@ -14,13 +14,20 @@ function summarize(items, shipments) {
   const refunds = completed.reduce((sum,item)=>sum+amount(item.refund_amount),0);
   const commission = completed.reduce((sum,item)=>sum+item.commission_amount,0);
   const returnDeliveryFees=completed.reduce((sum,item)=>sum+amount(item.return_delivery_fee),0);
+  const buyerReturnFees=completed.reduce((sum,item)=>sum+(item.refund_amount!=null?amount(item.buyer_return_fee):0),0);
   const deliveryFees = completed.reduce((sum,item)=>sum+amount(item.delivery_fee),0);
+  const delivered = shipments.filter(shipment=>shipment.status==='delivered');
+  const expectedCash = delivered.reduce((sum,shipment)=>sum+amount(shipment.subtotal)+amount(shipment.delivery),0);
+  const cashShortfall = delivered.reduce((sum,shipment)=>{
+    if (shipment.collected==null) return sum;
+    return sum+Math.max(0,amount(shipment.subtotal)+amount(shipment.delivery)-amount(shipment.collected));
+  },0);
   const cashCollected = shipments.reduce((sum,shipment)=>sum+(shipment.collected==null?0:amount(shipment.collected)),0);
   return {
     totals:{
-      gross, refunds, commission, sellerNet:gross-refunds-commission-returnDeliveryFees, returnDeliveryFees, deliveryFees, cashCollected,
+      gross, refunds, commission, sellerNet:gross-refunds-commission-returnDeliveryFees, returnDeliveryFees, buyerReturnFees, deliveryFees, cashCollected, expectedCash, cashShortfall,
       completedItems:completed.length,
-      pendingOrderItems:financial.filter(item=>item.state!=='completed').length,
+      pendingOrderItems:financial.filter(item=>!['completed','declined','cancelled'].includes(item.state)).length,
       testItems:completed.filter(item=>item.payment_mode==='test').length,
       codItems:completed.filter(item=>item.payment_mode==='cod').length,
       requestOnlyItems:items.filter(item=>item.payment_mode==='request').length,
@@ -49,9 +56,9 @@ export function adminFinancialReconciliation(items, shipments=[]) {
   }
   const sellers=[...grouped.values()].map(group=>({
     seller_id:group.seller_id,name:group.name,...summarize(group.items,group.shipments)
-  })).filter(group=>group.totals.completedItems||group.totals.pendingOrderItems||group.totals.requestOnlyItems)
+  })).filter(group=>group.shipments.length||group.totals.completedItems||group.totals.pendingOrderItems||group.totals.requestOnlyItems)
     .sort((a,b)=>a.name.localeCompare(b.name));
-  const keys=['gross','refunds','commission','sellerNet','returnDeliveryFees','deliveryFees','cashCollected','completedItems',
+  const keys=['gross','refunds','commission','sellerNet','returnDeliveryFees','buyerReturnFees','deliveryFees','cashCollected','expectedCash','cashShortfall','completedItems',
     'pendingOrderItems','testItems','codItems','requestOnlyItems','unconfirmedCollections'];
   const totals=Object.fromEntries(keys.map(key=>[key,sellers.reduce((sum,seller)=>sum+seller.totals[key],0)]));
   return {sellers,totals};
