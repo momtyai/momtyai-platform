@@ -103,6 +103,7 @@ const sellerName = product => product.demo ? localized(product,'seller') : html(
 
 function errorText(code) {
   const messages = {
+    checkout_paused:['Ordering will open after delivery is confirmed. You can still save products.','سيُفتح الطلب بعد تأكيد خدمة التوصيل. يمكنك حفظ المنتجات الآن.'],
     tour_only: ['This action is not simulated in the walkthrough. No live data was submitted.','هذه العملية غير متاحة في الجولة. لم تُرسل بيانات حقيقية.'],
     invalid_credentials:['Incorrect email or password.','البريد الإلكتروني أو كلمة المرور غير صحيحة.'],
     email_not_confirmed:['Verify your email first, then sign in.','أكّد بريدك الإلكتروني أولاً ثم سجّل الدخول.'],
@@ -437,7 +438,7 @@ function details(product) {
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
     ${product.demo?'':`<p class="stock-line">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+product.stock:t('Currently unavailable','غير متوفر حالياً')}</p>`}
     ${product.demo?'':`<div class="actions favorite-action">${favoriteButton(product)}${!tour?`<a class="link" href="#reviews">${ratingSummary(product)}</a>`:''}</div>`}
-    ${product.demo?'':`<p class="notice">${t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
+    ${product.demo?'':`<p class="notice">${me.checkoutPaused ? errorText('checkout_paused') : me.cashOnDelivery ? t('Damascus and Rif Dimashq. Each shop has a separate delivery fee.','دمشق وريف دمشق. لكل متجر أجرة توصيل مستقلة.') : t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
     <section class="product-description" aria-labelledby="description-heading">
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
       <p class="description">${localized(product,'description')}</p>
@@ -653,7 +654,7 @@ function orderRows(orders, mode) {
       ${item.tracking?'<small>'+t('Tracking','التتبّع')+' · '+html(item.tracking)+'</small>':''}
       ${shipping?'<small>'+html([governorate?.[lang==='ar'?1:0],shipping.city,shipping.address,shipping.phone].join(' · '))+'</small>':''}
       ${mode!=='buyer'&&item.state==='completed'?'<small>'+t('Calculated seller net','صافي البائع المحسوب')+' · '+money(net,item.currency)+'</small>':''}`;
-    return `<li>${orderItemHeading(item,details)}<div class="actions">${status(state)}${controls}</div></li>`;
+    return `<li>${orderItemHeading(item,details)}<div class="actions">${mode==='buyer' && item.shipment_status && !item.return_state ? '' : status(state)}${controls}</div></li>`;
   }));
 }
 
@@ -731,8 +732,9 @@ function bagPage() {
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
-  const governorates=syria.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
-  const checkout=me.signedIn?`<form data-form="quote"><h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
+  const zones=me.cashOnDelivery ? syria.filter(([key])=>['Damascus','Rif Dimashq'].includes(key)) : syria;
+  const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
+  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>' : me.signedIn?`<form data-form="quote">${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     <div class="fields">
       ${me.cashOnDelivery?`<label>${t('Recipient name','اسم المستلم')}<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="${html(address.name)}" required></label>`:''}
       <label>${t('Governorate','المحافظة')}<select name="governorate" required><option value="">${t('Select','اختر')}</option>${governorates}</select></label>
@@ -767,10 +769,10 @@ function colorFields(entry, prefix='') {
 
 async function uploadedProductPhoto(file) {
   if (!['image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error('photo_invalid');
-  if (file.size>150000) {
-    let image;
-    try {
-      image=await createImageBitmap(file);
+  let image;
+  try {
+    image=await createImageBitmap(file);
+    if (file.size>150000) {
       const canvas=document.createElement('canvas');
       const context=canvas.getContext('2d');
       for (const width of [1200,900,640,480,320]) {
@@ -781,12 +783,12 @@ async function uploadedProductPhoto(file) {
         const encoded=canvas.toDataURL('image/webp',.78);
         if (/^data:image\/webp;/.test(encoded) && encoded.length<=200023) return encoded;
       }
-    } catch {
       throw new Error('photo_invalid');
-    } finally {
-      image?.close();
     }
+  } catch {
     throw new Error('photo_invalid');
+  } finally {
+    image?.close();
   }
   const bytes=new Uint8Array(await file.arrayBuffer());
   let binary='';
@@ -798,10 +800,12 @@ function photoFields(item) {
   const photos=productPhotos(item);
   return `<fieldset class="listing-options"><legend>${t('Product photos','صور المنتج')}</legend>
     <p>${t('Add 3–5 different photos. The first is the cover.','أضف من ٣ إلى ٥ صور مختلفة. الصورة الأولى هي الغلاف.')}</p>
+    <p data-photo-status role="status" tabindex="-1">${photos.length} / 3 ${t('minimum','كحد أدنى')}</p>
     <div class="listing-photo-fields">${Array.from({length:5},(_,i)=>{
       const photo=photos[i] || '';
       return `<div data-photo-slot="${i}"><strong>${i===0?t('Cover photo','صورة الغلاف'):t('Photo','صورة')+' '+(i+1)}${i>=3?' · '+t('Optional','اختيارية'):''}</strong>
-        ${photo?`<img src="${html(photo)}" alt="" loading="lazy">`:''}
+        <img data-preview ${photo ? 'src="'+html(photo)+'"' : 'hidden'} alt="${t('Preview','معاينة')} ${i+1}">
+        <small role="status" data-photo-error></small>
         <label class="field">${t('Upload image','ارفع صورة')}<input name="upload-${i}" type="file" accept="image/jpeg,image/png,image/webp"></label>
         <label class="field">${t('Or enter an HTTPS image URL','أو أدخل رابط صورة HTTPS')}<input name="photo-${i}" type="url" maxlength="900" value="${photo.startsWith('https:')?html(photo):''}"></label>
         ${photo && !photo.startsWith('https:')?`<input name="existing-photo-${i}" type="hidden" value="${html(photo)}">`:''}
@@ -895,10 +899,13 @@ function agreementsList(agreements, admin = false) {
     <strong>${html(record.title)}</strong>
     ${admin ? `<small>${html(record.seller)}</small>` : ''}
     <small>${html(record.created_at)}</small>
+    <small>${t('Document ID','رقم الوثيقة')} <bdi>${html(record.id)}</bdi></small>
     <details ${!admin && !record.signed_at ? 'open' : ''}><summary>${t('Read agreement','قراءة الاتفاقية')}</summary>
       <p class="agreement-text">${html(record.body)}</p>
     </details>
-    ${record.withdrawn_at ? `<p>${t('Withdrawn','مسحوبة')} · ${html(record.withdrawn_at)}</p>` : record.signed_at ? `<p>${t('Signed by','وقّعها')} ${html(record.signed_name)} · ${html(record.signed_at)}</p>`
+    ${record.withdrawn_at ? `<p>${t('Withdrawn','مسحوبة')} · ${html(record.withdrawn_at)}</p>` : record.signed_at ? `<p>${t('Signed by','وقّعها')} ${html(record.signed_name)} · ${html(record.signed_at)}</p>
+      <p><bdi>${html(record.signed_email || '')}</bdi></p>
+      <button type="button" class="btn small" data-print-agreement>${t('Print or save signed PDF','اطبع أو احفظ نسخة موقعة بصيغة PDF')}</button>`
       : admin ? `<span class="status">${t('Awaiting signature','بانتظار التوقيع')}</span>
         ${action(t('Withdraw request','اسحب الطلب'),'admin/agreements/'+record.id,'withdraw')}` : `<form data-form="sign" data-id="${html(record.id)}">
         <label class="field">${t('Full name','الاسم الكامل')}<input required name="name" minlength="2" maxlength="140" autocomplete="name"></label>
@@ -927,7 +934,13 @@ async function sellerPage() {
   let content;
   if (selected === 'agreements') {
     const agreements=await api('seller/agreements');
-    content = panel(labels.agreements,(approved&&!me.seller.agreement_signed?'<p class="notice">'+t('Your shop is approved, but operations remain locked until you sign an active Momty seller agreement.','متجرك معتمد، لكن التشغيل يبقى مقفلاً حتى توقّع اتفاقية مومتي سارية.')+'</p>':'')+agreementsList(agreements));
+    let notice='';
+    if (!agreements.some(record=>!record.withdrawn_at)) {
+      notice=t('Waiting for Momty to issue your agreement. You will receive a notification here.','بانتظار إصدار الاتفاقية من مومتي. سيصلك إشعار هنا.');
+    } else if (approved && !me.seller.agreement_signed) {
+      notice=t('Sign your agreement to start selling.','وقّع الاتفاقية لبدء البيع.');
+    }
+    content=panel(labels.agreements,(notice?'<p class="notice">'+notice+'</p>':'')+agreementsList(agreements));
   } else if (me.seller.application_rejection_note) {
     content = panel(t('Shop application','طلب فتح متجر'),`${status('rejected')}
       <div class="notice"><strong>${t('Reason from Momty','سبب الرفض من مومتي')}</strong>
@@ -1150,11 +1163,11 @@ async function adminPage() {
       [ready.counts.signed_sellers>=2,t('Two approved shops with active signed agreements','متجران معتمدان باتفاقيات موقعة'),ready.counts.signed_sellers, 'agreements'],
       [ready.counts.buyable_sellers>=2,t('In-stock approved listings from two shops','منتجات معتمدة ومتوفرة من متجرين'),ready.counts.buyable_products, 'products'],
       [ready.rates.damascus!=null&&ready.rates.rif!=null,t('Confirmed Damascus and Rif Dimashq rates','رسوم دمشق وريف دمشق المؤكدة'),(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
-      [ready.commissionBps>0,t('Commission rate set (confirm if intentionally 0%)','نسبة العمولة محددة (أكّد إن كانت ٠٪ مقصودة)'),ready.commissionBps/100+'%','commission'],
+      [ready.commissionConfigured,t('Commission rate','نسبة العمولة'),ready.commissionConfigured?ready.commissionBps/100+'%':t('Pending merchant terms','بانتظار اعتماد شروط البائع'),'commission'],
       [ready.liveCarrierVerified,t('Live Joud booking and status contract verified','تم التحقق من الربط الفعلي مع جود'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Manual only','يدوي فقط'),'shipments'],
       [ready.settlementVerified,t('Return fees, payout and carrier reconciliation signed off','تم اعتماد رسوم الإرجاع والتسوية ومستحقات البائعين'),t('Sign-off pending','بانتظار الاعتماد'),'finance']
     ];
-    content=panel(labels.readiness,`<p class="notice">${ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
+    content=panel(labels.readiness,`<p class="notice">${ready.checkoutPaused ? t('Orders are paused pending verified Joud integration.','الطلبات متوقفة حتى التحقق من الربط مع جود.') : ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
       list(checks.map(([ok,label,detail,tab])=>`<li><div><strong>${html(label)}</strong><small>${html(detail)}</small><small>${ok?t('Configured','تم الإعداد'):t('Action required','إجراء مطلوب')}</small></div>${button(t('Review','مراجعة'),tabLink('/admin',tab))}</li>`)))+
       metrics([[t('COD orders','طلبات الدفع عند الاستلام'),ready.counts.cod_orders],[t('Unconfirmed collections','تحصيلات غير مؤكدة'),ready.counts.unconfirmed_collections]]);
   } else if (selected === 'sellers') {
@@ -1167,10 +1180,12 @@ async function adminPage() {
       const moderation = seller.state==='approved' ? action(t('Suspend','إيقاف'),path,'suspended')
         : rejected ? '' : signedAgreement&&!pendingAgreement
           ? action(seller.state==='suspended' ? t('Reactivate','إعادة التفعيل') : t('Approve','موافقة'),path,'approved',seller.application_revision)
-          : button(t('Issue agreement first','أصدر الاتفاقية أولاً'),tabLink('/admin','agreements'));
+          : '';
       return `<li class="moderation-item" id="notice-store-${html(seller.id)}"><div><strong>${html(seller.name)}</strong><small>${html(seller.email)}</small>
         ${seller.description ? `<p class="agreement-text" dir="auto">${html(seller.description)}</p>` : ''}
         ${rejected ? `<p class="notice" dir="auto">${html(seller.application_rejection_note)}</p>` : ''}
+        ${!signedAgreement && !pendingAgreement && !rejected ? button(t('Issue agreement','إصدار اتفاقية'),tabLink('/admin','agreements')+'&focus='+encodeURIComponent(seller.id)) : ''}
+        ${pendingAgreement ? '<p>'+t('Awaiting seller signature','بانتظار توقيع البائع')+'</p>' : ''}
         ${!signedAgreement?'<p class="notice">'+t('A signed active agreement is required before this shop can be approved or operate.','يلزم توقيع اتفاقية سارية قبل اعتماد المتجر أو تشغيله.')+'</p>':''}
         <div class="actions">${status(rejected ? 'rejected' : seller.state)}${moderation}</div>
         ${pending ? `<details><summary>${t('Reject application','رفض الطلب')}</summary>
@@ -1197,6 +1212,7 @@ async function adminPage() {
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
+        ${pending ? '<small role="status" data-review-status>'+t('Open details to check the photos before approval.','افتح التفاصيل للتحقق من الصور قبل الموافقة.')+'</small>' : ''}
         ${pending && (tour || (photos.length>=3 && warning.missing.length===0)) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
         ${item.state === 'hidden' ? action(t('Restore to draft','أعد إلى المسودة'),path,'draft') : action(t('Hide','أخفِ'),path,'hidden')}</div>
         ${pending ? `<form data-form="reject" data-id="${item.id}" data-revision="${item.review_revision}"><label class="field">${t('Reason for rejection','سبب الرفض')}<input required name="note" minlength="3" maxlength="500"></label>
@@ -1237,7 +1253,7 @@ async function adminPage() {
       '<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
-      <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}">${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>
+      <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}" ${seller.id===focus?'selected':''}>${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>
       <label class="field">${t('Agreement title','عنوان الاتفاقية')}<input name="title" required minlength="3" maxlength="120"></label>
       <label class="field">${t('Agreement text','نص الاتفاقية')}<textarea name="body" required minlength="20" maxlength="6000"></textarea></label>
       <button class="btn primary">${t('Request signature','اطلب التوقيع')}</button>
@@ -1248,7 +1264,7 @@ async function adminPage() {
       <small>${html(item.actor)} · ${html(item.created_at)}</small><small>${html(item.target)} ${html(item.note)}</small></div></li>`)));
   } else if (selected === 'commission') {
     content = panel(labels.commission,`<p>${t('The rate applies to new order items. Totals use each item’s saved rate.','تُطبّق النسبة على عناصر الطلبات الجديدة ويُحسب الإجمالي بحسب النسبة المحفوظة لكل عنصر.')}</p>
-      <form data-form="commission"><label class="field">${t('Commission %','نسبة العمولة %')}<input required type="number" name="rate" min="0" max="100" step=".01" value="${commission.commission_bps/100}"></label>
+      <form data-form="commission"><label class="field">${t('Commission %','نسبة العمولة %')}<input required type="number" name="rate" min="0" max="100" step=".01" value="${commission.updated_at || commission.commission_bps ? commission.commission_bps/100 : ''}"></label>
       <button class="btn primary">${t('Save rate','احفظ النسبة')}</button></form>
       <p class="notice">${t('Calculated commission on completed items','العمولة المحسوبة للعناصر المكتملة')} · ${money(totals.commission)}</p>`);
   } else {
@@ -1436,6 +1452,26 @@ async function render() {
     main.insertAdjacentHTML('afterbegin',`<div class="tour-banner"><strong>${t('Example workspace','مساحة تجريبية')} · ${html(tour)}</strong><span>${t('Changes are local to this tab only. Use sample information, not real personal data.','التغييرات محلية في هذه الصفحة. استخدم معلومات نموذجية فقط.')}</span><a class="link" href="/tour" data-exit-tour>${t('Switch preview role','بدّل الدور التجريبي')}</a><a class="link" href="/" data-exit-tour>${t('Exit preview','اخرج من الجولة')}</a></div>`);
     scopeTourLinks(main);
   }
+  for (const entry of main.querySelectorAll('.moderation-item')) {
+    const approve=entry.querySelector('button[data-state="approve"]');
+    const photos=[...entry.querySelectorAll('[data-review-photo] img')];
+    if (!approve || !photos.length) continue;
+    approve.disabled=true;
+    const message=entry.querySelector('[data-review-status]');
+    const review=entry.querySelector('details');
+    const check=async ()=>{
+      if (!review.open) return;
+      try {
+        await Promise.all(photos.map(photo=>photo.decode()));
+        approve.disabled=false;
+        message.textContent='';
+      } catch {
+        message.textContent=t('A photo could not load. Ask the seller to replace it.','تعذر فتح إحدى الصور. اطلب من البائع استبدالها.');
+      }
+    };
+    review.addEventListener('toggle',check);
+    if (review.open) check();
+  }
   main.setAttribute('aria-busy','false');
 }
 
@@ -1467,6 +1503,11 @@ async function update(control, task) {
   if (control) control.disabled = true;
   try { await task(); }
   catch (error) {
+    const feedback=control?.closest('form')?.querySelector('[data-photo-status]');
+    if (feedback && ['photo_invalid','three_photos_required'].includes(error.message)) {
+      feedback.textContent=errorText(error.message);
+      feedback.focus();
+    }
     const refresh = $('#refresh-bag');
     if (['product_unavailable','quote_changed','delivery_quote_unavailable'].includes(error.message) && refresh) {
       checkoutQuote = null;
@@ -1478,7 +1519,32 @@ async function update(control, task) {
   finally { if (control) control.disabled = false; }
 }
 
-main.addEventListener('change',event=>{
+main.addEventListener('change',async event=>{
+  const slot=event.target.closest('[data-photo-slot]');
+  if (slot) {
+    const input=slot.querySelector('input[type=file]');
+    const file=input.files[0];
+    const preview=slot.querySelector('[data-preview]');
+    const error=slot.querySelector('[data-photo-error]');
+    const removed=slot.querySelector('input[type=checkbox]')?.checked;
+    error.textContent='';
+    let src=slot.querySelector('input[type=url]').value || slot.querySelector('input[type=hidden]')?.value;
+    try {
+      if (file && !removed) src=await uploadedProductPhoto(file);
+    } catch {
+      if (input.files[0]!==file) return;
+      error.textContent=errorText('photo_invalid');
+      src='';
+    }
+    if (input.files[0]!==file || removed!==slot.querySelector('input[type=checkbox]')?.checked) return;
+    preview.hidden=removed || !src || !/^(https:|data:image)/i.test(src);
+    if (preview.hidden) preview.removeAttribute('src');
+    else preview.src=src;
+    const form=slot.closest('form');
+    const sources=[...form.querySelectorAll('[data-preview]:not([hidden])')].map(img=>img.src);
+    form.querySelector('[data-photo-status]').textContent=new Set(sources).size+' / 3 '+t('minimum','كحد أدنى');
+    return;
+  }
   const form = event.target.closest('[data-form="bag-add"]');
   if (!form || event.target.name !== 'variant') return;
   const variant = currentProduct.variants.find(item=>item.id===event.target.value);
@@ -1627,6 +1693,7 @@ main.addEventListener('submit', event => {
         break;
       case 'sign':
         await api('seller/agreements/'+form.dataset.id,'PATCH',{name:fields.name,consent:fields.consent==='on'});
+        me=await api('me');
         break;
       case 'agreement':
         await api('admin/agreements','POST',fields);
@@ -1693,6 +1760,21 @@ document.addEventListener('click', event => {
     image.alt=image.dataset.productName;
     image.src=thumbnail.dataset.galleryPhoto || missingProductPhoto;
     for (const button of thumbnail.parentElement.children) button.setAttribute('aria-pressed',String(button===thumbnail));
+    return;
+  }
+  const printAgreement=event.target.closest('[data-print-agreement]');
+  if (printAgreement) {
+    const copy=printAgreement.closest('.agreement').cloneNode(true);
+    copy.removeAttribute('id');
+    copy.querySelector('details').open=true;
+    copy.querySelector('button').remove();
+    const page=document.createElement('article');
+    page.className='signed-copy';
+    const title=document.createElement('h1');
+    title.textContent=t('Momty · Signed agreement','مومتي · اتفاقية موقعة');
+    page.append(title,...copy.children);
+    document.body.append(page);
+    try { window.print(); } finally { page.remove(); }
     return;
   }
   const reviewPhoto=event.target.closest('[data-review-photo]');

@@ -44,9 +44,18 @@ export function joudClient({ login, password, db }, transport = send) {
   }
 
   return {
-    createCashOnDeliveryShipment({ reference, name, mobile, address, area, cost, orderType }) {
+    areas() {
+      return call('/get_areas', 'GET', {});
+    },
+    subAreas() {
+      return call('/get_sub_areas', 'GET', {});
+    },
+    createCashOnDeliveryShipment({ reference, name, mobile, address, area, cost, orderType, feePayer }) {
       if (!reference || !name || !mobile || !address || !area || !orderType ||
           !Number.isFinite(cost) || cost < 0) throw new Error('joud_invalid_shipment');
+      if (feePayer !== undefined && !['customer','sender'].includes(feePayer)) {
+        throw new Error('joud_invalid_fee_payer');
+      }
       return call('/create_order', 'POST', {
         reference_id: reference,
         customer_name: name,
@@ -55,7 +64,11 @@ export function joudClient({ login, password, db }, transport = send) {
         customer_area: area,
         cost,
         order_type_id: orderType,
-        paid: false
+        paid: false,
+        ...(feePayer === undefined ? {} : {
+          delivery_fee_on_customer: feePayer === 'customer',
+          delivery_fee_on_sender: feePayer === 'sender'
+        })
       });
     },
     orderStatus(orderId) {

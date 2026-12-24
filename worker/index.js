@@ -107,10 +107,24 @@ function imageUrl(value) {
   return url.href;
 }
 
-function listingPhotos(values) {
+async function listingPhotos(values) {
   if (!Array.isArray(values) || values.length < 3 || values.length > 5) fail(400,'three_photos_required');
   const photos = values.map(imageUrl);
   if (new Set(photos).size !== photos.length) fail(400,'three_photos_required');
+  for (const photo of photos) {
+    if (!photo.startsWith('data:')) continue;
+    const { default: sharp } = await import('sharp');
+    const bytes = Buffer.from(photo.slice(photo.indexOf(',') + 1), 'base64');
+    try {
+      const image = sharp(bytes, { limitInputPixels: 25000000, failOn: 'warning' });
+      const { format } = await image.metadata();
+      if (!photo.startsWith('data:image/' + format + ';')) fail(400, 'photo_invalid');
+      // Metadata can survive a truncated file. Decode the pixels before saving.
+      await image.stats();
+    } catch {
+      fail(400, 'photo_invalid');
+    }
+  }
   return photos;
 }
 
@@ -124,8 +138,8 @@ function requireListingFacts(facts, descriptions) {
 }
 const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
 
-function productFields(data) {
-  const photos = listingPhotos(data.photos);
+async function productFields(data) {
+  const photos = await listingPhotos(data.photos);
   if (!categories.includes(data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
@@ -152,7 +166,12 @@ function sellerFacts(data,photos) {
 const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
 const deliveryRateColumns=new Map([['Damascus','delivery_damascus_syp'],['Rif Dimashq','delivery_rif_dimashq_syp']]);
 
+// Live bookings are blocked until the verified carrier adapter is wired in.
+// The isolated pilot continues to use its simulated carrier.
+const checkoutPaused = env => env.VERCEL_ENV === 'production';
+
 async function orderQuote(db,env,data) {
+  if (checkoutPaused(env)) fail(409,'checkout_paused');
   const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
   if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
   const address=deliveryAddress(data.address);
@@ -735,7 +754,7 @@ async function api(request, env, path) {
     return json({ store, products });
   }
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
-  if (method === 'GET' && path === '/api/me' && !user) return json({ signedIn: false });
+  if (method === 'GET' && path === '/api/me' && !user) return json(checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
   const purchasedPhoto = path.match(/^\/api\/order-items\/([a-f0-9-]+)\/photo$/i)?.[1];
   if (method==='GET' && purchasedPhoto && uuid.test(purchasedPhoto)) return purchasedItemPhoto(db,user,purchasedPhoto);
@@ -784,7 +803,7 @@ async function api(request, env, path) {
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
     if (path==='/api/admin/readiness' && method==='GET') {
-      const settings=await statement(db,'SELECT commission_bps,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first();
+      const settings=await statement(db,'SELECT commission_bps,updated_by,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first();
       const counts=await statement(db,`SELECT
         (SELECT COUNT(*) FROM sellers s WHERE s.state='approved' AND EXISTS
           (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)) AS signed_sellers,
@@ -793,10 +812,10 @@ async function api(request, env, path) {
         (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
         (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
       const rates={damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
-      return json({counts,rates,commissionBps:settings?.commission_bps??0,
+      return json({counts,rates,commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
-        liveCarrierVerified:false,settlementVerified:false});
+        checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false});
     }
     if (path==='/api/admin/finance' && method==='GET') {
       const [items,shipments,settings]=await Promise.all([
@@ -1006,7 +1025,7 @@ async function api(request, env, path) {
       if (data.state === 'approve') {
         const submission = await statement(db,"SELECT facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
         if (!submission) fail(409,'listing_changed');
-        listingPhotos(savedPhotos(submission.facts));
+        await listingPhotos(savedPhotos(submission.facts));
         requireListingFacts(submission.facts,submission.description_en+' '+submission.description_ar);
       }
       const result = await statement(db, 'UPDATE products SET ' + transitions[data.state] + ',moderation_actor=? WHERE id=?' + conditions[data.state], ...args).run();
@@ -1123,7 +1142,7 @@ async function api(request, env, path) {
     return json(sellerFinancialStatement(items,shipments));
   }
   if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
-    cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
+    checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
@@ -1158,7 +1177,7 @@ async function api(request, env, path) {
     return orderHistory(db,request,user.id);
   }
   if (seller && path === '/api/seller/agreements' && method === 'GET') {
-    return json(await rows(db,'SELECT id,title,body,created_at,signed_name,signed_at,withdrawn_at FROM seller_agreements WHERE seller_id=? ORDER BY created_at DESC',user.id));
+    return json(await rows(db,'SELECT id,title,body,created_at,signed_name,signed_email,signed_at,withdrawn_at FROM seller_agreements WHERE seller_id=? ORDER BY created_at DESC',user.id));
   }
   const agreementId = path.match(/^\/api\/seller\/agreements\/([a-f0-9-]+)$/i)?.[1];
   if (seller && agreementId && method === 'PATCH') {
@@ -1189,7 +1208,7 @@ async function api(request, env, path) {
   }
   if (path === '/api/seller/products' && method === 'POST') {
     const id = crypto.randomUUID();
-    const fields = productFields(data);
+    const fields = await productFields(data);
     const options = data.variants ?? [];
     if (!Array.isArray(options) || options.length > 12) fail(400,'invalid_fields');
     const variants = options.map(option => {
@@ -1217,7 +1236,7 @@ async function api(request, env, path) {
     const args=[sellerProduct,user.id,revision];
     let result;
     if (data.state === 'submit') {
-      listingPhotos(savedPhotos(current.facts));
+      await listingPhotos(savedPhotos(current.facts));
       requireListingFacts(current.facts,current.description_en+' '+current.description_ar);
       result = await statement(db,`UPDATE products SET ${pendingReview} ${scope} AND state='draft' AND review_state<>'pending'`,...args).run();
     } else if (data.state === 'draft') {
@@ -1225,12 +1244,12 @@ async function api(request, env, path) {
     } else {
       const expected=[integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)];
       if (data.inventory === true) {
-        listingPhotos(savedPhotos(current.facts));
+        await listingPhotos(savedPhotos(current.facts));
         result = await statement(db,`UPDATE products SET price=?,stock=?,${pendingReview} ${scope} AND stock=? AND price=?`,
           integer(data.price,1,1000000000),integer(data.stock,0,100000),...args,...expected).run();
       } else {
         result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
-          ${pendingReview} ${scope} AND stock=? AND price=?`,...productFields(data),...args,...expected).run();
+          ${pendingReview} ${scope} AND stock=? AND price=?`,...await productFields(data),...args,...expected).run();
       }
     }
     if (!result.meta.changes) fail(409,'listing_changed');
@@ -1241,7 +1260,7 @@ async function api(request, env, path) {
     const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
     const current=await statement(db,`SELECT facts,review_note,state,review_state FROM products WHERE id=? AND ${enabled} AND currency='SYP' AND review_revision=?`,id,user.id,revision).first();
     if (!current) fail(409,'listing_changed');
-    listingPhotos(savedPhotos(current.facts));
+    await listingPhotos(savedPhotos(current.facts));
     const price=integer(data.price,1,1000000000), stock=integer(data.stock,0,100000);
     const label=text(data.label,1,80);
     const editedId=variantId || crypto.randomUUID();

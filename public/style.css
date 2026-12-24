@@ -179,6 +179,15 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
 .workspace .panel h2 { margin-bottom:16px; }
 .dashboard-tabs + .metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); }
 .agreement-text { white-space:pre-wrap; max-width:75ch; margin-top:12px; }
+.agreement bdi { overflow-wrap:anywhere; }
+.signed-copy { display:none; }
+@media print {
+  body:has(> .signed-copy) > :not(.signed-copy) { display:none !important; }
+  .signed-copy { display:block; color:black; background:white; overflow-wrap:anywhere; }
+  .signed-copy small { display:block; margin-block:8px; }
+  .signed-copy summary { display:none; }
+  .signed-copy .agreement-text { max-width:none; }
+}
 .agreement form, .auth-actions { margin-top:14px; }
 .check { display:flex; gap:8px; align-items:flex-start; margin-block:10px 16px; }
 .check input { margin:5px 0 0; }

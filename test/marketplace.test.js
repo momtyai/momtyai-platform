@@ -97,6 +97,18 @@ const product = {
   material:'Cotton',size:'One size',care:'Machine wash cold',age_months:6,category:'feeding',price:19500,stock:2
 };
 
+test('live checkout stays closed for both request and COD until Joud is integrated',async()=>{
+  for (const mode of ['request','cod']) {
+    const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:mode}});
+    assert.equal((await request('me'))[1].checkoutPaused,true);
+    assert.equal((await request('me','GET',buyer))[1].checkoutPaused,true);
+    const data=checkoutData([{id:crypto.randomUUID(),price:100,quantity:1}]);
+    for (const path of ['checkout/quote','orders']) {
+      assert.deepEqual(await request(path,'POST',buyer,data),[409,{error:'checkout_paused'}]);
+    }
+  }
+});
+
 async function signSellerAgreement(request,account) {
   const [issued,agreement]=await request('admin/agreements','POST',admin,{
     seller_id:account[0],title:'Momty seller agreement',body:'The seller agrees to follow Momty marketplace rules and operating requirements.'
@@ -358,6 +370,11 @@ test('purchase snapshots survive listing changes and inline photos follow order 
   const cover='data:image/png;base64,'+image.toString('base64');
   await request('seller/register','POST',seller,{name:'Snapshot store'});
   assert.equal((await approveSeller(request,seller))[0],200);
+  for (const invalid of [cover.slice(0, 2000), cover.replace('image/png','image/jpeg'), 'data:image/png;base64,YnJva2Vu']) {
+    const [status, body] = await request('seller/products','POST',seller,{...product,photos:[invalid,...product.photos.slice(1)]});
+    assert.equal(status,400);
+    assert.equal(body.error,'photo_invalid');
+  }
   const variants=[{label:'Blue · 6 months',price:20000,stock:3}];
   const [created,{id}]=await request('seller/products','POST',seller,{...product,photos:[cover,...product.photos.slice(1)],variants});
   assert.equal(created,201);
@@ -784,6 +801,9 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(readiness.liveCarrierVerified,false);
   assert.equal(readiness.carrierMode,'simulation');
   assert.deepEqual(readiness.rates,{damascus:null,rif:null});
+  assert.equal(readiness.commissionConfigured,false);
+  assert.equal((await request('admin/commission','PATCH',admin,{bps:0}))[0],200);
+  assert.equal((await request('admin/readiness','GET',admin))[1].commissionConfigured,true);
   assert.equal((await request('admin/commission','PATCH',admin,{bps:1000}))[0],200);
   const ratesPath='admin/delivery-rates';
   assert.deepEqual(await request(ratesPath,'GET',admin),[200,{damascus:null,rif:null}]);
