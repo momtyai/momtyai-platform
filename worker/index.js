@@ -16,7 +16,7 @@ const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN
 // Recorded operational gates: no carrier booking or payment is implied.
 const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_approved')";
 const returnReceived = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
-const returnDetails = `CASE WHEN i.return_state='requested' AND ${returnReceived} THEN 'received'
+const returnDetails = `i.return_quantity,i.return_restock_quantity,CASE WHEN i.return_state='requested' AND ${returnReceived} THEN 'received'
   WHEN i.return_state='requested' AND ${returnPickup} THEN 'pickup_approved' ELSE i.return_state END AS return_progress,
   (SELECT a.note FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='return_requested'
     ORDER BY a.created_at DESC LIMIT 1) AS return_reason,
@@ -862,8 +862,8 @@ async function api(request, env, path) {
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state IN ('requested','accepted'))) AS open,
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
-          (SELECT CAST(COALESCE(SUM((quantity*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
-            WHERE i.state='completed' AND COALESCE(i.return_state,'')<>'approved' AND o.currency='SYP') AS commission`).first() : null,
+          (SELECT CAST(COALESCE(SUM(((CASE WHEN i.return_state='approved' THEN quantity-COALESCE(return_quantity,quantity) ELSE quantity END)*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
+            WHERE i.state='completed' AND o.currency='SYP') AS commission`).first() : null,
         include('audit') ? rows(db,'SELECT * FROM marketplace_audit ORDER BY created_at DESC,id DESC LIMIT 100') : [],
         include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
       ]);
@@ -921,14 +921,19 @@ async function api(request, env, path) {
           'return-received:'+staffOrder,user.email,String(fee),note,staffOrder).run();
         if (!result.meta.changes) fail(409,'order_changed');
       } else {
-        if (data.refund_confirmed!==true||typeof data.restock!=='boolean') fail(400,'invalid_fields');
+        const explicitQuantity=data.restock_quantity!==undefined;
+        if (data.refund_confirmed!==true||(!explicitQuantity&&typeof data.restock!=='boolean')) fail(400,'invalid_fields');
+        const confirmed=explicitQuantity?integer(data.restock_quantity,0,20):null;
+        const restock=explicitQuantity?confirmed>0:data.restock;
         const result=await statement(db,`UPDATE order_items SET return_state='approved',restock_return=?,
-          refund_amount=quantity*unit_price,refund_recorded_at=CURRENT_TIMESTAMP,operation_actor=?,operation_note=?
+          return_restock_quantity=COALESCE(?,CASE WHEN ?=1 THEN COALESCE(return_quantity,quantity) ELSE 0 END),
+          refund_amount=COALESCE(return_quantity,quantity)*unit_price,refund_recorded_at=CURRENT_TIMESTAMP,operation_actor=?,operation_note=?
           WHERE id=? AND return_state='requested' AND refund_recorded_at IS NULL
+          AND COALESCE(?,0)<=COALESCE(return_quantity,quantity)
           AND EXISTS (SELECT 1 ${base} AND ${returnPickup} AND ${returnReceived}
             AND EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_id=i.order_id AND sh.seller_id=i.seller_id
             AND sh.status='delivered' AND sh.collected=sh.subtotal+sh.delivery))`,
-          Number(data.restock),user.email,note,staffOrder,staffOrder).run();
+          Number(restock),confirmed,Number(restock),user.email,note,staffOrder,confirmed,staffOrder).run();
         if (!result.meta.changes) fail(409,'order_changed');
       }
       return json({ok:true});
@@ -1039,9 +1044,22 @@ async function api(request, env, path) {
       : data.action==='return'
         ? "return_state='requested' WHERE state='completed' AND fulfillment='delivered' AND return_state IS NULL"
         : fail(400,'invalid_fields');
-    const codReturn=data.action==='return'&&Boolean(await statement(db,`SELECT 1 AS present FROM order_items i JOIN orders o ON o.id=i.order_id
-      WHERE i.id=? AND o.buyer_id=? AND o.payment_mode='cod'`,buyerItem,user.id).first());
-    const reason=data.action==='return'&&(codReturn||data.reason!==undefined)?text(data.reason,3,300):'';
+    if (data.action==='return') {
+      const codLine=await statement(db,`SELECT i.quantity FROM order_items i JOIN orders o ON o.id=i.order_id
+        WHERE i.id=? AND o.buyer_id=? AND o.payment_mode='cod'`,buyerItem,user.id).first();
+      if (codLine) {
+        const reason=text(data.reason,3,300);
+        const quantity=data.quantity===undefined?codLine.quantity:integer(data.quantity,1,codLine.quantity);
+        const result=await statement(db,`UPDATE order_items SET return_state='requested',return_quantity=?,operation_actor=?,operation_note=?
+          WHERE id=? AND state='completed' AND fulfillment='delivered' AND return_state IS NULL
+          AND EXISTS (SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=? AND payment_mode='cod')`,
+          quantity,user.email,reason,buyerItem,user.id).run();
+        if (!result.meta.changes) fail(409,'order_changed');
+        return json({ok:true});
+      }
+      if (data.quantity!==undefined) fail(409,'order_changed');
+    }
+    const reason=data.action==='return'&&data.reason!==undefined?text(data.reason,3,300):'';
     const result=await statement(db,"UPDATE order_items SET operation_actor=?,operation_note=?,"+update+
       ' AND id=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_items.order_id AND buyer_id=?)',user.email,reason,buyerItem,user.id).run();
     if (!result.meta.changes) fail(409,'order_changed');

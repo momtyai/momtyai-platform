@@ -4,14 +4,15 @@ function amount(value) {
 
 function summarize(items, shipments) {
   const financial = items.filter(item => item.payment_mode === 'cod' || item.payment_mode === 'test');
-  const completed = financial.filter(item => item.state === 'completed');
+  const completed = financial.filter(item => item.state === 'completed').map(item => {
+    const retained = item.return_state === 'approved'
+      ? amount(item.quantity)-amount(item.return_quantity ?? item.quantity)
+      : amount(item.quantity);
+    return {...item,commission_amount:Math.round(retained*amount(item.unit_price)*amount(item.commission_bps)/10000)};
+  });
   const gross = completed.reduce((sum,item)=>sum+amount(item.quantity)*amount(item.unit_price),0);
   const refunds = completed.reduce((sum,item)=>sum+amount(item.refund_amount),0);
-  const commission = completed.reduce((sum,item)=>{
-    if (item.return_state === 'approved') return sum;
-    const line = amount(item.quantity)*amount(item.unit_price);
-    return sum+Math.round(line*amount(item.commission_bps)/10000);
-  },0);
+  const commission = completed.reduce((sum,item)=>sum+item.commission_amount,0);
   const returnDeliveryFees=completed.reduce((sum,item)=>sum+amount(item.return_delivery_fee),0);
   const deliveryFees = completed.reduce((sum,item)=>sum+amount(item.delivery_fee),0);
   const cashCollected = shipments.reduce((sum,shipment)=>sum+(shipment.collected==null?0:amount(shipment.collected)),0);
