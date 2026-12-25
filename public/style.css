@@ -179,6 +179,8 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
 .dashboard-tabs [aria-current=page] { color:#fff; background:var(--accent); border-color:var(--accent); }
 .workspace .panel h2 { margin-bottom:16px; }
 .dashboard-tabs + .metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); }
+.finance-metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); }
+.finance-metrics .metric { overflow-wrap:anywhere; }
 .agreement-text { white-space:pre-wrap; max-width:75ch; margin-top:12px; }
 .agreement bdi { overflow-wrap:anywhere; }
 [data-windows] { display:block; margin-block-start:6px; font-variant-numeric:tabular-nums; }

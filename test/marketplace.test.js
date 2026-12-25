@@ -750,11 +750,18 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(reconciliation.totals.sellerNet,22500);
   assert.equal((await request('admin/finance','GET',buyer))[0],403);
 
+  const [ledgerStatus,simulatedLedger]=await request('seller/finance/ledger','GET',seller);
+  assert.equal(ledgerStatus,200);
+  assert.equal(simulatedLedger.entries.length,4);
+  assert.ok(simulatedLedger.entries.every(entry=>entry.payment_mode==='test'));
+  assert.equal(simulatedLedger.entries.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),0);
   const event=dashboard.audit.find(row=>row.target===a.id&&row.decision==='return_approved');
   assert.ok(event.shop_name&&event.name_ar&&event.order_id);
   runtime.VERCEL_ENV='production';
   assert.equal((await request('admin/finance','GET',admin))[1].totals.gross,0);
   assert.equal((await request('seller/finance','GET',seller))[1].items.length,0);
+  assert.deepEqual((await request('seller/finance/ledger','GET',seller))[1].entries,[]);
+  assert.deepEqual((await request('admin/finance/ledger','GET',admin))[1].entries,[]);
   assert.equal((await request('admin','GET',admin))[1].totals.commission,0);
   delete runtime.VERCEL_ENV;
   const lastStock=[{...items[1],quantity:2}];
@@ -1015,6 +1022,35 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(otherFinance.totals.returnDeliveryFees,0);
   assert.equal(otherFinance.totals.sellerNet,17550);
 
+  const getLedger=async(role,account,query='')=>{
+    const [status,ledger]=await request(role+'/finance/ledger'+query,'GET',account);
+    assert.equal(status,200);
+    return ledger;
+  };
+  const ledgerA=await getLedger('seller',seller);
+  const ledgerB=await getLedger('seller',other);
+  const staffLedger=await getLedger('admin',admin);
+  assert.equal((await request('seller/finance/ledger','GET',buyer))[0],403);
+  assert.equal((await request('admin/finance/ledger','GET',seller))[0],403);
+  assert.equal((await request('seller/finance/ledger'))[0],401);
+  assert.equal((await request('admin/finance/ledger?page=0','GET',admin))[0],400);
+  assert.deepEqual(await getLedger('admin',admin,'?page=2'),{entries:[],page:2,hasNext:false});
+  assert.equal(ledgerA.hasNext,false);
+  assert.equal(new Set(staffLedger.entries.map(entry=>entry.id)).size,staffLedger.entries.length);
+  assert.deepEqual(staffLedger.entries.filter(entry=>entry.seller_id===seller[0]),ledgerA.entries);
+  assert.deepEqual(staffLedger.entries.filter(entry=>entry.seller_id===other[0]),ledgerB.entries);
+  assert.ok(staffLedger.entries.every(entry=>entry.order_id===order.id&&Number.isFinite(Date.parse(entry.recorded_at))));
+  assert.equal(ledgerA.entries.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),sellerFinance.totals.sellerNet);
+  assert.equal(ledgerB.entries.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),otherFinance.totals.sellerNet);
+  assert.deepEqual(Object.fromEntries(ledgerA.entries.filter(entry=>entry.item_id===returnedItem.id)
+    .map(entry=>[entry.kind,entry.amount])),{sale:58500,commission:-5850,refund:-39000,commission_reversal:3900,seller_return_fee:-10000});
+  const collection=ledgerA.entries.find(entry=>entry.kind==='carrier_collection');
+  assert.equal(collection.amount,128000);
+  assert.equal(collection.shipment_id,shipment.id);
+  assert.equal(collection.seller_balance_effect,0);
+  assert.deepEqual((await getLedger('seller',seller)).entries,ledgerA.entries);
+
+
   const changedMind=delivered.find(line=>line.shipment_id===unshipped.shipment_id);
   const adminPath='admin/orders/'+changedMind.id;
   assert.equal((await request('orders/'+changedMind.id,'PATCH',buyer,{action:'return',reason:'Changed my mind'}))[0],200);
@@ -1029,6 +1065,12 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(afterChange.sellerNet,0);
   assert.equal(afterChange.returnDeliveryFees,0);
   assert.equal(afterChange.refunds-afterChange.buyerReturnFees,16500);
+  const changeLedger=(await getLedger('seller',other)).entries;
+  const buyerFee=changeLedger.find(entry=>entry.kind==='buyer_return_fee');
+  assert.equal(buyerFee.amount,3000);
+  assert.equal(buyerFee.seller_balance_effect,0);
+  assert.ok(!changeLedger.some(entry=>entry.kind==='seller_return_fee'));
+  assert.equal(changeLedger.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),afterChange.sellerNet);
 
   const returnOrder={...checkoutData([items.at(-1)]),address:recipient,mode:'cod',delivery:80000,fees:[['other',80000]]};
   assert.equal((await request('orders','POST',buyer,returnOrder))[0],201);

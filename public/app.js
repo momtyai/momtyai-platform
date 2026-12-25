@@ -1070,8 +1070,8 @@ function tabs(base, labels, selected) {
     Object.entries(labels).map(([key,label]) => `<a class="btn small" href="${tabLink(base,key)}"${selected === key ? ' aria-current="page"' : ''}>${label}</a>`).join('') + '</nav>';
 }
 
-function metrics(entries) {
-  return '<div class="metrics">' + entries.map(([label,value]) => `<div class="metric"><strong>${value}</strong>${label}</div>`).join('') + '</div>';
+function metrics(entries, extraClass = '') {
+  return '<div class="metrics '+extraClass+'">' + entries.map(([label,value]) => `<div class="metric"><strong>${value}</strong>${label}</div>`).join('') + '</div>';
 }
 
 function panel(title,content) {
@@ -1223,7 +1223,7 @@ async function sellerPage() {
       const shipments=me.deliveryOperations?await api('seller/shipments'+(ref?'?ref='+encodeURIComponent(ref):'')):[];
       content = (shipments.length?panel(t('Shipments','الشحنات'),list(shipments.map(sellerShipmentCard))):'') + panel(t('Order history','سجل الطلبات'),await historyWorkspace('seller',orders));
     } else if (selected === 'finance') {
-      const statement=await api('seller/finance');
+      const [statement,ledger]=await Promise.all([api('seller/finance'),settlementLedgerPanel('seller')]);
       const totals=statement.totals;
       content=printDocumentButton(t('Save statement as PDF','حفظ الكشف بصيغة PDF'))+'<section data-document><h2>'+html(me.seller.name)+' · '+labels.finance+'</h2>'+settlementNote()+balanceReview(statement)+metrics([
         [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
@@ -1237,7 +1237,7 @@ async function sellerPage() {
       [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
       [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
       [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
-      ])+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
+      ],'finance-metrics')+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
         const gross=item.quantity*item.unit_price;
         const commission=item.commission_amount;
         return `<li><div><strong>${localized(item)}</strong><small>#${html(item.order_id.slice(0,8))} · ${html(orderDate(item.created_at))} · ${item.payment_mode==='test'?t('Simulated','تجريبي'):t('Cash on delivery','الدفع عند الاستلام')}</small>
@@ -1249,7 +1249,7 @@ async function sellerPage() {
         <small>${t('Amount due','المبلغ المطلوب')} · ${money(shipment.subtotal+shipment.delivery,'SYP')}</small>
         <small>${shipmentStatus(shipment.status)} · ${t('Delivery fee','رسوم التوصيل')} · ${money(shipment.delivery,'SYP')}</small>
         <small>${t('Cash collected','النقد المحصّل')} · ${shipment.collected==null?t('Not confirmed','غير مؤكّد'):money(shipment.collected,'SYP')}</small></div></li>`)):empty(t('No carrier collection records yet.','لا توجد سجلات تحصيل من شركة التوصيل بعد.')))+
-      '<p class="notice">'+t('This is a calculated statement, not a payout confirmation. Momty does not transfer money from this screen. Test orders are simulations.','هذا كشف حساب محسوب وليس تأكيدًا للدفع. مومتي لا تحوّل الأموال من هذه الشاشة. الطلبات التجريبية محاكاة.')+'</p></section>';
+      ledger+'<p class="notice">'+t('This is a calculated statement, not a payout confirmation. Momty does not transfer money from this screen. Test orders are simulations.','هذا كشف حساب محسوب وليس تأكيدًا للدفع. مومتي لا تحوّل الأموال من هذه الشاشة. الطلبات التجريبية محاكاة.')+'</p></section>';
     } else {
       content = (!products.length?panel(t('Your shop is approved','مبروك، متجرك معتمد'),button(t('Complete shop profile','أكمل ملف المتجر'),tabLink('/seller','shop'))+' '+button(t('Add your first product','أضف أول منتج'),tabLink('/seller','new'),true)):'')+metrics([
         [t('Available listings','المنتجات المتاحة للبيع'),products.filter(item=>item.state==='active' && !item.paused && item.review_state==='approved' && !listingIssues(item).length).length],
@@ -1462,6 +1462,38 @@ function balanceReview(statement) {
   ].filter(Boolean);
   return flags.length?'<ul class="notice">'+flags.map(message=>'<li>'+message+'</li>').join('')+'</ul>':'';
 }
+async function settlementLedgerPanel(role) {
+  if (tour || deliveryDemo) return '';
+  const pageValue=pageUrl.searchParams.get('ledger_page');
+  const query=new URLSearchParams(pageValue ? {page:pageValue} : {});
+  const {entries,page,hasNext}=await api(role+'/finance/ledger?'+query);
+  const labels={
+    sale:['Delivered merchandise','قيمة المنتجات المسلّمة'],commission:['Commission','العمولة'],
+    refund:['Returned merchandise value','قيمة المنتجات المرتجعة'],commission_reversal:['Commission reversal','عكس عمولة المرتجع'],
+    seller_return_fee:['Seller-paid return delivery','أجرة الإرجاع على البائع'],buyer_return_fee:['Buyer-paid return delivery','أجرة الإرجاع على المشتري'],
+    carrier_collection:['Carrier cash reported','النقد المحصّل حسب شركة التوصيل']
+  };
+  const base=tabLink('/'+role,'finance');
+  const href=number=>base+'&ledger_page='+number+'#settlement-ledger';
+  const ledgerRows=entries.map(entry=>{
+    const order=tabLink('/'+role,'orders')+'&ref='+encodeURIComponent(entry.order_id);
+    const shipment=role==='admin'&&entry.shipment_id
+      ? ' · <a class="link" href="'+html(tabLink('/admin','shipments')+'&ref='+encodeURIComponent(entry.order_id)+'&shipment='+encodeURIComponent(entry.shipment_id))+'">'+
+        t('Shipment','الشحنة')+' #'+html(entry.shipment_id.slice(0,8))+'</a>'
+      : '';
+    return `<li><div><strong>${t(...labels[entry.kind])}</strong>
+      <small>${html(orderDate(entry.recorded_at))}${role==='admin'?' · '+html(entry.seller):''}${entry.payment_mode==='test'?' · '+t('Simulated','تجريبي'):''}</small>
+      <small><a class="link" href="${html(order)}">${t('Order','الطلب')} #${html(entry.order_id.slice(0,8))}</a>${shipment}</small>
+      ${entry.seller_balance_effect===0?'<small>'+t('Seller balance effect','الأثر على رصيد البائع')+' · '+money(0,entry.currency)+'</small>':''}
+      </div><bdi>${money(entry.amount,entry.currency)}</bdi></li>`;
+  });
+  const navigation=page>1||hasNext ? `<div class="actions">
+    ${page>1?button(t('Previous','السابق'),href(page-1)):''}
+    ${hasNext?button(t('Next','التالي'),href(page+1)):''}</div>` : '';
+  return `<div id="settlement-ledger">${panel(t('Settlement transactions','معاملات التسوية'),
+    (entries.length?list(ledgerRows):empty(t('No settlement transactions yet.','لا توجد معاملات تسوية بعد.')))+navigation)}</div>`;
+}
+
 function settlementNote() {
   return '<p class="notice">'+t('Thursday payouts follow collection confirmation and return reconciliation. These cumulative estimates do not subtract previous payouts.','الصرف يوم الخميس بعد تأكيد التحصيل وتسوية الإرجاعات. الأرقام تقديرية وتراكمية ولا تخصم الدفعات السابقة.')+'</p>';
 }
@@ -1637,7 +1669,7 @@ async function adminPage() {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
       [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order management','إدارة الطلبات'),await historyWorkspace('admin',orders)) + pilotBalances(orders);
   } else if (selected === 'finance') {
-    const statement=await api('admin/finance');
+    const [statement,ledger]=await Promise.all([api('admin/finance'),settlementLedgerPanel('admin')]);
     const totals=statement.totals;
     const warnings=(!statement.commissionConfigured?'<p class="notice">'+t('Commission is pending. Confirm the rate with merchants before accepting orders.','العمولة قيد الاتفاق. اعتمد النسبة مع البائعين قبل استقبال الطلبات.')+'</p>':'')+
       (statement.deliveryRates.damascus==null||statement.deliveryRates.rif==null?'<p class="notice">'+t('Delivery rates are incomplete. Configure the supported governorates before enabling cash-on-delivery checkout.','أسعار التوصيل غير مكتملة. اضبط المحافظات المدعومة قبل تفعيل الدفع عند الاستلام.')+'</p>':'');
@@ -1653,14 +1685,14 @@ async function adminPage() {
       [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
       [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
       [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
-    ])+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
+    ],'finance-metrics')+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
       <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(seller.totals.refunds,'SYP')}</small>
       <small>${t('Commission','العمولة')} · ${money(seller.totals.commission,'SYP')} · ${t('Estimated net','الصافي التقديري')} · ${money(seller.totals.sellerNet,'SYP')}</small>
       <small>${t('Delivery fees','رسوم التوصيل')} · ${money(seller.totals.deliveryFees,'SYP')} · ${t('Cash collected','النقد المحصّل')} · ${money(seller.totals.cashCollected,'SYP')}</small>
       ${balanceReview(seller)}
       <small>${seller.totals.pendingOrderItems} ${t('open financial order items','عناصر مالية مفتوحة')} · ${seller.totals.unconfirmedCollections} ${t('delivery collections unconfirmed','تحصيلات تسليم غير مؤكدة')}</small>
       </div></li>`)):empty(t('No COD or simulated transactions to reconcile yet.','لا توجد معاملات دفع عند الاستلام أو تجريبية لتسويتها بعد.')))+
-      '<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
+      ledger+'<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
       <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}" ${seller.id===focus?'selected':''}>${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>

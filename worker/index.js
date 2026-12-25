@@ -533,6 +533,52 @@ async function authentication(request,env,path) {
   fail(503,'auth_unavailable');
 }
 
+async function settlementLedger(db, env, request, sellerId) {
+  const params = new URL(request.url).searchParams;
+  const page = integer(Number(params.get('page') || 1),1,100000);
+  const pageSize = 25;
+  const scoped = sellerId !== undefined;
+  const scope = `${financeScope(env)}${scoped?' AND s.id=?':''}`;
+  const entries = await rows(db,`WITH delivered_items AS (
+    SELECT i.id AS item_id,i.order_id,sh.id AS shipment_id,i.seller_id,s.name AS seller,o.currency,o.payment_mode,
+      i.quantity*i.unit_price AS gross,i.refund_amount,i.refund_recorded_at,
+      (i.quantity*i.unit_price*i.commission_bps+5000)/10000 AS commission,
+      ((CASE WHEN i.return_state='approved' THEN i.quantity-COALESCE(i.return_quantity,i.quantity) ELSE i.quantity END)
+        *i.unit_price*i.commission_bps+5000)/10000 AS retained_commission,
+      CASE WHEN ${buyerPaysReturn} THEN CAST(receipt.decision AS BIGINT) END AS buyer_fee,
+      CASE WHEN NOT ${buyerPaysReturn} THEN CAST(receipt.decision AS BIGINT) END AS seller_fee,
+      receipt.created_at AS received_at,COALESCE((SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at,
+        (SELECT a.created_at FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='delivered'
+          ORDER BY a.created_at,a.id LIMIT 1),o.created_at) AS delivered_at
+    FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
+    LEFT JOIN shipments sh ON sh.order_id=i.order_id AND sh.seller_id=i.seller_id
+    LEFT JOIN marketplace_audit receipt ON receipt.id='return-received:' || i.id
+    WHERE i.state='completed' AND o.payment_mode IN ('cod','test')${scope}
+  ), item_entries AS (
+    SELECT d.*,k.kind,
+      CASE k.kind WHEN 'sale' THEN d.gross WHEN 'commission' THEN -d.commission
+        WHEN 'refund' THEN -d.refund_amount WHEN 'commission_reversal' THEN d.commission-d.retained_commission
+        WHEN 'seller_return_fee' THEN -d.seller_fee WHEN 'buyer_return_fee' THEN d.buyer_fee END AS amount,
+      CASE k.kind WHEN 'sale' THEN d.delivered_at WHEN 'commission' THEN d.delivered_at
+        WHEN 'seller_return_fee' THEN d.received_at ELSE d.refund_recorded_at END AS recorded_at
+    FROM delivered_items d CROSS JOIN (
+      SELECT 'sale' AS kind UNION ALL SELECT 'commission' UNION ALL SELECT 'refund'
+      UNION ALL SELECT 'commission_reversal' UNION ALL SELECT 'seller_return_fee' UNION ALL SELECT 'buyer_return_fee'
+    ) k
+  ), ledger AS (
+    SELECT item_id || ':' || kind AS id,kind,order_id,item_id,shipment_id,seller_id,seller,currency,payment_mode,amount,recorded_at,
+      CASE WHEN kind='buyer_return_fee' THEN 0 ELSE amount END AS seller_balance_effect
+    FROM item_entries WHERE amount<>0 AND recorded_at IS NOT NULL
+    UNION ALL
+    SELECT sh.id || ':carrier_collection','carrier_collection',sh.order_id,CAST(NULL AS TEXT),sh.id,sh.seller_id,s.name,
+      o.currency,o.payment_mode,sh.collected,COALESCE((SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at),0
+    FROM shipments sh JOIN orders o ON o.id=sh.order_id JOIN sellers s ON s.id=sh.seller_id
+    WHERE sh.status='delivered' AND sh.collected IS NOT NULL AND o.payment_mode='cod'${scope}
+  ) SELECT * FROM ledger ORDER BY recorded_at DESC,id DESC LIMIT ? OFFSET ?`,
+  ...(scoped?[sellerId,sellerId]:[]),pageSize+1,(page-1)*pageSize);
+  return json({entries:entries.slice(0,pageSize),page,hasNext:entries.length>pageSize});
+}
+
 async function orderHistory(db, request, sellerId) {
   const params = new URL(request.url).searchParams;
   const reference = (params.get('ref') || '').trim().toLowerCase().replace(/^#/, '');
@@ -945,6 +991,7 @@ async function api(request, env, path) {
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
         checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false});
     }
+    if (path==='/api/admin/finance/ledger' && method==='GET') return settlementLedger(db,env,request);
     if (path==='/api/admin/finance' && method==='GET') {
       const [items,shipments,settings]=await Promise.all([
         rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,
@@ -1275,9 +1322,10 @@ async function api(request, env, path) {
   const seller = await statement(db, `SELECT id,name,state,shop_slug,description,seller_contact,shop_categories,banner,logo,application_revision,application_rejection_note,
     EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL) AS agreement_signed
     FROM sellers WHERE id=?`, user.id).first();
-  if (method === 'GET' && path === '/api/seller/finance') {
+  if (method === 'GET' && ['/api/seller/finance','/api/seller/finance/ledger'].includes(path)) {
     if (seller?.state !== 'approved') fail(403,'store_approval_required');
     if (!seller.agreement_signed) fail(403,'agreement_required');
+    if (path.endsWith('/ledger')) return settlementLedger(db,env,request,user.id);
     const [items,shipments]=await Promise.all([
       rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
         i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
