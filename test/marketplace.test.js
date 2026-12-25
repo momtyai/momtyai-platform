@@ -812,7 +812,8 @@ test('Supabase password registration requires verified email and issues only a s
 
 test('cash-on-delivery checkout, scoped shipment timelines and independent delivery', async () => {
   const recipient={...address,name:'Momty Test Buyer'};
-  const request = await setup({env:{
+  let runtime;
+  const request = await setup({captureEnv:env=>{runtime=env;},env:{
     MOMTY_CHECKOUT_MODE:'cod',
     MOMTY_DEMO_CARRIER:simulateJoudUpdate
   }});
@@ -982,7 +983,7 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal((await request('seller/orders/'+returnedItem.id,'PATCH',seller,{state:'return_approved'}))[0],409);
   assert.equal((await request(returnAdmin,'PATCH',seller,{state:'cod_return_approve',reason_code:'seller_error',note}))[0],403);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_received',fee:100,note}))[0],409);
-  const refund={state:'cod_return_refund',note,refund_confirmed:true,restock_quantity:1};
+  const refund={state:'cod_return_refund',note,refund_confirmed:true,restock_quantity:1,net_refund:39000};
   assert.equal((await request(returnAdmin,'PATCH',admin,refund))[0],409);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_approve',reason_code:'seller_error',note}))[0],200);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_reject',note}))[0],409);
@@ -1056,21 +1057,40 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal((await request('orders/'+changedMind.id,'PATCH',buyer,{action:'return',reason:'Changed my mind'}))[0],200);
   assert.equal((await request(adminPath,'PATCH',admin,{state:'cod_return_approve',note}))[0],400);
   assert.equal((await request(adminPath,'PATCH',admin,{state:'cod_return_approve',reason_code:'change_of_mind',note}))[0],200);
-  assert.equal((await request(adminPath,'PATCH',admin,{state:'cod_return_received',fee:196,note}))[0],409);
   assert.equal((await request(adminPath,'PATCH',admin,{state:'cod_return_received',fee:30,note}))[0],200);
+  assert.equal((await request(adminPath,'PATCH',admin,{state:'cod_return_received',fee:30,note}))[0],409);
+  const missingAmount={...refund,restock_quantity:0};
+  delete missingAmount.net_refund;
+  assert.equal((await request(adminPath,'PATCH',admin,missingAmount))[0],409);
+  assert.equal((await request(adminPath,'PATCH',admin,{...refund,restock_quantity:0,net_refund:16500}))[0],409);
+  assert.equal((await request(adminPath,'PATCH',admin,{...refund,restock_quantity:0,net_refund:19500}))[0],200);
   assert.equal((await request(adminPath,'PATCH',admin,{...refund,restock_quantity:0,net_refund:19500}))[0],409);
-  assert.equal((await request(adminPath,'PATCH',admin,{...refund,restock_quantity:0,net_refund:16500}))[0],200);
   const afterChange=(await request('seller/finance','GET',other))[1].totals;
-  assert.equal(afterChange.buyerReturnFees,3000);
-  assert.equal(afterChange.sellerNet,0);
-  assert.equal(afterChange.returnDeliveryFees,0);
-  assert.equal(afterChange.refunds-afterChange.buyerReturnFees,16500);
+  assert.equal(afterChange.buyerReturnFees,0);
+  assert.equal(afterChange.sellerNet,-3000);
+  assert.equal(afterChange.returnDeliveryFees,3000);
+  assert.equal(afterChange.refunds,19500);
   const changeLedger=(await getLedger('seller',other)).entries;
-  const buyerFee=changeLedger.find(entry=>entry.kind==='buyer_return_fee');
-  assert.equal(buyerFee.amount,3000);
-  assert.equal(buyerFee.seller_balance_effect,0);
-  assert.ok(!changeLedger.some(entry=>entry.kind==='seller_return_fee'));
+  const sellerFee=changeLedger.find(entry=>entry.kind==='seller_return_fee');
+  assert.equal(sellerFee.amount,-3000);
+  assert.equal(sellerFee.seller_balance_effect,-3000);
+  assert.ok(!changeLedger.some(entry=>entry.kind==='buyer_return_fee'));
   assert.equal(changeLedger.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),afterChange.sellerNet);
+  assert.deepEqual((await request('seller/finance','GET',seller))[1].totals,sellerFinance.totals);
+  // Reconstruct an already recorded historical buyer-paid approval in this disposable fixture.
+  // Changing the policy must not reinterpret the fee payer on old ledger entries.
+  const decisionId='return-decision:'+changedMind.id;
+  assert.equal((await runtime.DB.prepare('SELECT decision FROM marketplace_audit WHERE id=?').bind(decisionId).first()).decision,'pickup_seller_paid_change_of_mind');
+  await runtime.DB.prepare('UPDATE marketplace_audit SET decision=? WHERE id=?').bind('pickup_change_of_mind',decisionId).run();
+  const legacy=(await request('seller/finance','GET',other))[1].totals;
+  assert.equal(legacy.buyerReturnFees,3000);
+  assert.equal(legacy.returnDeliveryFees,0);
+  assert.equal(legacy.sellerNet,0);
+  assert.equal(legacy.refunds-legacy.buyerReturnFees,16500);
+  const legacyLedger=(await getLedger('seller',other)).entries;
+  assert.equal(legacyLedger.find(entry=>entry.kind==='buyer_return_fee').seller_balance_effect,0);
+  assert.ok(!legacyLedger.some(entry=>entry.kind==='seller_return_fee'));
+  await runtime.DB.prepare('UPDATE marketplace_audit SET decision=? WHERE id=?').bind('pickup_seller_paid_change_of_mind',decisionId).run();
 
   const returnOrder={...checkoutData([items.at(-1)]),address:recipient,mode:'cod',delivery:80000,fees:[['other',80000]]};
   assert.equal((await request('orders','POST',buyer,returnOrder))[0],201);

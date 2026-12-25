@@ -54,7 +54,9 @@ For a delivered COD line, the buyer must provide a return reason. Staff approve
 pickup or reject the request; approval is an instruction to coordinate pickup
 manually, not a carrier booking. When the seller confirms physical receipt, staff
 record the actual carrier return fee in whole SYP and the receipt evidence. This
-fee is charged to that seller, not to the buyer. A refund can be recorded only after
+fee is charged to that seller for every newly approved return, including change
+of mind. Previously recorded buyer-paid approvals retain the original payer for
+financial history. A refund can be recorded only after
 receipt, full outbound COD collection, and explicit confirmation of actual product
 refund. Restock is optional and only for inspected resellable goods. Each stage is
 protected against duplicate submissions and logged; seller users cannot finalize

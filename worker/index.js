@@ -20,7 +20,8 @@ const catalogColumns = request => new URL(request.url).searchParams.get('view')=
 const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN i.purchased_photo END AS photo,
   CASE WHEN i.purchased_photo LIKE 'data:image/%' THEN 1 ELSE 0 END AS has_inline_photo`;
 // Recorded operational gates: no carrier booking or payment is implied.
-const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision IN ('pickup_approved','pickup_change_of_mind'))";
+const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision IN ('pickup_approved','pickup_seller_paid_change_of_mind','pickup_change_of_mind'))";
+// Historical approvals retain their original payer; new approvals never emit pickup_change_of_mind.
 const buyerPaysReturn = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_change_of_mind')";
 const recordedFee = "(SELECT CAST(a.decision AS BIGINT) FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
 const returnReceived = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
@@ -1108,7 +1109,7 @@ async function api(request, env, path) {
         let decision='rejected';
         if (data.state==='cod_return_approve') {
           if (!['seller_error','change_of_mind'].includes(data.reason_code)) fail(400,'return_reason_required');
-          decision=data.reason_code==='change_of_mind'?'pickup_change_of_mind':'pickup_approved';
+          decision=data.reason_code==='change_of_mind'?'pickup_seller_paid_change_of_mind':'pickup_approved';
         }
         const result=await db.batch([
           statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
@@ -1130,8 +1131,8 @@ async function api(request, env, path) {
           'return-received:'+staffOrder,user.email,String(fee),note,staffOrder,fee).run();
         if (!result.meta.changes) fail(409,'order_changed');
       } else {
-        // The ledger reverses gross merchandise value. The buyer receives that value
-        // less any buyer-paid carrier fee. Bind confirmation to the displayed net.
+        // New approvals refund the full returned product value. Retain the net
+        // agreed for legacy buyer-paid approvals and bind every confirmation to it.
         const explicitQuantity=data.restock_quantity!==undefined;
         if (data.refund_confirmed!==true||(!explicitQuantity&&typeof data.restock!=='boolean')) fail(400,'invalid_fields');
         const confirmed=explicitQuantity?integer(data.restock_quantity,0,20):null;
@@ -1142,7 +1143,8 @@ async function api(request, env, path) {
           WHERE id=? AND return_state='requested' AND refund_recorded_at IS NULL
           AND COALESCE(?,0)<=COALESCE(return_quantity,quantity)
           AND EXISTS (SELECT 1 ${base} AND ${returnPickup} AND ${returnReceived}
-            AND (NOT ${buyerPaysReturn} OR ?=COALESCE(i.return_quantity,i.quantity)*i.unit_price-${recordedFee})
+            AND ?=COALESCE(i.return_quantity,i.quantity)*i.unit_price
+              -(CASE WHEN ${buyerPaysReturn} THEN ${recordedFee} ELSE 0 END)
             AND EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_id=i.order_id AND sh.seller_id=i.seller_id
             AND sh.status='delivered' AND sh.collected=sh.subtotal+sh.delivery))`,
           Number(restock),confirmed,Number(restock),user.email,note,staffOrder,confirmed,staffOrder,Number.isSafeInteger(data.net_refund)?data.net_refund:null).run();

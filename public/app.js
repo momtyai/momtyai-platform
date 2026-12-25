@@ -740,8 +740,8 @@ function pilotBalances(orders) {
 }
 
 const returnPolicy = () => t(
-  'For a defective or incorrect item, the seller pays return delivery. If you change your mind, the return delivery fee is deducted from your refund.',
-  'إذا كان المنتج معيباً أو مخالفاً للطلب يتحمّل البائع أجرة الإرجاع. إذا غيّرت رأيك تُخصم أجرة الإرجاع من المبلغ المسترد.'
+  'For every newly approved return, the seller pays return delivery, including a change of mind. The buyer receives the full returned product value.',
+  'يتحمّل البائع أجرة التوصيل لكل مرتجع جديد تتم الموافقة عليه، بما في ذلك تغيير الرأي. يستردّ المشتري كامل قيمة المنتجات المرتجعة.'
 );
 
 function codReturnActions(item) {
@@ -759,7 +759,7 @@ function codReturnActions(item) {
     ${state==='requested'?`<label class="field">${t('Reason for approval','سبب الموافقة')}
       <select name="reason_code"><option value="">${t('Select for approval','اختر عند الموافقة')}</option>
       <option value="seller_error">${t('Defect or error · seller pays','عيب أو خطأ · على البائع')}</option>
-      <option value="change_of_mind">${t('Change of mind · deduct from refund','تغيير الرأي · تُخصم من المبلغ المسترد')}</option></select></label>
+      <option value="change_of_mind">${t('Change of mind · seller pays','تغيير الرأي · على البائع')}</option></select></label>
       <small>${t('Arrange pickup separately with the carrier.','نسّق استلام المرتجع مع شركة التوصيل.')}</small>`:''}
     ${state==='pickup_approved'?`<label class="field">${item.buyer_pays_return?t('Return fee deducted from buyer refund (SYP)','أجرة الإرجاع المخصومة من المشتري (ل.س)'):t('Return fee charged to seller (SYP)','أجرة الإرجاع على البائع (ل.س)')}<input name="fee" type="number" min="0" max="${item.buyer_pays_return?Math.min(9999999,Math.floor(productValue/100)):9999999}" step="1" required></label>`:''}
     ${state==='received'?`<input type="hidden" name="net_refund" value="${netRefund}">
@@ -1503,7 +1503,8 @@ function auditRow(item) {
     cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
     cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع']};
   const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
-    pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع']};
+    pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع'],
+    pickup_seller_paid_change_of_mind:['Change of mind · seller pays return fee','تغيير الرأي · أجرة الإرجاع على البائع']};
   const kind=Object.hasOwn(kinds,item.kind)?t(...kinds[item.kind]):html(item.kind);
   let decision=Object.hasOwn(decisions,item.decision)?t(...decisions[item.decision]):html(item.decision);
   if(item.kind==='cod_return_received') decision=t('Return fee','أجرة الإرجاع')+' · '+money(Number(item.decision));
