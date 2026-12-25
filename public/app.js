@@ -3,6 +3,7 @@ import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft } f
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
+import { attachListingPhotoFeedback, normalizeListingPhoto } from './listing-photos.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
@@ -1989,6 +1990,13 @@ async function update(control, task) {
   finally { if (control) control.disabled = false; }
 }
 
+attachListingPhotoFeedback(main,{
+  readUpload:uploadedProductPhoto,
+  formatCount:count=>count+' / 3 '+t('minimum','كحد أدنى'),
+  invalidPhoto:t('Enter a valid HTTPS image URL or upload a valid JPG, PNG or WebP image.','أدخل رابط صورة HTTPS صالحًا أو ارفع صورة JPG أو PNG أو WebP صالحة.'),
+  duplicatePhoto:t('Choose a different photo.','اختر صورة مختلفة.')
+});
+
 main.addEventListener('change',async event=>{
   if(event.target.matches('[data-multi-photo]')){
     const inputs=[...event.target.form.querySelectorAll('[data-photo-slot] input[type=file]')].filter(input=>input.closest('[data-photo-slot]').querySelector('[data-preview]').hidden&&!input.files.length);
@@ -2003,31 +2011,6 @@ main.addEventListener('change',async event=>{
       try { img.src=await uploadedProductPhoto(event.target.files[0]); img.hidden=false; }
       catch {event.target.value='';toast(errorText('photo_invalid'));}
     }
-    return;
-  }
-  const slot=event.target.closest('[data-photo-slot]');
-  if (slot) {
-    const input=slot.querySelector('input[type=file]');
-    const file=input.files[0];
-    const preview=slot.querySelector('[data-preview]');
-    const error=slot.querySelector('[data-photo-error]');
-    const removed=slot.querySelector('input[type=checkbox]')?.checked;
-    error.textContent='';
-    let src=slot.querySelector('input[type=url]').value || slot.querySelector('input[type=hidden]')?.value;
-    try {
-      if (file && !removed) src=await uploadedProductPhoto(file);
-    } catch {
-      if (input.files[0]!==file) return;
-      error.textContent=errorText('photo_invalid');
-      src='';
-    }
-    if (input.files[0]!==file || removed!==slot.querySelector('input[type=checkbox]')?.checked) return;
-    preview.hidden=removed || !src || !/^(https:|data:image)/i.test(src);
-    if (preview.hidden) preview.removeAttribute('src');
-    else preview.src=src;
-    const form=slot.closest('form');
-    const sources=[...form.querySelectorAll('[data-preview]:not([hidden])')].map(img=>img.src);
-    form.querySelector('[data-photo-status]').textContent=new Set(sources).size+' / 3 '+t('minimum','كحد أدنى');
     return;
   }
   const form = event.target.closest('[data-form="bag-add"]');
@@ -2159,7 +2142,12 @@ main.addEventListener('submit', event => {
           if (fields['remove-photo-'+i]) return '';
           if (!upload?.size) return fields['photo-'+i] || fields['existing-photo-'+i] || '';
           return uploadedProductPhoto(upload);
-        }))).filter(Boolean);
+        }))).map(value=>String(value||'').trim()).filter(Boolean);
+        fields.photos=fields.photos.map(value=>{
+          const source=normalizeListingPhoto(value);
+          if(!source) throw new Error('photo_invalid');
+          return source;
+        });
         if (fields.photos.length<3 || new Set(fields.photos).size!==fields.photos.length) throw new Error('three_photos_required');
         for (const key of Object.keys(fields)) {
           if (/^(?:upload|photo|existing-photo|remove-photo)-[0-4]$/.test(key)) delete fields[key];
