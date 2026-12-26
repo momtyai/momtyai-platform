@@ -212,6 +212,8 @@ function errorText(code) {
     outside_delivery_area: ['This address is outside Momty’s pilot delivery area.', 'هذا العنوان خارج منطقة التوصيل التجريبية لمومتي.'],
     checkout_conflict: ['An order already exists for this attempt. Check My orders before starting another checkout.', 'يوجد طلب لهذه المحاولة. راجع طلباتك قبل البدء بطلب جديد.'],
     shipment_changed:['The shipment changed. Reload its status and try again.','تغيّرت حالة الشحنة. حدّث الصفحة وراجع حالتها.'],
+    carrier_remittance_outside_collection:['Enter an amount within the unremitted collection for this delivered shipment.','أدخل مبلغًا ضمن المتبقي من تحصيل هذه الشحنة المسلّمة.'],
+    remittance_reference_conflict:['This receipt reference already has a different amount for this shipment.','مرجع الإيصال هذا مسجّل بمبلغ مختلف لهذه الشحنة.'],
     delivery_quote_unavailable:['Delivery pricing is unavailable for this address and bag.','أجرة التوصيل غير متاحة لهذا العنوان والمنتجات الموجودة بالسلة.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
@@ -1236,6 +1238,8 @@ async function sellerPage() {
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
         [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
       [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
+      [t('Carrier remittance received','التحويلات المستلمة من شركة التوصيل'),money(totals.cashRemitted??0,'SYP')],
+      [t('Collection awaiting remittance','التحصيل بانتظار التحويل'),money(totals.cashAwaitingRemittance??0,'SYP')],
       [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
       [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
       ],'finance-metrics')+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
@@ -1387,6 +1391,26 @@ const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.s
   ${shipment.cancellation_requested_at&&!['cancelled','returned','delivered'].includes(shipment.status)
     ?'<small>'+shipmentLabel('cancellation_requested')+'</small>':''}</li>`;
 
+function carrierRemittancePanel(shipment,receipts) {
+  const received=receipts.reduce((sum,receipt)=>sum+receipt.amount,0);
+  const remaining=Math.max(0,(shipment.collected??0)-received);
+  const form=remaining>0?`<form data-form="carrier-remittance" data-id="${html(shipment.id)}">
+    <label class="field">${t('Amount received for this shipment (SYP)','المبلغ المستلم لهذه الشحنة (ل.س)')}
+      <input name="amount" type="number" min=".01" max="${remaining/100}" step=".01" required></label>
+    <label class="field">${t('Carrier receipt reference','مرجع إيصال شركة التوصيل')}
+      <input name="reference" minlength="3" maxlength="120" required></label>
+    <label class="check"><input name="confirmed" type="checkbox" value="yes" required>
+      ${t('I verified that Momty received this amount.','تحقّقت من أن مومتي استلمت هذا المبلغ.')}</label>
+    <button class="btn small">${t('Record remittance','سجّل التحويل')}</button>
+  </form>`:'';
+  return `<section><h3>${t('Carrier remittance','تحويلات شركة التوصيل')}</h3>
+    <p>${t('Confirmed received','المبلغ المستلم المؤكد')} · ${money(received)}</p>
+    ${shipment.collected!=null?`<p>${t('Collection awaiting remittance','التحصيل بانتظار التحويل')} · ${money(remaining)}</p>`:''}
+    ${receipts.length?list(receipts.map(receipt=>`<li><div><strong dir="auto">${html(receipt.reference)}</strong>
+      <small>${html(orderDate(receipt.created_at))} · ${html(receipt.recorded_by)}</small></div><bdi>${money(receipt.amount)}</bdi></li>`)):''}
+    ${form}</section>`;
+}
+
 async function shipmentAdminPage() {
   const query=new URLSearchParams();
   const ref=pageUrl.searchParams.get('ref')||'';
@@ -1397,8 +1421,12 @@ async function shipmentAdminPage() {
   if (cancellations) query.set('cancellation','1');
   const {shipments,demo}=await api('admin/shipments?'+query.toString());
   const active=pageUrl.searchParams.get('shipment');
-  const [events,items]=shipments.some(shipment=>shipment.id===active)
-    ?await Promise.all([api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items')]):[[],[]];
+  const selected=shipments.find(shipment=>shipment.id===active);
+  const canReadRemittances=selected?.status==='delivered'&&!tour&&!deliveryDemo;
+  const [events,items,receipts]=selected?await Promise.all([
+    api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items'),
+    canReadRemittances?api('admin/shipments/'+active+'/remittances'):[]
+  ]):[[],[],[]];
   const filters=`<form method="get" action="/admin" class="fields"><input type="hidden" name="tab" value="shipments">
     <input type="hidden" name="lang" value="${lang}">
     <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" value="${html(ref)}"></label>
@@ -1426,7 +1454,7 @@ async function shipmentAdminPage() {
         list(items.map(item=>`<li>${orderItemHeading(item)}<b>${money(item.quantity*item.unit_price)}</b></li>`))+
         `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
-        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`)):button(
+        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?carrierRemittancePanel(shipment,receipts):''):button(
           t('Shipment details','تفاصيل الشحنة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
       const manual=available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
         <form data-form="shipment-update" data-id="${shipment.id}">
@@ -1472,7 +1500,8 @@ async function settlementLedgerPanel(role) {
     sale:['Delivered merchandise','قيمة المنتجات المسلّمة'],commission:['Commission','العمولة'],
     refund:['Returned merchandise value','قيمة المنتجات المرتجعة'],commission_reversal:['Commission reversal','عكس عمولة المرتجع'],
     seller_return_fee:['Seller-paid return delivery','أجرة الإرجاع على البائع'],buyer_return_fee:['Buyer-paid return delivery','أجرة الإرجاع على المشتري'],
-    carrier_collection:['Carrier cash reported','النقد المحصّل حسب شركة التوصيل']
+    carrier_collection:['Carrier cash reported','النقد المحصّل حسب شركة التوصيل'],
+    carrier_remittance:['Carrier remittance received','تحويل مستلم من شركة التوصيل']
   };
   const base=tabLink('/'+role,'finance');
   const href=number=>base+'&ledger_page='+number+'#settlement-ledger';
@@ -1685,6 +1714,8 @@ async function adminPage() {
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
       [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
       [t('Carrier cash reported','النقد المحصّل حسب شركة التوصيل'),money(totals.cashCollected,'SYP')],
+      [t('Carrier remittance received','التحويلات المستلمة من شركة التوصيل'),money(totals.cashRemitted??0,'SYP')],
+      [t('Collection awaiting remittance','التحصيل بانتظار التحويل'),money(totals.cashAwaitingRemittance??0,'SYP')],
       [t('Shortfall on confirmed collections','النقص في التحصيلات المؤكدة'),money(totals.cashShortfall,'SYP')],
       [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),totals.unconfirmedCollections]
     ],'finance-metrics')+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
@@ -2206,6 +2237,11 @@ main.addEventListener('submit', event => {
         await api('admin/delivery-rates','PATCH',{
           damascus:fields.damascus===''?null:Number(fields.damascus),
           rif:fields.rif===''?null:Number(fields.rif)
+        });
+        break;
+      case 'carrier-remittance':
+        await api('admin/shipments/'+form.dataset.id+'/remittances','POST',{
+          amount:Math.round(Number(fields.amount)*100),reference:fields.reference,confirmed:fields.confirmed==='yes'
         });
         break;
       case 'shipment-update':

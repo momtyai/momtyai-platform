@@ -734,7 +734,7 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(dashboard.audit.some(entry=>entry.actor===admin[1]&&entry.decision==='approved'),true);
 
   const financeA=(await request('seller/finance','GET',seller))[1];
-  assert.deepEqual(financeA.totals,{gross:25000,refunds:25000,commission:0,sellerNet:0,returnDeliveryFees:0,buyerReturnFees:0,deliveryFees:50000,cashCollected:0,expectedCash:0,cashShortfall:0,completedItems:1,pendingOrderItems:0,testItems:1,codItems:0,requestOnlyItems:0,unconfirmedCollections:0});
+  assert.deepEqual(financeA.totals,{gross:25000,refunds:25000,commission:0,sellerNet:0,returnDeliveryFees:0,buyerReturnFees:0,deliveryFees:50000,cashCollected:0,cashRemitted:0,cashAwaitingRemittance:0,expectedCash:0,cashShortfall:0,completedItems:1,pendingOrderItems:0,testItems:1,codItems:0,requestOnlyItems:0,unconfirmedCollections:0});
   assert.equal(financeA.items.length,1);
   const financeB=(await request('seller/finance','GET',other))[1];
   assert.equal(financeB.totals.gross,25000);
@@ -880,6 +880,9 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(shipment.subtotal,78000);
   const staffPath='admin/shipments/'+shipment.id;
   const sellerPath='seller/shipments/'+shipment.id;
+  const receiptPath=staffPath+'/remittances';
+  const receipt={reference:'BANK-LOCAL-1',amount:60000,confirmed:true};
+  assert.equal((await request(receiptPath,'POST',admin,receipt))[0],409);
   assert.equal((await request(sellerPath,'PATCH',other,{state:'ready'}))[0],404);
   assert.equal((await request(sellerPath,'PATCH',seller,{state:'delivered'}))[0],403);
   assert.equal((await request(staffPath,'PATCH',buyer,{state:'picked_up',note:'No access'}))[0],403);
@@ -1091,6 +1094,44 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(legacyLedger.find(entry=>entry.kind==='buyer_return_fee').seller_balance_effect,0);
   assert.ok(!legacyLedger.some(entry=>entry.kind==='seller_return_fee'));
   await runtime.DB.prepare('UPDATE marketplace_audit SET decision=? WHERE id=?').bind('pickup_seller_paid_change_of_mind',decisionId).run();
+
+  assert.equal((await request(receiptPath,'POST',seller,receipt))[0],403);
+  assert.equal((await request(receiptPath,'GET',seller))[0],403);
+  assert.equal((await request(receiptPath,'PATCH',admin,receipt))[0],405);
+  assert.equal((await request(receiptPath,'POST',admin,receipt,'https://foreign.test'))[0],403);
+  assert.equal((await request(receiptPath,'POST',admin,{...receipt,confirmed:false}))[0],400);
+  assert.equal((await request(receiptPath,'POST',admin,{...receipt,amount:128001}))[0],409);
+  assert.equal((await request(receiptPath,'POST',admin,receipt))[0],201);
+  assert.equal((await request(receiptPath,'POST',admin,receipt))[0],200);
+  assert.equal((await request(receiptPath,'POST',admin,{...receipt,amount:60001}))[0],409);
+  const [,partialFinance]=await request('seller/finance','GET',seller);
+  assert.equal(partialFinance.totals.cashRemitted,60000);
+  assert.equal(partialFinance.totals.cashAwaitingRemittance,68000);
+  assert.equal(partialFinance.totals.sellerNet,sellerFinance.totals.sellerNet);
+  const race=await Promise.all(['BANK-LOCAL-2','BANK-LOCAL-3'].map(reference=>
+    request(receiptPath,'POST',admin,{reference,amount:50000,confirmed:true})));
+  assert.deepEqual(race.map(([status])=>status).sort(),[201,409]);
+  assert.equal((await request(receiptPath,'POST',admin,{reference:'BANK-LOCAL-4',amount:18000,confirmed:true}))[0],201);
+  assert.equal((await request(receiptPath,'POST',admin,receipt))[0],200);
+  const [,receipts]=await request(receiptPath,'GET',admin);
+  assert.equal(receipts.length,3);
+  assert.equal(receipts.reduce((sum,row)=>sum+row.amount,0),128000);
+  assert.ok(receipts.every(row=>row.recorded_by===admin[1]));
+  await assert.rejects(async()=>runtime.DB.prepare('UPDATE carrier_remittances SET amount=1 WHERE shipment_id=?').bind(shipment.id).run(),/carrier_remittance_immutable/);
+  await assert.rejects(async()=>runtime.DB.prepare('DELETE FROM carrier_remittances WHERE shipment_id=?').bind(shipment.id).run(),/carrier_remittance_immutable/);
+  const [,remittedFinance]=await request('seller/finance','GET',seller);
+  const [,remittedAdmin]=await request('admin/finance','GET',admin);
+  assert.equal(remittedFinance.totals.cashRemitted,128000);
+  assert.equal(remittedFinance.totals.cashAwaitingRemittance,0);
+  assert.equal(remittedAdmin.totals.cashRemitted,128000);
+  assert.equal(remittedAdmin.totals.cashAwaitingRemittance,69500);
+  const remittedLedger=(await getLedger('seller',seller)).entries.filter(entry=>entry.kind==='carrier_remittance');
+  const remittedAdminLedger=(await getLedger('admin',admin)).entries.filter(entry=>entry.kind==='carrier_remittance');
+  assert.deepEqual(remittedLedger,remittedAdminLedger);
+  assert.equal(remittedLedger.length,3);
+  assert.ok(remittedLedger.every(entry=>entry.shipment_id===shipment.id&&entry.seller_balance_effect===0&&!('reference' in entry)));
+  assert.ok(!(await getLedger('seller',other)).entries.some(entry=>entry.kind==='carrier_remittance'));
+
 
   const returnOrder={...checkoutData([items.at(-1)]),address:recipient,mode:'cod',delivery:80000,fees:[['other',80000]]};
   assert.equal((await request('orders','POST',buyer,returnOrder))[0],201);

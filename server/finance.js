@@ -23,9 +23,12 @@ function summarize(items, shipments) {
     return sum+Math.max(0,amount(shipment.subtotal)+amount(shipment.delivery)-amount(shipment.collected));
   },0);
   const cashCollected = shipments.reduce((sum,shipment)=>sum+(shipment.collected==null?0:amount(shipment.collected)),0);
+  const cashRemitted = delivered.reduce((sum,shipment)=>sum+amount(shipment.remitted),0);
+  const cashAwaitingRemittance = delivered.reduce((sum,shipment)=>
+    sum+Math.max(0,amount(shipment.collected)-amount(shipment.remitted)),0);
   return {
     totals:{
-      gross, refunds, commission, sellerNet:gross-refunds-commission-returnDeliveryFees, returnDeliveryFees, buyerReturnFees, deliveryFees, cashCollected, expectedCash, cashShortfall,
+      gross, refunds, commission, sellerNet:gross-refunds-commission-returnDeliveryFees, returnDeliveryFees, buyerReturnFees, deliveryFees, cashCollected, cashRemitted, cashAwaitingRemittance, expectedCash, cashShortfall,
       completedItems:completed.length,
       pendingOrderItems:financial.filter(item=>!['completed','declined','cancelled'].includes(item.state)).length,
       testItems:completed.filter(item=>item.payment_mode==='test').length,
@@ -58,7 +61,7 @@ export function adminFinancialReconciliation(items, shipments=[]) {
     seller_id:group.seller_id,name:group.name,...summarize(group.items,group.shipments)
   })).filter(group=>group.shipments.length||group.totals.completedItems||group.totals.pendingOrderItems||group.totals.requestOnlyItems)
     .sort((a,b)=>a.name.localeCompare(b.name));
-  const keys=['gross','refunds','commission','sellerNet','returnDeliveryFees','buyerReturnFees','deliveryFees','cashCollected','expectedCash','cashShortfall','completedItems',
+  const keys=['gross','refunds','commission','sellerNet','returnDeliveryFees','buyerReturnFees','deliveryFees','cashCollected','cashRemitted','cashAwaitingRemittance','expectedCash','cashShortfall','completedItems',
     'pendingOrderItems','testItems','codItems','requestOnlyItems','unconfirmedCollections'];
   const totals=Object.fromEntries(keys.map(key=>[key,sellers.reduce((sum,seller)=>sum+seller.totals[key],0)]));
   return {sellers,totals};

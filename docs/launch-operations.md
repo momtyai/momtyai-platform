@@ -19,6 +19,8 @@ Use fictional data for stock races, duplicate updates, failed delivery, cancella
 
 For each shipment record order ID, shipment ID, carrier receipt, expected COD, actual collection, variance and owner. Investigate missing cash separately from a confirmed shortfall. Match every refund to its payment receipt. Deduct return freight once from the buyer refund on change of mind or charge the seller for defect or error. Escalate refusal costs until agreed.
 
+After confirming funds received by Momty, open the delivered shipment in Admin → Shipments and record the confirmed amount and carrier receipt reference. For a receipt covering multiple shipments, record each shipment’s allocation with the same reference. Seller and staff ledgers show the allocations separately from reported collections. Allocation records are permanent, so refer discrepancies to finance before recording them.
+
 Negative balances have no approved carry-forward or debit rule. Escalate them individually. The dashboard is cumulative, so check earlier payout receipts before calculating any new payment.
 
 For each seller reconcile delivered merchandise, returns, commission, fees, prior payments and closing balance to independent records. Hold unresolved amounts for review. Record payout reference, date and reviewer. Do not pay a statement twice. No automatic transfers are configured.

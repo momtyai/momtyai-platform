@@ -202,6 +202,7 @@ function supportContact(env) {
   };
 }
 // Historical simulations must never contribute to production reconciliation.
+const remittedCash = 'COALESCE((SELECT SUM(r.amount) FROM carrier_remittances r WHERE r.shipment_id=sh.id),0)';
 const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode<>'test'" : '';
 const checkoutPaused = env => env.VERCEL_ENV === 'production';
 
@@ -575,8 +576,13 @@ async function settlementLedger(db, env, request, sellerId) {
       o.currency,o.payment_mode,sh.collected,COALESCE((SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at),0
     FROM shipments sh JOIN orders o ON o.id=sh.order_id JOIN sellers s ON s.id=sh.seller_id
     WHERE sh.status='delivered' AND sh.collected IS NOT NULL AND o.payment_mode='cod'${scope}
+    UNION ALL
+    SELECT r.id || ':carrier_remittance','carrier_remittance',sh.order_id,CAST(NULL AS TEXT),sh.id,sh.seller_id,s.name,
+      o.currency,o.payment_mode,r.amount,r.created_at,0
+    FROM carrier_remittances r JOIN shipments sh ON sh.id=r.shipment_id
+    JOIN orders o ON o.id=sh.order_id JOIN sellers s ON s.id=sh.seller_id WHERE o.payment_mode='cod'${scope}
   ) SELECT * FROM ledger ORDER BY recorded_at DESC,id DESC LIMIT ? OFFSET ?`,
-  ...(scoped?[sellerId,sellerId]:[]),pageSize+1,(page-1)*pageSize);
+  ...(scoped?[sellerId,sellerId,sellerId]:[]),pageSize+1,(page-1)*pageSize);
   return json({entries:entries.slice(0,pageSize),page,hasNext:entries.length>pageSize});
 }
 
@@ -708,6 +714,25 @@ async function shipmentTimeline(db, id, user, role) {
     WHERE sh.id=? AND ${owner}=? ORDER BY e.revision`,id,user.id);
   if (!events.length) fail(404,'not_found');
   return json(events[0].status===null ? [] : events);
+}
+
+async function recordCarrierRemittance(db, user, shipmentId, data) {
+  const reference=text(data.reference,3,120);
+  const amount=integer(data.amount,1,Number.MAX_SAFE_INTEGER);
+  if (data.confirmed!==true) fail(400,'invalid_fields');
+  try {
+    const inserted=await statement(db,`INSERT INTO carrier_remittances(id,shipment_id,reference,amount,recorded_by)
+      SELECT ?,sh.id,?,?,? FROM shipments sh WHERE sh.id=?
+      ON CONFLICT(shipment_id,reference) DO NOTHING`,crypto.randomUUID(),reference,amount,user.email,shipmentId).run();
+    if (inserted.meta.changes) return json({ok:true},201);
+  } catch (error) {
+    if (error.message.includes('carrier_remittance_outside_collection')) fail(409,'carrier_remittance_outside_collection');
+    throw error;
+  }
+  const match=await statement(db,'SELECT amount FROM carrier_remittances WHERE shipment_id=? AND reference=?',shipmentId,reference).first();
+  if (!match) fail(404,'not_found');
+  if (match.amount!==amount) fail(409,'remittance_reference_conflict');
+  return json({ok:true});
 }
 
 async function updateShipment(db, env, user, role, id, data) {
@@ -999,7 +1024,7 @@ async function api(request, env, path) {
           i.unit_price,i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at,
           s.name AS seller FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id WHERE 1=1${financeScope(env)}
           ORDER BY o.created_at DESC`),
-        rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,s.name AS seller
+        rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,s.name AS seller,CAST(${remittedCash} AS BIGINT) AS remitted
           FROM shipments sh JOIN sellers s ON s.id=sh.seller_id JOIN orders o ON o.id=sh.order_id WHERE 1=1${financeScope(env)} ORDER BY sh.updated_at DESC`),
         statement(db,'SELECT commission_bps,updated_by,delivery_damascus_syp,delivery_rif_dimashq_syp FROM marketplace_settings WHERE id=1').first()
       ]);
@@ -1022,7 +1047,15 @@ async function api(request, env, path) {
     if (deliveryOperations(env) && path==='/api/admin/shipments' && method==='GET') {
       return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});
     }
-    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/(?:events|items))?$/i);
+    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/(?:events|items|remittances))?$/i);
+    if (shipmentRoute?.[2]==='/remittances') {
+      const id=shipmentRoute[1];
+      if (!uuid.test(id)) fail(404,'not_found');
+      if (method==='POST') return recordCarrierRemittance(db,user,id,data);
+      if (method!=='GET') fail(405,'method_not_allowed');
+      return json(await rows(db,`SELECT reference,amount,recorded_by,created_at FROM carrier_remittances
+        WHERE shipment_id=? ORDER BY created_at DESC,id DESC`,id));
+    }
     if (shipmentRoute?.[2]==='/events' && method==='GET') {
       return json(await rows(db,'SELECT status,source,actor,note,created_at FROM shipment_events WHERE shipment_id=? ORDER BY revision',shipmentRoute[1]));
     }
@@ -1332,8 +1365,8 @@ async function api(request, env, path) {
       rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
         i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
         FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=?${financeScope(env)} ORDER BY o.created_at DESC`,user.id),
-      rows(db,`SELECT id,order_id,seller_id,status,subtotal,delivery,collected,updated_at FROM shipments
-        WHERE seller_id=? AND EXISTS (SELECT 1 FROM orders o WHERE o.id=shipments.order_id${financeScope(env)}) ORDER BY updated_at DESC`,user.id)
+      rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,CAST(${remittedCash} AS BIGINT) AS remitted
+        FROM shipments sh JOIN orders o ON o.id=sh.order_id WHERE sh.seller_id=?${financeScope(env)} ORDER BY sh.updated_at DESC`,user.id)
     ]);
     return json(sellerFinancialStatement(items,shipments));
   }
