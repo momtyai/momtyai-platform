@@ -1356,9 +1356,14 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(quote.total,5000000+3*product.price);
   assert.deepEqual(quote.shipments.map(v=>v.delivery),[2500000,2500000]);
   assert.equal(quote.checkoutAvailable,false);
-  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');
+  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.version,'MOMTY-XLS-2026-12-27-feb03fa13a89');
   assert.equal((await estimate({governorate:'Rif Dimashq',area:'Jaramana'}))[1].delivery,8000000);
   assert.equal((await estimate({governorate:'Rif Dimashq',area:'التل'}))[1].delivery,10000000);
+  assert.equal((await estimate({governorate:'Damascus',area:'زاهرة جديدة'}))[1].delivery,5000000);
+  assert.equal((await estimate({governorate:'Rif Dimashq',area:'مساكن الحرس'}))[1].delivery,8000000);
+  assert.equal((await estimate({governorate:'Rif Dimashq',area:'دوما'}))[1].delivery,10000000);
+  assert.equal((await estimate({governorate:'Damascus',area:'زاهرة'}))[1].delivery,null);
+  assert.equal((await estimate({governorate:'Rif Dimashq',area:'جمرايا'}))[1].delivery,null);
   const unknown=(await estimate({governorate:'Rif Dimashq',area:'Unknown place'}))[1];
   assert.equal(unknown.total,null);
   assert.ok(unknown.shipments.every(v=>v.delivery===null&&v.reason==='destination_unconfirmed'));
@@ -1522,7 +1527,7 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   assert.equal(exact.quoteId,quote.quoteId);
   assert.deepEqual(exact.shipments.map(s=>[s.seller,s.delivery]),quote.shipments.map(s=>[s.seller,s.delivery]));
   assert.equal(quote.delivery,5000000);assert.equal(exact.total,quote.total);
-  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.expiresAt,'2026-12-30T21:00:00.000Z');
+  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.version,'MOMTY-XLS-2026-12-27-feb03fa13a89');assert.equal(quote.tariff.expiresAt,'2026-12-30T21:00:00.000Z');
   const override={...saved,governorate:'Rif Dimashq',city:'Jaramana'};
   const alternate=await estimate(override);
   const [,alternateQuote]=await review(override);
@@ -1558,7 +1563,7 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
     const audit=await db.prepare("SELECT note FROM marketplace_audit WHERE id=? AND kind='shipment_tariff'").bind('shipment-tariff:'+shipment.id).first();
     const proof=JSON.parse(audit.note);
     assert.equal(proof.delivery,shipment.delivery);assert.equal(proof.quoteId,alternateQuote.quoteId);
-    assert.equal(proof.tariff.reference,'DJ-Q-2026-002');assert.equal(proof.destination.area,'جرمانا');
+    assert.equal(proof.tariff.reference,'DJ-Q-2026-002');assert.equal(proof.tariff.version,'MOMTY-XLS-2026-12-27-feb03fa13a89');assert.equal(proof.destination.area,'جرمانا');
     assert.equal(proof.origin.governorate,'Damascus');assert.equal(proof.linkRevision,3);
   }
   assert.equal((await request('orders','POST',buyer,order))[0],200);

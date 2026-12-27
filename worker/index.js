@@ -280,7 +280,8 @@ function canonicalAddress(address) {
 async function sharedJoudQuote(db,items,destination,at=Date.now()) {
   const vendors=new Map();
   let subtotal=0;
-  const tariff={reference:joudTariff.reference,validThrough:joudTariff.validThrough,
+  const tariff={reference:joudTariff.reference,version:joudTariff.version,source:joudTariff.source,receivedOn:joudTariff.receivedOn,
+    effectiveDateConfirmed:joudTariff.effectiveDateConfirmed,validityCapSource:joudTariff.validityCapSource,validThrough:joudTariff.validThrough,
     expiresAt:new Date(joudTariffExpiresAt()).toISOString(),status:joudTariffState(at)};
   for (const {product,quantity,price} of items) {
     subtotal+=quantity*price;
@@ -305,7 +306,7 @@ async function sharedJoudQuote(db,items,destination,at=Date.now()) {
   const publicShipments=[...vendors.values()].map(({seller,delivery,reason,verified,zone})=>({seller,delivery,reason,verified,zone}));
   // Deterministic review token: binds current tariff, canonical destination, seller
   // pickup verification revision, price and quantity, but exposes no private address/ID.
-  const snapshot=verified?await digest(JSON.stringify([tariff.reference,tariff.expiresAt,destination.code,destination.area,
+  const snapshot=verified?await digest(JSON.stringify([tariff.reference,tariff.version,tariff.expiresAt,destination.code,destination.area,
     routes.map(([id,r])=>[id,r.origin,r.link.hash,r.link.revision,r.delivery]),
     items.map(({id,variant,quantity,price})=>[id,variant,quantity,price]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
   ])):null;
@@ -1271,7 +1272,7 @@ async function api(request, env, path) {
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
         checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false,
         carrierApiValidation:env.MOMTY_DEMO_CARRIER?'simulation':'controlled_test_passed',
-        liveDeliveryStatus:'pending',joudTariff:{reference:joudTariff.reference,validThrough:joudTariff.validThrough,status:joudTariffState()}});
+        liveDeliveryStatus:'pending',joudTariff:{reference:joudTariff.reference,version:joudTariff.version,source:joudTariff.source,receivedOn:joudTariff.receivedOn,effectiveDateConfirmed:joudTariff.effectiveDateConfirmed,validThrough:joudTariff.validThrough,status:joudTariffState()}});
     }
     if (path==='/api/admin/finance/ledger' && method==='GET') return settlementLedger(db,env,request);
     if (path==='/api/admin/finance' && method==='GET') {

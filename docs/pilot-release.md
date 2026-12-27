@@ -92,9 +92,12 @@ This is evidence for **API test passed**, not for an enabled production connecti
 a real shipping fee, cancellation/returns, cash collection, or settlement. No
 credentials or provider-side test identifiers belong in the public client.
 
-Momty's read-only buyer bag estimate uses quotation DJ-Q-2026-002 (issued 25
-December; valid through 30 December 2026, Damascus date), exact listed destination
-districts, and the selected seller's recorded pickup origin. It estimates once
+Momty's read-only buyer bag estimate uses Laith's owner-approved workbook
+قائمة اسعار momty.xls, received 27 December 2026, as the source of exact district
+rows. The workbook does not state an effective date or expiry. The prior quotation
+DJ-Q-2026-002 (issued 25 December) gives a conservative validity cap through
+30 December 2026, Damascus date. No new validity or origin is inferred. The
+selected seller's recorded pickup origin must still be supported. It estimates once
 per shop: 25,000 SYP for Damascus → listed Damascus, 40,000 for Damascus →
 listed near countryside, 50,000 for Damascus → listed far countryside. The
 quoted 40 × 40 cm box requirement still needs operational confirmation. A separate
@@ -225,3 +228,21 @@ production. Address, identity, agreement or moderation changes invalidate the
 attestation; status returns to pending and checkout cannot confirm until
 Joud acceptance is recorded again. No automatic Joud requests or seller
 activation is performed on approval, including during development.
+
+### Laith price-sheet import (27 December 2026)
+
+Source: owner-approved قائمة اسعار momty.xls, Sheet 1, 79 Damascus-origin
+district rows. 48 rows at 25,000 SYP (Damascus), 12 at 40,000 SYP (near Rif
+Damascus), 19 at 50,000 SYP (far Rif Damascus). Version
+MOMTY-XLS-2026-12-27-feb03fa13a89 (deterministic SHA-256 of canonical
+source district rows). New exact coverage: زاهرة جديدة، زاهرة قديمة، شارع خالد
+ابن الوليد، عرنوس، مساكن الحرس، قطنا، دوما. Prior-only areas removed:
+زاهرة، باب شرقي، حلبوني، حي الورود، بيت سحم، جمرايا. The spelling سبينة is
+canonical; السبينة is an unambiguous previous spelling, not another district.
+The new source version is bound into quote fingerprints and accepted shipment
+audit evidence. Receipt date bounds our use of the workbook, not a claimed
+provider effective date. Validity still fails closed at 31 Dec 00:00 Damascus
+(30 Dec 21:00 UTC), pending renewed written validity; no new price for any
+Rif-origin route. The 40 × 40 cm package condition, actual external pickup
+activation evidence, operational approval, and independent global dispatch gate
+remain mandatory. No carrier calls or real order changes.

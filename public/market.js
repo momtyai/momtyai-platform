@@ -63,44 +63,49 @@ export function listingDraft(nameEn,nameAr,category,facts) {
   };
 }
 
-// DeliverooJoud quotation DJ-Q-2026-002, issued 25 Dec 2026, valid through
-// 30 Dec 2026 Damascus local time. Destination classes are NOT symmetric.
+// Laith's owner-approved workbook, قائمة اسعار momty.xls, received 27 Dec 2026.
+// Exactly 79 Damascus-origin district rows; no workbook effective/expiry date.
+// Retain prior quotation DJ-Q-2026-002's conservative 30 Dec validity cap and
+// parcel conditions. Do not infer a new effective date, renewal or reverse route.
 export const joudTariff = {
   reference:'DJ-Q-2026-002', issuedOn:'2026-12-25', validThrough:'2026-12-30',
+  version:'MOMTY-XLS-2026-12-27-feb03fa13a89', source:'قائمة اسعار momty.xls',
+  receivedOn:'2026-12-27', effectiveDateConfirmed:false, validityCapSource:'DJ-Q-2026-002',
   originGovernorate:'Damascus', maxBoxCm:[40,40], warehouseMonthlyUsd:150,
   zones:[
     {code:'MD-01', governorate:'Damascus', en:'Damascus', ar:'دمشق', rateSyp:25000, areas:[
-      ['أبو رمانة','Abu Rummaneh'],['الحمراء','Al Hamra'],['الدحاديل','Al Dahadil'],['القدم','Al Qadam'],
-      ['باب توما','Bab Touma'],['باب مصلى','Bab Musalla'],['برامكة','Baramkeh'],['برزة','Barzeh'],
-      ['تجارة','Tijara'],['تضامن','Tadamon'],['جبة','Jubbeh'],['جسر أبيض','Jisr Abyad'],
-      ['دف الشوك','Daf Al Shawk'],['دمر','Dummar'],['دويلعة','Dweila'],['ركن الدين','Rukn Al Din'],
-      ['روضة','Rawda'],['زاهرة','Zahira'],['زبلطاني','Zablatani'],['ساحة المحافظة','Governorate Square'],
-      ['سبع بحرات','Sabaa Bahrat'],['شارع الثورة','Al Thawra Street'],['شارع بغداد','Baghdad Street'],['شعلان','Shaalan'],
-      ['شهبندر','Shahbandar'],['صالحية','Salhiyah'],['صناعة','Sinaa'],['عباسيين','Abbasiyeen'],
-      ['عدوي','Adawi'],['عفيف','Afif'],['فحامة','Fahhamah'],['قابون','Qaboun'],
-      ['قصاع','Qassaa'],['قصور','Qusour'],['كفرسوسة','Kafr Souseh'],['مالكي','Malki'],
-      ['مجتهد','Mujtahed'],['مزة','Mezzeh'],['مزرعة','Mazraa'],['مشروع دمر','Mashrou Dummar'],
-      ['مهاجرين','Muhajireen'],['ميدان','Midan'],['ميسات','Maysat'],['نهر عيشة','Nahr Aisheh'],
-      ['باب شرقي','Bab Sharqi'],['حلبوني','Halbouni'],['مخيم اليرموك','Yarmouk Camp']
+      ['قصور','Qusour'],['زبلطاني','Zablatani'],['قصاع','Qassaa'],['عباسيين','Abbasiyeen'],
+      ['باب توما','Bab Touma'],['صناعة','Sinaa'],['تجارة','Tijara'],['عدوي','Adawi'],
+      ['برزة','Barzeh'],['ميسات','Maysat'],['قابون','Qaboun'],['شارع بغداد','Baghdad Street'],
+      ['شارع الثورة','Al Thawra Street'],['مزرعة','Mazraa'],['روضة','Rawda'],['أبو رمانة','Abu Rummaneh'],
+      ['صالحية','Salhiyah'],['ساحة المحافظة','Governorate Square'],['شهبندر','Shahbandar'],['جبة','Jubbeh'],
+      ['جسر ابيض','Jisr Abyad'],['فحامة','Fahhamah'],['سبع بحرات','Sabaa Bahrat'],['عفيف','Afif'],
+      ['زاهرة جديدة','New Zahira'],['ميدان','Midan'],['مالكي','Malki'],['الحمراء','Al Hamra'],
+      ['شعلان','Shaalan'],['برامكة','Baramkeh'],['باب مصلى','Bab Musalla'],['مجتهد','Mujtahed'],
+      ['ركن الدين','Rukn Al Din'],['القدم','Al Qadam'],['الدحاديل','Al Dahadil'],['تضامن','Tadamon'],
+      ['دف الشوك','Daf Al Shawk'],['دويلعة','Dweila'],['مزة','Mezzeh'],['كفرسوسة','Kafr Souseh'],
+      ['مهاجرين','Muhajireen'],['مشروع دمر','Mashrou Dummar'],['دمر','Dummar'],['مخيم اليرموك','Yarmouk Camp'],
+      ['زاهرة قديمة','Old Zahira'],['شارع خالد ابن الوليد','Khalid Ibn Al Walid Street'],['نهر عيشة','Nahr Aisheh'],['عرنوس','Arnous']
     ]},
     {code:'MD-02', governorate:'Rif Dimashq', en:'Near Damascus countryside', ar:'ريف دمشق القريب', rateSyp:40000, areas:[
-      ['الهامة','Al Hamah'],['ببيلا','Babbila'],['جديدة عرطوز','Jdeidet Artouz'],['جرمانا','Jaramana'],
-      ['زملكا','Zamalka'],['ضاحية قدسيا','Qudsaya Suburb'],['عربين','Arbin'],['عين ترما','Ein Tarma'],
-      ['قدسيا','Qudsaya'],['قزاز','Qazzaz'],['حي الورود','Al Wuroud'],['معضمية','Moadamiyah']
+      ['قزاز','Qazzaz'],['جرمانا','Jaramana'],['ببيلا','Babbila'],['عين ترما','Ein Tarma'],
+      ['زملكا','Zamalka'],['عربين','Arbin'],['قدسيا','Qudsaya'],['ضاحية قدسيا','Qudsaya Suburb'],
+      ['مساكن الحرس','Masaken Al Haras'],['الهامة','Al Hamah'],['جديدة عرطوز','Jdeidet Artouz'],['معضمية','Moadamiyah']
     ]},
     {code:'MD-03', governorate:'Rif Dimashq', en:'Far Damascus countryside', ar:'ريف دمشق البعيد', rateSyp:50000, areas:[
-      ['التل','Al Tall'],['الكسوة','Al Kiswah'],['بيت سحم','Beit Sahm'],['جمرايا','Jamraya'],
-      ['حرستا','Harasta'],['داريا','Darayya'],['ديماس','Dimas'],['سيدة زينب','Sayyida Zaynab'],
-      ['صبورة','Saboura'],['صحنايا','Sahnaya'],['ضاحية الشام','Al Sham Suburb'],['قرى الشام','Qura Al Sham'],
-      ['كفر بطنا','Kafr Batna'],['معربا','Maaraba'],['مليحة','Mleiha'],['يعفور','Yaafour'],
-      ['يلدا','Yalda'],['السبينة','Al Sabineh'],['النشابية','Al Nashabiyah']
+      ['معربا','Maaraba'],['ضاحية الشام','Al Sham Suburb'],['صحنايا','Sahnaya'],['قرى الشام','Qura Al Sham'],
+      ['ديماس','Dimas'],['صبورة','Saboura'],['حرستا','Harasta'],['التل','Al Tall'],
+      ['الكسوة','Al Kiswah'],['يعفور','Yaafour'],['سيدة زينب','Sayyida Zaynab'],['كفر بطنا','Kafr Batna'],
+      ['قطنا','Qatana'],['داريا','Darayya'],['مليحة','Mleiha'],['دوما','Douma'],
+      ['النشابية','Al Nashabiyah'],['سبينة','Al Sabineh','السبينة'],['يلدا','Yalda']
     ]}
   ]
 };
 
 export const joudTariffExpiresAt=()=>Date.parse(joudTariff.validThrough+'T00:00:00+03:00')+86400000;
 export function joudTariffState(at=Date.now()) {
-  const start=Date.parse(joudTariff.issuedOn+'T00:00:00+03:00');
+  // Do not backdate workbook rows before they were received.
+  const start=Date.parse(joudTariff.receivedOn+'T00:00:00+03:00');
   const end=joudTariffExpiresAt();
   return at<start ? 'not_started' : at>=end || !Number.isFinite(at) ? 'expired' : 'current';
 }
