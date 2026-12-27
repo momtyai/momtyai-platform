@@ -214,6 +214,8 @@ function errorText(code) {
     shipment_changed:['The shipment changed. Reload its status and try again.','تغيّرت حالة الشحنة. حدّث الصفحة وراجع حالتها.'],
     carrier_remittance_outside_collection:['Enter an amount within the unremitted collection for this delivered shipment.','أدخل مبلغًا ضمن المتبقي من تحصيل هذه الشحنة المسلّمة.'],
     remittance_reference_conflict:['This receipt reference already has a different amount for this shipment.','مرجع الإيصال هذا مسجّل بمبلغ مختلف لهذه الشحنة.'],
+    payout_outside_remittance:['The allocated payout exceeds confirmed remittance for this delivered shipment.','يتجاوز المبلغ المخصّص للدفع التحويل المؤكد لهذه الشحنة المسلّمة.'],
+    payout_reference_conflict:['This payout reference already has a different amount or date for this shipment.','مرجع الدفعة هذا مسجّل بمبلغ أو تاريخ مختلف لهذه الشحنة.'],
     delivery_quote_unavailable:['Delivery pricing is unavailable for this address and bag.','أجرة التوصيل غير متاحة لهذا العنوان والمنتجات الموجودة بالسلة.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
     three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
@@ -1234,6 +1236,8 @@ async function sellerPage() {
       [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
         [t('Commission','العمولة'),money(totals.commission,'SYP')],
         [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
+      [t('Confirmed seller payouts','الدفعات المؤكدة للبائع'),money(totals.sellerPayouts??0,'SYP')],
+      [t('Estimated balance after payouts','الرصيد التقديري بعد الدفعات'),money(totals.balanceAfterPayouts??totals.sellerNet,'SYP')],
         [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
         [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
@@ -1254,7 +1258,7 @@ async function sellerPage() {
         <small>${t('Amount due','المبلغ المطلوب')} · ${money(shipment.subtotal+shipment.delivery,'SYP')}</small>
         <small>${shipmentStatus(shipment.status)} · ${t('Delivery fee','رسوم التوصيل')} · ${money(shipment.delivery,'SYP')}</small>
         <small>${t('Cash collected','النقد المحصّل')} · ${shipment.collected==null?t('Not confirmed','غير مؤكّد'):money(shipment.collected,'SYP')}</small></div></li>`)):empty(t('No carrier collection records yet.','لا توجد سجلات تحصيل من شركة التوصيل بعد.')))+
-      ledger+'<p class="notice">'+t('This is a calculated statement, not a payout confirmation. Momty does not transfer money from this screen. Test orders are simulations.','هذا كشف حساب محسوب وليس تأكيدًا للدفع. مومتي لا تحوّل الأموال من هذه الشاشة. الطلبات التجريبية محاكاة.')+'</p></section>';
+      ledger+'<p class="notice">'+t('The ledger shows confirmed payout receipts and activity used to calculate the estimated balance. Test orders are simulations.','يعرض السجل إيصالات الدفعات المؤكدة والحركات المستخدمة لحساب الرصيد التقديري. الطلبات التجريبية محاكاة.')+'</p></section>';
     } else {
       content = (!products.length?panel(t('Your shop is approved','مبروك، متجرك معتمد'),button(t('Complete shop profile','أكمل ملف المتجر'),tabLink('/seller','shop'))+' '+button(t('Add your first product','أضف أول منتج'),tabLink('/seller','new'),true)):'')+metrics([
         [t('Available listings','المنتجات المتاحة للبيع'),products.filter(item=>item.state==='active' && !item.paused && item.review_state==='approved' && !listingIssues(item).length).length],
@@ -1411,6 +1415,25 @@ function carrierRemittancePanel(shipment,receipts) {
     ${form}</section>`;
 }
 
+function sellerPayoutPanel(shipment,remittances,payouts) {
+  const total=payouts.reduce((sum,payout)=>sum+payout.amount,0);
+  const unused=remittances.reduce((sum,receipt)=>sum+receipt.amount,0)-total;
+  const form=unused>0?`<form data-form="seller-payout" data-id="${html(shipment.id)}">
+    <label class="field">${t('Payout allocated to this shipment (SYP)','مبلغ الدفعة المخصّص لهذه الشحنة (ل.س)')}
+      <input name="amount" type="number" min=".01" max="${unused/100}" step=".01" required></label>
+    <label class="field">${t('Payment reference','مرجع الدفعة')}<input name="reference" minlength="3" maxlength="120" required></label>
+    <label class="field">${t('Payment date','تاريخ الدفع')}<input name="paid_on" type="date" required></label>
+    <label class="check"><input name="confirmed" type="checkbox" value="yes" required>
+      ${t('I verified this seller payment was completed externally.','تحقّقت من إتمام دفعة البائع خارج مومتي.')}</label>
+    <button class="btn small">${t('Record completed payout','سجّل الدفعة المكتملة')}</button>
+  </form>`:'';
+  return `<section><h3>${t('Seller payout receipts','إيصالات دفعات البائع')}</h3>
+    <p>${t('Confirmed seller payouts','الدفعات المؤكدة للبائع')} · ${money(total)}</p>
+    ${payouts.length?list(payouts.map(payout=>`<li><div><strong dir="auto">${html(payout.reference)}</strong>
+      <small><bdi>${html(payout.paid_on)}</bdi> · ${html(payout.recorded_by)}</small></div><bdi>${money(payout.amount)}</bdi></li>`)):''}
+    ${form}</section>`;
+}
+
 async function shipmentAdminPage() {
   const query=new URLSearchParams();
   const ref=pageUrl.searchParams.get('ref')||'';
@@ -1423,10 +1446,11 @@ async function shipmentAdminPage() {
   const active=pageUrl.searchParams.get('shipment');
   const selected=shipments.find(shipment=>shipment.id===active);
   const canReadRemittances=selected?.status==='delivered'&&!tour&&!deliveryDemo;
-  const [events,items,receipts]=selected?await Promise.all([
+  const [events,items,receipts,payouts]=selected?await Promise.all([
     api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items'),
-    canReadRemittances?api('admin/shipments/'+active+'/remittances'):[]
-  ]):[[],[],[]];
+    canReadRemittances?api('admin/shipments/'+active+'/remittances'):[],
+    canReadRemittances?api('admin/shipments/'+active+'/payouts'):[]
+  ]):[[],[],[],[]];
   const filters=`<form method="get" action="/admin" class="fields"><input type="hidden" name="tab" value="shipments">
     <input type="hidden" name="lang" value="${lang}">
     <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" value="${html(ref)}"></label>
@@ -1454,7 +1478,7 @@ async function shipmentAdminPage() {
         list(items.map(item=>`<li>${orderItemHeading(item)}<b>${money(item.quantity*item.unit_price)}</b></li>`))+
         `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
-        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?carrierRemittancePanel(shipment,receipts):''):button(
+        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?carrierRemittancePanel(shipment,receipts)+sellerPayoutPanel(shipment,receipts,payouts):''):button(
           t('Shipment details','تفاصيل الشحنة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
       const manual=available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
         <form data-form="shipment-update" data-id="${shipment.id}">
@@ -1484,7 +1508,7 @@ function balanceReview(statement) {
   const {totals,items=[]}=statement;
   const open=items.filter(item=>item.return_state==='requested').length;
   const flags=[
-    totals.sellerNet<0 && t('Negative balance. The treatment is pending review.','رصيد سالب. آلية المعالجة بانتظار قرار.'),
+    (totals.balanceAfterPayouts??totals.sellerNet)<0 && t('Negative balance. The treatment is pending review.','رصيد سالب. آلية المعالجة بانتظار قرار.'),
     open && t('Unresolved returns','مرتجعات غير محسومة')+' · '+open,
     totals.unconfirmedCollections && t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد')+' · '+totals.unconfirmedCollections,
     totals.cashShortfall && t('Collection shortfall','نقص التحصيل')+' · '+money(totals.cashShortfall)
@@ -1501,7 +1525,8 @@ async function settlementLedgerPanel(role) {
     refund:['Returned merchandise value','قيمة المنتجات المرتجعة'],commission_reversal:['Commission reversal','عكس عمولة المرتجع'],
     seller_return_fee:['Seller-paid return delivery','أجرة الإرجاع على البائع'],buyer_return_fee:['Buyer-paid return delivery','أجرة الإرجاع على المشتري'],
     carrier_collection:['Carrier cash reported','النقد المحصّل حسب شركة التوصيل'],
-    carrier_remittance:['Carrier remittance received','تحويل مستلم من شركة التوصيل']
+    carrier_remittance:['Carrier remittance received','تحويل مستلم من شركة التوصيل'],
+    seller_payout:['Seller payout recorded','دفعة مسجّلة للبائع']
   };
   const base=tabLink('/'+role,'finance');
   const href=number=>base+'&ledger_page='+number+'#settlement-ledger';
@@ -1513,6 +1538,7 @@ async function settlementLedgerPanel(role) {
       : '';
     return `<li><div><strong>${t(...labels[entry.kind])}</strong>
       <small>${html(orderDate(entry.recorded_at))}${role==='admin'?' · '+html(entry.seller):''}${entry.payment_mode==='test'?' · '+t('Simulated','تجريبي'):''}</small>
+      ${entry.paid_on?`<small>${t('Paid on','تاريخ الدفع')} · <bdi>${html(entry.paid_on)}</bdi></small>`:''}
       <small><a class="link" href="${html(order)}">${t('Order','الطلب')} #${html(entry.order_id.slice(0,8))}</a>${shipment}</small>
       ${entry.seller_balance_effect===0?'<small>'+t('Seller balance effect','الأثر على رصيد البائع')+' · '+money(0,entry.currency)+'</small>':''}
       </div><bdi>${money(entry.amount,entry.currency)}</bdi></li>`;
@@ -1525,7 +1551,7 @@ async function settlementLedgerPanel(role) {
 }
 
 function settlementNote() {
-  return '<p class="notice">'+t('Thursday payouts follow collection confirmation and return reconciliation. These cumulative estimates do not subtract previous payouts.','الصرف يوم الخميس بعد تأكيد التحصيل وتسوية الإرجاعات. الأرقام تقديرية وتراكمية ولا تخصم الدفعات السابقة.')+'</p>';
+  return '<p class="notice">'+t('Thursday payout review follows collection confirmation and return reconciliation. The estimated balance deducts recorded payouts.','تُراجع الدفعات يوم الخميس بعد تأكيد التحصيل وتسوية الإرجاعات. يخصم الرصيد التقديري الدفعات المسجّلة.')+'</p>';
 }
 
 function auditRow(item) {
@@ -1710,6 +1736,8 @@ async function adminPage() {
       [t('Return fees withheld','أجور الإرجاع المخصومة من المشترين'),money(totals.buyerReturnFees||0,'SYP')],
       [t('Commission earned','العمولة المحسوبة'),money(totals.commission,'SYP')],
       [t('Estimated seller net','صافي البائع التقديري'),money(totals.sellerNet,'SYP')],
+      [t('Confirmed seller payouts','الدفعات المؤكدة للبائع'),money(totals.sellerPayouts??0,'SYP')],
+      [t('Estimated balance after payouts','الرصيد التقديري بعد الدفعات'),money(totals.balanceAfterPayouts??totals.sellerNet,'SYP')],
       [t('Delivery fees','رسوم التوصيل'),money(totals.deliveryFees,'SYP')],
       [t('Return fees charged to seller','رسوم الإرجاع على البائع'),money(totals.returnDeliveryFees||0,'SYP')],
       [t('Cash due on delivered shipments','المبلغ المطلوب للشحنات المسلّمة'),money(totals.expectedCash,'SYP')],
@@ -1721,11 +1749,12 @@ async function adminPage() {
     ],'finance-metrics')+panel(t('Seller reconciliation','تسوية حسابات البائعين'),statement.sellers.length?list(statement.sellers.map(seller=>`<li><div><strong>${html(seller.name)}</strong>
       <small>${t('Gross','الإجمالي')} · ${money(seller.totals.gross,'SYP')} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(seller.totals.refunds,'SYP')}</small>
       <small>${t('Commission','العمولة')} · ${money(seller.totals.commission,'SYP')} · ${t('Estimated net','الصافي التقديري')} · ${money(seller.totals.sellerNet,'SYP')}</small>
+      <small>${t('Confirmed seller payouts','الدفعات المؤكدة للبائع')} · ${money(seller.totals.sellerPayouts??0,'SYP')} · ${t('Estimated balance after payouts','الرصيد التقديري بعد الدفعات')} · ${money(seller.totals.balanceAfterPayouts??seller.totals.sellerNet,'SYP')}</small>
       <small>${t('Delivery fees','رسوم التوصيل')} · ${money(seller.totals.deliveryFees,'SYP')} · ${t('Cash collected','النقد المحصّل')} · ${money(seller.totals.cashCollected,'SYP')}</small>
       ${balanceReview(seller)}
       <small>${seller.totals.pendingOrderItems} ${t('open financial order items','عناصر مالية مفتوحة')} · ${seller.totals.unconfirmedCollections} ${t('delivery collections unconfirmed','تحصيلات تسليم غير مؤكدة')}</small>
       </div></li>`)):empty(t('No COD or simulated transactions to reconcile yet.','لا توجد معاملات دفع عند الاستلام أو تجريبية لتسويتها بعد.')))+
-      ledger+'<p class="notice">'+t('Calculated operational figures only. This screen does not transfer money, confirm a payout, or replace carrier settlement records. Test orders are simulations.','أرقام تشغيلية محسوبة فقط. هذه الشاشة لا تحوّل الأموال ولا تؤكد دفعة ولا تستبدل سجلات تسوية شركة التوصيل. الطلبات التجريبية محاكاة.')+'</p>';
+      ledger+'<p class="notice">'+t('Use the recorded receipts and carrier statements to reconcile these balances. Test orders are simulations.','استخدم الإيصالات المسجّلة وكشوف شركة التوصيل لمطابقة هذه الأرصدة. الطلبات التجريبية محاكاة.')+'</p>';
   } else if (selected === 'agreements') {
     content = panel(t('Request a seller signature','اطلب توقيع البائع'),sellers.length ? `<form data-form="agreement">
       <label class="field">${t('Seller','البائع')}<select name="seller_id" required>${sellers.map(seller=>`<option value="${html(seller.id)}" ${seller.id===focus?'selected':''}>${html(seller.name)} · ${html(seller.email)}</option>`).join('')}</select></label>
@@ -2242,6 +2271,11 @@ main.addEventListener('submit', event => {
       case 'carrier-remittance':
         await api('admin/shipments/'+form.dataset.id+'/remittances','POST',{
           amount:Math.round(Number(fields.amount)*100),reference:fields.reference,confirmed:fields.confirmed==='yes'
+        });
+        break;
+      case 'seller-payout':
+        await api('admin/shipments/'+form.dataset.id+'/payouts','POST',{
+          amount:Math.round(Number(fields.amount)*100),reference:fields.reference,paid_on:fields.paid_on,confirmed:fields.confirmed==='yes'
         });
         break;
       case 'shipment-update':

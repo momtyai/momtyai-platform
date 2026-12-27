@@ -734,7 +734,7 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal(dashboard.audit.some(entry=>entry.actor===admin[1]&&entry.decision==='approved'),true);
 
   const financeA=(await request('seller/finance','GET',seller))[1];
-  assert.deepEqual(financeA.totals,{gross:25000,refunds:25000,commission:0,sellerNet:0,returnDeliveryFees:0,buyerReturnFees:0,deliveryFees:50000,cashCollected:0,cashRemitted:0,cashAwaitingRemittance:0,expectedCash:0,cashShortfall:0,completedItems:1,pendingOrderItems:0,testItems:1,codItems:0,requestOnlyItems:0,unconfirmedCollections:0});
+  assert.deepEqual(financeA.totals,{gross:25000,refunds:25000,commission:0,sellerNet:0,sellerPayouts:0,balanceAfterPayouts:0,returnDeliveryFees:0,buyerReturnFees:0,deliveryFees:50000,cashCollected:0,cashRemitted:0,cashAwaitingRemittance:0,expectedCash:0,cashShortfall:0,completedItems:1,pendingOrderItems:0,testItems:1,codItems:0,requestOnlyItems:0,unconfirmedCollections:0});
   assert.equal(financeA.items.length,1);
   const financeB=(await request('seller/finance','GET',other))[1];
   assert.equal(financeB.totals.gross,25000);
@@ -1131,6 +1131,49 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(remittedLedger.length,3);
   assert.ok(remittedLedger.every(entry=>entry.shipment_id===shipment.id&&entry.seller_balance_effect===0&&!('reference' in entry)));
   assert.ok(!(await getLedger('seller',other)).entries.some(entry=>entry.kind==='carrier_remittance'));
+
+  const payoutPath=staffPath+'/payouts';
+  const payout={reference:'PAYOUT-LOCAL-1',amount:15000,paid_on:'2026-01-12',confirmed:true};
+  assert.equal((await request(payoutPath,'POST',seller,payout))[0],403);
+  assert.equal((await request(payoutPath,'GET',other))[0],403);
+  assert.equal((await request(payoutPath,'POST',admin,payout,'https://foreign.test'))[0],403);
+  assert.equal((await request(payoutPath,'PATCH',admin,payout))[0],405);
+  for (const extra of [{confirmed:false},{paid_on:'9999-01-01'},{paid_on:'2026-02-30'}]) {
+    assert.equal((await request(payoutPath,'POST',admin,{...payout,...extra}))[0],400);
+  }
+  assert.equal((await request(otherStaff+'/payouts','POST',admin,payout))[0],409);
+  assert.equal((await request(payoutPath,'POST',admin,{...payout,amount:128001}))[0],409);
+  const payoutsAtOnce=await Promise.all([payout,payout].map(body=>request(payoutPath,'POST',admin,body)));
+  assert.deepEqual(payoutsAtOnce.map(([status])=>status).sort(),[200,201]);
+  assert.equal((await request(payoutPath,'POST',admin,{...payout,amount:15001}))[0],409);
+  assert.equal((await request(payoutPath,'POST',admin,{...payout,paid_on:'2026-01-13'}))[0],409);
+  const [,payouts]=await request(payoutPath,'GET',admin);
+  assert.equal(payouts.length,1);
+  assert.equal(payouts[0].paid_on,payout.paid_on);
+  assert.equal(payouts[0].recorded_by,admin[1]);
+  await assert.rejects(async()=>runtime.DB.prepare('UPDATE seller_payout_receipts SET amount=1 WHERE shipment_id=?').bind(shipment.id).run(),/payout_receipt_immutable/);
+  await assert.rejects(async()=>runtime.DB.prepare('DELETE FROM seller_payout_receipts WHERE shipment_id=?').bind(shipment.id).run(),/payout_receipt_immutable/);
+
+  const [,settledSeller]=await request('seller/finance','GET',seller);
+  const [,settledOther]=await request('seller/finance','GET',other);
+  const [,settledAdmin]=await request('admin/finance','GET',admin);
+  assert.equal(settledSeller.totals.sellerPayouts,15000);
+  assert.equal(settledSeller.totals.sellerNet,25100);
+  assert.equal(settledSeller.totals.balanceAfterPayouts,10100);
+  assert.equal(settledOther.totals.sellerPayouts,0);
+  assert.equal(settledOther.totals.balanceAfterPayouts,-3000);
+  assert.equal(settledAdmin.totals.balanceAfterPayouts,7100);
+  const payoutLedger=(await getLedger('seller',seller)).entries;
+  const posted=payoutLedger.find(entry=>entry.kind==='seller_payout');
+  assert.equal(posted.amount,-15000);
+  assert.equal(posted.seller_balance_effect,-15000);
+  assert.equal(posted.paid_on,payout.paid_on);
+  assert.equal(posted.shipment_id,shipment.id);
+  assert.ok(!('reference' in posted)&&!('recorded_by' in posted));
+  assert.equal(payoutLedger.reduce((sum,entry)=>sum+entry.seller_balance_effect,0),settledSeller.totals.balanceAfterPayouts);
+  assert.deepEqual((await getLedger('admin',admin)).entries.find(entry=>entry.kind==='seller_payout'),posted);
+  assert.ok(!(await getLedger('seller',other)).entries.some(entry=>entry.kind==='seller_payout'));
+
 
 
   const returnOrder={...checkoutData([items.at(-1)]),address:recipient,mode:'cod',delivery:80000,fees:[['other',80000]]};
