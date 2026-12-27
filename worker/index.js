@@ -211,12 +211,21 @@ async function deliveryLinkRoute(db,method,data,user,path,request) {
   if(!linkTransitions[link.state]?.includes(next)) fail(409,'delivery_account_changed');
   const note=text(data.note,5,300);
   if(data.confirmed!==true) fail(400,'invalid_fields');
-  let sender=link.sender_id;
+  let sender=link.sender_id,activation=null;
   if(next==='verified'){
     sender=text(data.sender_id,1,20);
     if(!/^[1-9]\d{0,19}$/.test(sender)) fail(400,'invalid_fields');
     const duplicate=await statement(db,'SELECT 1 AS found FROM seller_delivery_links WHERE sender_id=? AND seller_id<>?',sender,id).first();
     if(duplicate) fail(409,'delivery_account_duplicate');
+    // Staff must have actual external evidence, not just a successful API test
+    // or sender reference. Bind it to the exact structured pickup snapshot.
+    if(data.provider_pickup_active!==true)fail(400,'pickup_activation_required');
+    const reference=text(data.provider_reference,3,120);
+    const pickup=link.pickup;
+    if(!pickup||!joudDestination(pickup.governorate,pickup.city)||typeof pickup.address!=='string'||pickup.address.trim().length<5||
+      (pickup.alternate&&pickup.alternate.trim()!==pickup.address.trim()))fail(409,'pickup_address_unverified');
+    activation={providerPickupActive:true,reference,senderId:sender,scope:link.hash,revision:link.revision+1,
+      district:joudDestination(pickup.governorate,pickup.city).area,governorate:pickup.governorate};
   }
   const operation=crypto.randomUUID();
   const write=statement(db,`INSERT INTO seller_delivery_links(seller_id,state,sender_id,scope_hash,revision,operation_id,updated_by)
@@ -228,9 +237,13 @@ async function deliveryLinkRoute(db,method,data,user,path,request) {
       WHERE seller_delivery_links.revision=?`,next,sender,link.hash,link.revision+1,operation,user.email,id,link.revision);
   let results;
   try {
-    results=await db.batch([write,statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+    const statements=[write,statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
       SELECT ?,?,seller_id,'seller_delivery_account',?,? FROM seller_delivery_links WHERE seller_id=? AND operation_id=?`,
-      operation,user.email,next,note,id,operation)]);
+      operation,user.email,next,note,id,operation)];
+    if(activation) statements.push(statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+      SELECT ?,?,seller_id,'seller_delivery_pickup_activation','provider_confirmed',? FROM seller_delivery_links
+      WHERE seller_id=? AND operation_id=?`,'seller-delivery-pickup:'+id+':'+activation.revision,user.email,JSON.stringify(activation),id,operation));
+    results=await db.batch(statements);
   } catch(error) {
     if(error.code==='23505'||String(error.message).includes('UNIQUE constraint failed')) fail(409,'delivery_account_duplicate');
     throw error;
@@ -279,15 +292,15 @@ async function sharedJoudQuote(db,items,destination,at=Date.now()) {
     const origin=contact&&joudDestination(contact.governorate,contact.city);
     const link=row?await linkView(row):null;
     const verified=Boolean(estimate.delivery!==null&&origin&&link?.eligible&&
-      ['verified','operational_approved'].includes(link.state)&&link.sender_id&&row.seller_contact===product.seller_contact);
-    const reason=estimate.reason||(verified?null:'pickup_verification_pending');
+      ['verified','operational_approved'].includes(link.state)&&link.pickup_active&&link.sender_id&&row.seller_contact===product.seller_contact);
+    const reason=estimate.reason||(verified?(link.state==='operational_approved'?null:'operation_approval_pending'):'pickup_verification_pending');
     vendors.set(product.seller_id,{seller:product.seller,delivery:estimate.delivery,reason,
       verified,zone:estimate.zone??null,origin:origin?{governorate:contact.governorate,area:origin.area}:null,
       row,link});
   }
   const routes=[...vendors.entries()].sort(([a],[b])=>a.localeCompare(b));
   const complete=routes.every(([,route])=>route.delivery!==null);
-  const verified=complete&&routes.every(([,route])=>route.verified);
+  const verified=complete&&routes.every(([,route])=>route.verified&&route.link.state==='operational_approved');
   const delivery=complete?routes.reduce((sum,[,route])=>sum+route.delivery,0):null;
   const publicShipments=[...vendors.values()].map(({seller,delivery,reason,verified,zone})=>({seller,delivery,reason,verified,zone}));
   // Deterministic review token: binds current tariff, canonical destination, seller
@@ -426,7 +439,8 @@ async function placeOrder(db, env, user, data) {
         transactions.push(statement(db,`INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery)
           SELECT ?,?,s.id,?,? FROM sellers s JOIN seller_delivery_links l ON l.seller_id=s.id
           WHERE s.id=? AND s.state='approved' AND s.name=? AND s.seller_contact=? AND l.revision=? AND l.scope_hash=?
-          AND l.state IN ('verified','operational_approved')
+          AND l.state='operational_approved'
+          AND EXISTS(SELECT 1 FROM marketplace_audit a WHERE a.id='seller-delivery-pickup:' || s.id || ':' || CAST(l.revision-1 AS TEXT) AND a.kind='seller_delivery_pickup_activation')
           AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)=?
           AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NULL AND a.withdrawn_at IS NULL)=?
           AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id)=?
@@ -1630,7 +1644,7 @@ async function api(request, env, path) {
     return json(sellerFinancialStatement(items,shipments));
   }
   if (method === 'GET' && path === '/api/me') {
-    if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,dispatch_enabled:false};}
+    if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,pickup_active:link.pickup_active,dispatch_enabled:false};}
     return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
     checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
   }

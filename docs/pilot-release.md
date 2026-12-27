@@ -208,3 +208,20 @@ still paused in production. Isolated simulated/hosted pilot flat rates remain
 simulation only, never a fallback for production checkout. Box fit (40x40 cm),
 physical parcel validation and other origin tariffs remain operational launch
 gates.
+
+### Non-negotiable seller delivery activation invariant (owner directive)
+
+Approving a seller/shop or signing its agreement NEVER makes delivery active.
+The Command Center must wait for Joud/Laith to expressly accept and activate
+the exact sender ID and pickup address. Staff records the external acceptance
+reference, confirms they checked the evidence, and records the specific
+structured pickup address; the attestation is tied to the exact profile hash
+and link revision. Merely verifying a sender ID, a successful platform API
+test, a historical approval without this evidence, or seller approval cannot
+activate delivery. Pickup activation is separate from staff operational
+approval, required before a confirmable quote. Both are still separate from
+the global live dispatch/checkout safety gate, which remains paused in
+production. Address, identity, agreement or moderation changes invalidate the
+attestation; status returns to pending and checkout cannot confirm until
+Joud acceptance is recorded again. No automatic Joud requests or seller
+activation is performed on approval, including during development.

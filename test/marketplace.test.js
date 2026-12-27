@@ -1416,11 +1416,12 @@ test('saved delivery address is opt-in, account-owned, canonical and removable; 
 });
 
 test('delivery account lifecycle is scoped, audited, fail-closed and never enables dispatch',async()=>{
-  const request=await setup({env:{VERCEL_ENV:'production'}});
+  let runtime;
+  const request=await setup({captureEnv:env=>{runtime=env;},env:{VERCEL_ENV:'production'}});
   const path='admin/delivery-accounts/seller', otherPath='admin/delivery-accounts/other';
-  const change=(path,user,state,revision,extra={})=>request(path,'PATCH',user,{state,revision,note:'Synthetic verification only',confirmed:true,...extra});
-  await request('seller/register','POST',seller,{name:'Delivery shop'});
-  await request('seller/register','POST',other,{name:'Other shop'});
+  const change=(path,user,state,revision,extra={})=>request(path,'PATCH',user,{state,revision,note:'Synthetic verification only',confirmed:true,...(state==='verified'?{provider_pickup_active:true,provider_reference:'Fixture acceptance 1'}:{}),...extra});
+  await request('seller/register','POST',seller,{name:'Delivery shop',contact:{...address,city:'Malki'},categories:['feeding']});
+  await request('seller/register','POST',other,{name:'Other shop',contact:{...address,city:'Mashrou Dummar'},categories:['feeding']});
   assert.equal((await request('admin/delivery-accounts','GET',buyer))[0],403);
   assert.equal((await change(path,seller,'pending_verification',0))[0],403);
   assert.deepEqual(await change(path,admin,'pending_verification',0),[409,{error:'delivery_account_ineligible'}]);
@@ -1432,7 +1433,10 @@ test('delivery account lifecycle is scoped, audited, fail-closed and never enabl
   assert.equal((await change(path,admin,'pending_verification',0))[0],200);
   assert.equal((await change(path,admin,'pending_verification',0))[0],409);
   assert.equal((await change(path,admin,'verified',1,{sender_id:'not-a-sender'}))[0],400);
+  assert.deepEqual(await change(path,admin,'verified',1,{sender_id:'987654321',provider_pickup_active:false}),[400,{error:'pickup_activation_required'}]);
+  assert.equal((await change(path,admin,'operational_approved',1))[0],409);
   assert.equal((await change(path,admin,'verified',1,{sender_id:'987654321'}))[0],200);
+  assert.equal((await request('me','GET',seller))[1].seller.delivery_account.pickup_active,true);
   assert.equal((await change(otherPath,admin,'pending_verification',0))[0],200);
   assert.deepEqual(await change(otherPath,admin,'verified',1,{sender_id:'987654321'}),[409,{error:'delivery_account_duplicate'}]);
   const [approved,approvedData]=await change(path,admin,'operational_approved',2);
@@ -1444,6 +1448,7 @@ test('delivery account lifecycle is scoped, audited, fail-closed and never enabl
   assert.equal((await request('admin/readiness','GET',admin))[1].liveCarrierVerified,false);
   assert.equal((await request('seller/shop','PATCH',seller,{name:'Delivery shop revised',description:'Updated'}))[0],200);
   assert.equal((await request('me','GET',seller))[1].seller.delivery_account.state,'pending_verification');
+  assert.equal((await request('me','GET',seller))[1].seller.delivery_account.pickup_active,false);
   assert.equal((await request('seller/shop','PATCH',seller,{name:'Delivery shop',description:'Updated'}))[0],200);
   assert.equal((await request('me','GET',seller))[1].seller.delivery_account.state,'pending_verification');
   assert.equal((await change(path,admin,'verified',3,{sender_id:'987654321'}))[0],200);
@@ -1455,6 +1460,20 @@ test('delivery account lifecycle is scoped, audited, fail-closed and never enabl
   const audit=(await request('admin?tab=audit','GET',admin))[1].audit;
   assert.equal(audit.filter(x=>x.kind==='seller_delivery_account'&&x.target==='seller').length,5);
   assert.equal((await request('admin/delivery-accounts','GET',admin))[1].accounts.find(x=>x.id==='seller').state,'pending_verification');
+  // Old sender-only records do not imply Joud pickup activation.
+  await runtime.DB.prepare("UPDATE seller_delivery_links SET state='verified',sender_id='987654322' WHERE seller_id='other'").run();
+  const old=(await request('me','GET',other))[1].seller.delivery_account;
+  assert.equal(old.pickup_active,false);assert.equal(old.state,'pending_verification');
+  assert.equal((await change(otherPath,admin,'operational_approved',1))[0],409);
+  assert.equal((await request('seller/shop','PATCH',other,{name:'Other shop',description:'Fixture',contact:{...address,city:'Mashrou Dummar',pickup:'Different unstructured building'},categories:['feeding']}))[0],200);
+  assert.deepEqual(await change(otherPath,admin,'verified',1,{sender_id:'987654322'}),[409,{error:'pickup_address_unverified'}]);
+  assert.equal((await request('seller/shop','PATCH',other,{name:'Other shop',description:'Fixture',contact:{...address,city:'Mashrou Dummar'},categories:['feeding']}))[0],200);
+  assert.equal((await change(otherPath,admin,'verified',1,{sender_id:'987654322',provider_reference:''}))[0],400);
+  assert.equal((await change(otherPath,admin,'verified',1,{sender_id:'987654322'}))[0],200);
+  assert.equal((await request('me','GET',other))[1].seller.delivery_account.pickup_active,true);
+  const proof=await runtime.DB.prepare("SELECT note FROM marketplace_audit WHERE id=?").bind('seller-delivery-pickup:other:2').first();
+  assert.equal(JSON.parse(proof.note).providerPickupActive,true);
+  assert.equal(JSON.parse(proof.note).senderId,'987654322');
 });
 
 test('versioned Joud quote is identical for bag and confirmation, binding exact seller pickup, destination, fees and expiry',async(t)=>{
@@ -1479,7 +1498,7 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   const quotePath='checkout/quote';
   const estimate=async(address)=>(await request('checkout/delivery-estimate','POST',buyer,{items,destination:{governorate:address.governorate,area:address.city}}))[1];
   const review=address=>request(quotePath,'POST',buyer,{items,address});
-  const change=(id,state,revision,extra={})=>request('admin/delivery-accounts/'+id,'PATCH',admin,{state,revision,confirmed:true,note:'Synthetic pickup verification',...extra});
+  const change=(id,state,revision,extra={})=>request('admin/delivery-accounts/'+id,'PATCH',admin,{state,revision,confirmed:true,note:'Synthetic pickup verification',...(state==='verified'?{provider_pickup_active:true,provider_reference:'Joud fixture confirmation'}:{}),...extra});
   const indicative=await estimate(buyerAddress);
   assert.equal(indicative.delivery,5000000);
   assert.equal(indicative.verified,false);assert.equal(indicative.quoteId,null);
@@ -1490,6 +1509,8 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   for(const [id,sender] of [['seller','9870001'],['other','9870002']]){
     assert.equal((await change(id,'pending_verification',0))[0],200);
     assert.equal((await change(id,'verified',1,{sender_id:sender}))[0],200);
+    assert.equal((await estimate(buyerAddress)).verified,false);
+    assert.equal((await review(buyerAddress))[0],409);
     assert.equal((await change(id,'operational_approved',2))[0],200);
   }
   assert.equal((await request('account/address','PATCH',buyer,{address:buyerAddress}))[0],200);
@@ -1546,6 +1567,8 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   assert.equal((await estimate(override)).verified,false);
   assert.deepEqual(await request('orders','POST',buyer,fresh),[409,{error:'delivery_quote_unavailable'}]);
   assert.equal((await change('seller','verified',3,{sender_id:'9870001'}))[0],200);
+  assert.deepEqual(await review(override),[409,{error:'delivery_quote_unavailable'}]);
+  assert.equal((await change('seller','operational_approved',4))[0],200);
   const [,requote]=await review(override);
   assert.notEqual(requote.quoteId,alternateQuote.quoteId);
   assert.deepEqual(await request('orders','POST',buyer,fresh),[409,{error:'quote_changed'}]);
