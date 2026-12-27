@@ -1,5 +1,5 @@
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
-import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState } from './market.js';
+import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState, joudDestination } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
@@ -677,6 +677,26 @@ async function loginPage(signup = false) {
 
 }
 
+let savedProfileAddress=null;
+let profileAddressUnavailable=false;
+let deliveryEstimateProblem=null;
+
+function profileAddressPanel() {
+  const address=savedProfileAddress||{};
+  const locations=syria.map(([en,ar])=>'<option value="'+html(en)+'" '+(address.governorate===en?'selected':'')+'>'+html(t(en,ar))+'</option>').join('');
+  const districts=joudTariff.zones.flatMap(zone=>zone.areas.map(([ar,en])=>'<option value="'+html(t(en,ar))+'">'+html(t(zone.en,zone.ar))+'</option>')).join('');
+  if (profileAddressUnavailable) return panel(t('Delivery address','عنوان التوصيل'),'<p class="notice">'+t('We could not load your saved address. Retry before making changes.','تعذّر تحميل عنوانك المحفوظ. أعد المحاولة قبل أي تعديل.')+'</p>'+button(t('Retry','أعد المحاولة'),withLang('/account')));
+  return panel(t('My delivery address','عنوان التوصيل الخاص بي'),'<p>'+t('Save a default Syrian delivery address. Your bag will use its district automatically when the route is covered. Only your signed-in account can access this saved address.','احفظ عنوان توصيل افتراضياً في سوريا. تستخدم السلة منطقته تلقائياً إذا كانت مشمولة بالتوصيل. عنوانك المحفوظ خاص بحسابك.')+'</p>'+
+    '<form data-form="profile-address"><div class="fields">'+
+    '<label>'+t('Recipient name','اسم المستلم')+'<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="'+html(address.name)+'" required></label>'+
+    '<label>'+t('Governorate','المحافظة')+'<select name="governorate" required><option value="">'+t('Select','اختر')+'</option>'+locations+'</select></label>'+
+    '<label>'+t('Delivery district (exact name)','منطقة التوصيل (الاسم الدقيق)')+'<input name="city" list="profile-districts" minlength="2" maxlength="100" value="'+html(address.city)+'" required><datalist id="profile-districts">'+districts+'</datalist></label>'+
+    '<label>'+t('Street and building','الشارع والبناء')+'<input name="address" autocomplete="shipping street-address" minlength="5" maxlength="250" value="'+html(address.address)+'" required></label>'+
+    '<label>'+t('Syrian phone number','رقم الهاتف السوري')+'<input name="phone" type="tel" autocomplete="shipping tel" maxlength="20" value="'+html(address.phone)+'" required></label></div>'+
+    '<button class="btn primary">'+t('Save default address','احفظ العنوان الافتراضي')+'</button></form>'+
+    (savedProfileAddress?'<form data-form="remove-profile-address"><button class="btn small">'+t('Remove saved address','احذف العنوان المحفوظ')+'</button></form>':''));
+}
+
 function buyerAccount() {
   if (!me.signedIn) return workspace(t('My account','حسابي'),
     t('Sign in to manage your Momty account.','سجّل الدخول لإدارة حسابك على مومتي.'),
@@ -689,7 +709,7 @@ function buyerAccount() {
   ];
   if(me.admin)tiles.push([t('Staff workspace','مساحة الإدارة'),t('Review marketplace operations.','راجع عمليات السوق.'),'/admin']);
   return workspace(t('My account','حسابي'),html(me.email||t('You’re signed in','تم تسجيل الدخول')),
-    '<div class="account-grid">'+tiles.map(([title,copy,path])=>`<a class="panel account-tile" href="${path}"><h2>${title}</h2><p>${copy}</p><span class="link">${t('Open','افتح')} →</span></a>`).join('')+'</div><button class="btn" data-logout>'+t('Sign out','تسجيل الخروج')+'</button>');
+    (!tour&&!deliveryDemo?profileAddressPanel():'')+'<div class="account-grid">'+tiles.map(([title,copy,path])=>`<a class="panel account-tile" href="${path}"><h2>${title}</h2><p>${copy}</p><span class="link">${t('Open','افتح')} →</span></a>`).join('')+'</div><button class="btn" data-logout>'+t('Sign out','تسجيل الخروج')+'</button>');
 
 }
 
@@ -894,6 +914,7 @@ let checkoutQuote=null;
 let checkoutAddress=null;
 let deliveryEstimate=null;
 let estimateArea='';
+let defaultEstimateArea='';
 const bagKey=item=>item.id+':'+(item.variant||'');
 const bagPayload=()=>bag.map(({id,variant,quantity,price})=>({id,variant,quantity,price}));
 
@@ -921,6 +942,47 @@ function joudPriceList() {
     '<p>'+t('Packages must fit the 40 × 40 cm delivery box. Other origins or areas require confirmation.','يجب أن تتناسب الشحنة مع صندوق التوصيل 40 × 40 سم. يلزم تأكيد السعر للمناطق أو نقاط الانطلاق الأخرى.')+'</p>';
 }
 
+function selectedEstimateDestination(value) {
+  const [code,...parts]=value.split(':');
+  const zone=joudTariff.zones.find(item=>item.code===code);
+  return {governorate:zone?.governorate||'other',area:parts.join(':')||'other'};
+}
+
+async function refreshDeliveryEstimate() {
+  deliveryEstimate=null;
+  deliveryEstimateProblem=null;
+  if (!me.checkoutPaused||!me.signedIn||!bag.length||!estimateArea) return;
+  const quotedItems=bagPayload();
+  const chosenArea=estimateArea;
+  try {
+    const estimate=await api('checkout/delivery-estimate','POST',{items:quotedItems,destination:selectedEstimateDestination(chosenArea)});
+    if(chosenArea===estimateArea&&JSON.stringify(quotedItems)===JSON.stringify(bagPayload())) deliveryEstimate=estimate;
+  } catch(error) {
+    if(chosenArea===estimateArea&&JSON.stringify(quotedItems)===JSON.stringify(bagPayload())) deliveryEstimateProblem=error.message;
+  }
+}
+
+async function loadSavedProfileAddress() {
+  if (!me.signedIn||tour||deliveryDemo||!['/account','/bag'].includes(route)) return;
+  try {
+    savedProfileAddress=(await api('account/address')).address||null;
+  } catch {
+    profileAddressUnavailable=true;
+    return;
+  }
+  if(route!=='/bag'||!savedProfileAddress) return;
+  if(!me.checkoutPaused) {
+    checkoutAddress=savedProfileAddress;
+    return;
+  }
+  const destination=joudDestination(savedProfileAddress.governorate,savedProfileAddress.city);
+  if(destination) {
+    defaultEstimateArea=destination.code+':'+destination.area;
+    estimateArea=defaultEstimateArea;
+    await refreshDeliveryEstimate();
+  }
+}
+
 function deliveryEstimatePanel() {
   const options=joudTariff.zones.map(zone=>'<optgroup label="'+html(t(zone.en,zone.ar))+'">'+zone.areas.map(([ar,en])=>{
     const value=zone.code+':'+ar;
@@ -934,6 +996,11 @@ function deliveryEstimatePanel() {
   };
   const result=deliveryEstimate;
   const complete=result&&result.delivery!==null;
+  const defaultAddressMarkup=savedProfileAddress
+    ? '<div class="notice"><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html(savedProfileAddress.city)+' · '+html(savedProfileAddress.address)+'</p>'+
+      '<p>'+ (defaultEstimateArea?(estimateArea===defaultEstimateArea?t('Using your saved district.','نستخدم منطقتك المحفوظة.'):t('A different district is selected for this estimate only.','تم اختيار منطقة مختلفة لهذا التقدير فقط.')):t('No exact quoted district match. Choose your district below or update your address.','لا يوجد تطابق دقيق لمنطقتك ضمن عرض السعر. اختر المنطقة أدناه أو حدّث عنوانك.'))+'</p>'+button(t('Edit saved address','عدّل العنوان المحفوظ'),withLang('/account'))+'</div>'
+    : '<p class="muted">'+(profileAddressUnavailable?t('Your saved address could not be loaded. Choose a district manually.','تعذّر تحميل عنوانك المحفوظ. اختر المنطقة يدوياً.'):t('Save a default address once to estimate automatically next time.','احفظ عنواناً افتراضياً مرة واحدة لحساب التكلفة تلقائياً في المرة المقبلة.'))+' '+button(t('My delivery address','عنوان التوصيل الخاص بي'),withLang('/account'))+'</p>';
+  const problemMarkup=deliveryEstimateProblem?'<p class="notice" role="status">'+html(errorText(deliveryEstimateProblem))+'</p>':'';
   const resultMarkup=result?'<div data-estimate-result role="status"><h3>'+t('Estimated delivery by shop','رسوم التوصيل التقديرية لكل متجر')+'</h3>'+
     list(result.shipments.map(shipment=>'<li><div><strong>'+html(shipment.seller)+'</strong>'+
       (shipment.reason?'<small>'+html(reasons[shipment.reason]||t('Price needs confirmation','السعر يحتاج إلى تأكيد'))+'</small>':'')+'</div><b>'+ (shipment.delivery===null?t('Pending','بانتظار التسعير'):money(shipment.delivery))+'</b></li>'))+
@@ -942,7 +1009,7 @@ function deliveryEstimatePanel() {
     '<p class="muted">'+t('Estimate only; no booking or order has been created.','هذا تقدير فقط؛ لم يتم إنشاء أو حجز أي طلب.')+'</p></div>':'';
   return '<section class="panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
     '<p>'+t('Choose one delivery area to estimate a separate shipping fee for each shop in your bag. No order or payment is made.','اختر منطقة التوصيل لتقدير أجرة مستقلة لكل متجر في سلتك. لن يُنشأ أي طلب أو دفع.')+'</p>'+
-    (me.signedIn?'<form data-form="estimate-delivery"><label class="field">'+t('Delivery area','منطقة التوصيل')+'<select name="area" required><option value="">'+t('Select area','اختر المنطقة')+'</option>'+options+'<option value="other" '+(estimateArea==='other'?'selected':'')+'>'+t('Other / not listed','أخرى / غير مدرجة')+'</option></select></label><button class="btn primary">'+t('Estimate delivery','احسب التوصيل')+'</button><button type="button" class="btn" id="refresh-bag" hidden>'+t('Refresh bag','حدّث السلة')+'</button></form>':signInPanel(withLang('/bag'),t('Sign in to estimate your bag','سجّل الدخول لحساب رسوم سلتك')))+resultMarkup+
+    (me.signedIn?defaultAddressMarkup+'<form data-form="estimate-delivery"><label class="field">'+t('Delivery area','منطقة التوصيل')+'<select name="area" required><option value="">'+t('Select area','اختر المنطقة')+'</option>'+options+'<option value="other" '+(estimateArea==='other'?'selected':'')+'>'+t('Other / not listed','أخرى / غير مدرجة')+'</option></select></label><button class="btn primary">'+t('Estimate delivery','احسب التوصيل')+'</button><button type="button" class="btn" id="refresh-bag" '+(deliveryEstimateProblem==='product_unavailable'?'':'hidden')+'>'+t('Refresh bag','حدّث السلة')+'</button></form>':signInPanel(withLang('/bag'),t('Sign in to estimate your bag','سجّل الدخول لحساب رسوم سلتك')))+problemMarkup+resultMarkup+
     '<details><summary>'+t('Delivery price list','قائمة أسعار التوصيل')+'</summary>'+joudPriceList()+'</details></section>';
 }
 
@@ -952,7 +1019,7 @@ function bagPage() {
     <small>${item.variant_label?optionName(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
-  const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
+  const address=checkoutAddress||savedProfileAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const zones=me.cashOnDelivery ? syria.filter(([key])=>['Damascus','Rif Dimashq'].includes(key)) : syria;
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
   const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>'+deliveryEstimatePanel() : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
@@ -2013,6 +2080,9 @@ async function render() {
     }
   }
   main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  // Keep the selected district in sync with the quote after each render.
+  const districtSelect=main.querySelector('[data-form="estimate-delivery"] select[name="area"]');
+  if(districtSelect) districtSelect.value=estimateArea;
   const searchInput=main.querySelector('[data-listing-search]');
   if(searchInput&&!pageUrl.searchParams.has('focus')&&!pageUrl.searchParams.has('archive')){
     try {searchInput.value=sessionStorage.getItem('listing-filter-'+me.seller.id)||'';searchInput.dispatchEvent(new Event('input',{bubbles:true}));} catch {}
@@ -2138,6 +2208,7 @@ main.addEventListener('input',event=>{
   if (event.target.closest('[data-form="estimate-delivery"]')) {
     estimateArea=event.target.value;
     deliveryEstimate=null;
+    deliveryEstimateProblem=null;
     main.querySelector('[data-estimate-result]')?.remove();
   }
   if (checkoutQuote&&event.target.closest('[data-form="quote"]')) {
@@ -2191,20 +2262,29 @@ main.addEventListener('submit', event => {
         if (product.currency!=='SYP'||!sku||!Number.isSafeInteger(quantity)||quantity<1||quantity>Math.min(sku.stock,20)) throw new Error('product_unavailable');
         Object.assign(item,{quantity,price:sku.price});
         saveBag();
+        await refreshDeliveryEstimate();
         await render();
         return;
       }
+      case 'profile-address': {
+        savedProfileAddress=(await api('account/address','PATCH',{address:fields})).address;
+        await render();
+        toast(t('Default delivery address saved.','تم حفظ عنوان التوصيل الافتراضي.'));
+        return;
+      }
+      case 'remove-profile-address': {
+        if(!confirm(t('Remove your saved delivery address?','احذف عنوان التوصيل المحفوظ؟'))) return;
+        await api('account/address','PATCH',{address:null});
+        savedProfileAddress=null;
+        await render();
+        toast(t('Saved address removed.','تم حذف العنوان المحفوظ.'));
+        return;
+      }
       case 'estimate-delivery': {
-        deliveryEstimate=null;
-        main.querySelector('[data-estimate-result]')?.remove();
-        const quotedItems=bagPayload();
-        const [code,...areaParts]=fields.area.split(':');
-        const zone=joudTariff.zones.find(item=>item.code===code);
-        const destination={governorate:zone?.governorate||'other',area:areaParts.join(':')||'other'};
-        const estimate=await api('checkout/delivery-estimate','POST',{items:quotedItems,destination});
-        if (!form.isConnected||form.elements.area.value!==fields.area||JSON.stringify(quotedItems)!==JSON.stringify(bagPayload())) return;
         estimateArea=fields.area;
-        deliveryEstimate=estimate;
+        main.querySelector('[data-estimate-result]')?.remove();
+        await refreshDeliveryEstimate();
+        if (!form.isConnected||form.elements.area.value!==fields.area) return;
         await render();
         return;
       }
@@ -2544,6 +2624,7 @@ document.addEventListener('click', event => {
     } else if (control.dataset.remove) {
       bag = bag.filter(item => bagKey(item) !== control.dataset.remove);
       saveBag();
+      await refreshDeliveryEstimate();
       await render();
     } else {
       const products = await Promise.all(bag.map(async item => {
@@ -2555,8 +2636,9 @@ document.addEventListener('click', event => {
         const entry=item.variant?product?.variants.find(variant=>variant.id===item.variant):product;
         return product?.currency==='SYP'&&entry?.stock ? [{...item,price:entry.price,quantity:Math.min(item.quantity,entry.stock)}] : [];
       });
-      checkoutAddress = Object.fromEntries(new FormData(control.form));
+      if(control.form?.dataset.form!=='estimate-delivery') checkoutAddress = Object.fromEntries(new FormData(control.form));
       saveBag();
+      await refreshDeliveryEstimate();
       await render();
       toast(t('Bag updated.','تم تحديث السلة.'));
     }
@@ -2575,6 +2657,7 @@ async function start() {
     if (me.signedIn && !workspacePath) {
       for (const id of await api('favorite-ids').catch(()=>[])) favoriteIds.add(id);
     }
+    await loadSavedProfileAddress();
     await render();
     if ($('.notification-bell') && !notificationRoute) {
       refreshNotificationCount();

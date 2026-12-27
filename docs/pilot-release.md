@@ -129,3 +129,22 @@ Remaining operational increments, in order:
 5. Verify return pickup/cancellation contracts separately; staff records manual
    receipt and actual seller-paid fee/refund today. Live dispatch only after
    provider and settlement gates are signed off.
+
+### Buyer default delivery address
+
+My account allows a signed-in buyer to opt in and save one private recipient,
+phone, governorate, exact district and street/building address. Nothing is
+backfilled from their order history, and merely estimating shipping does not
+save personal information. Address access is scoped to the current account
+(/api/account/address, never to a caller-supplied account ID; not attached to
+public catalog, seller or admin responses). The private Postgres table has RLS
+enabled, no public grants and an account foreign key; it is used by the
+existing server-side account session, not exposed via the client Data API.
+
+On opening a bag, the saved district is matched against the exact quoted Joud
+coverage list and the server calculates the estimate automatically, once per
+shop. If the saved address is absent, unavailable, has no exact coverage match,
+or has an expired tariff, the bag cannot guess a fee; choose another district
+for that estimate only, or edit the default address. Users may update or remove
+their saved address. No address changes, order creation, payment or dispatch
+occur when calculating a fee. The production checkout gate stays closed.

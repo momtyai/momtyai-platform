@@ -1349,3 +1349,36 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(expired.total,null);
   assert.ok(expired.shipments.every(v=>v.delivery===null&&v.reason==='expired'));
 });
+
+test('saved delivery address is opt-in, account-owned, canonical and removable; no order is created',async(t)=>{
+  const request=await setup({
+    env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'},
+    seed:async(db)=>{
+      for (const [id,email] of [buyer,other,admin]) {
+        await db.prepare('INSERT INTO momty_accounts(id,email) VALUES(?,?)').bind(id,email).run();
+      }
+    }
+  });
+  const path='account/address';
+  const details={name:'Fixture Recipient',governorate:'Damascus',city:'Malki',address:'QA example street',phone:'+963000000000'};
+  const canonical={...details,city:'مالكي'};
+  assert.equal((await request(path))[0],401);
+  assert.deepEqual(await request(path,'GET',buyer),[200,{address:null}]);
+  assert.deepEqual(await request(path,'PATCH',buyer,{address:{...details,name:''}}),[400,{error:'invalid_fields'}]);
+  assert.deepEqual(await request(path,'PATCH',seller,{address:details}),[403,{error:'forbidden'}]);
+  assert.equal((await request(path,'PATCH',buyer,{address:details},'https://evil.test'))[0],403);
+  assert.deepEqual(await request(path,'PATCH',buyer,{address:details,buyer_id:other[0]}),[200,{address:canonical}]);
+  assert.deepEqual(await request(path,'GET',buyer),[200,{address:canonical}]);
+  assert.deepEqual(await request(path+'?buyer_id=buyer','GET',other),[200,{address:null}]);
+  assert.deepEqual(await request(path+'?buyer_id=buyer','GET',admin),[200,{address:null}]);
+  assert.equal(Object.hasOwn((await request('me','GET',buyer))[1],'address'),false);
+  assert.deepEqual(await request(path,'PATCH',other,{address:{...details,city:'Unlisted district',governorate:'Rif Dimashq'}}),[200,{address:{...details,city:'Unlisted district',governorate:'Rif Dimashq'}}]);
+  assert.deepEqual(await request(path,'GET',buyer),[200,{address:canonical}]);
+  const changed={...canonical,city:'جرمانا',governorate:'Rif Dimashq'};
+  assert.deepEqual(await request(path,'PATCH',buyer,{address:{...details,city:'Jaramana',governorate:'Rif Dimashq'}}),[200,{address:changed}]);
+  assert.deepEqual(await request(path,'PATCH',buyer,{address:null}),[200,{address:null}]);
+  assert.deepEqual(await request(path,'GET',buyer),[200,{address:null}]);
+  assert.equal((await request(path,'GET',other))[1].address.city,'Unlisted district');
+  assert.deepEqual(await request('orders','GET',buyer),[200,[]]);
+  assert.deepEqual(await request('orders','POST',buyer,checkoutData([{id:crypto.randomUUID(),price:100,quantity:1}])),[409,{error:'checkout_paused'}]);
+});

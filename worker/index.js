@@ -1012,6 +1012,37 @@ async function api(request, env, path) {
     fail(405, 'method_not_allowed');
   }
 
+  // Private, account-scoped default address. The request never chooses the
+  // account ID, no address is copied from an order, and no seller/admin route
+  // reads this table. An address edit does not create an order.
+  if (path==='/api/account/address') {
+    if (method==='GET') {
+      const address=await statement(db,`SELECT recipient_name AS name,governorate,district AS city,
+        street_address AS address,phone FROM buyer_addresses WHERE buyer_id=?`,user.id).first();
+      return json({address});
+    }
+    if (method==='PATCH') {
+      if (data.address===null) {
+        await statement(db,'DELETE FROM buyer_addresses WHERE buyer_id=?',user.id).run();
+        return json({address:null});
+      }
+      const address=deliveryAddress(data.address);
+      if (!address.name) fail(400,'invalid_fields');
+      if (joudDestination(address.governorate,address.city)) address.city=joudDestination(address.governorate,address.city).area;
+      // Verify this is an actual native account; do not create an account or
+      // persist a legacy identity that is not linked to the database.
+      const account=await statement(db,'SELECT 1 AS found FROM momty_accounts WHERE id=?',user.id).first();
+      if (!account) fail(403,'forbidden');
+      await statement(db,`INSERT INTO buyer_addresses(buyer_id,recipient_name,governorate,district,street_address,phone)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(buyer_id) DO UPDATE SET recipient_name=excluded.recipient_name,
+        governorate=excluded.governorate,district=excluded.district,street_address=excluded.street_address,
+        phone=excluded.phone,updated_at=CURRENT_TIMESTAMP`,
+        user.id,address.name,address.governorate,address.city,address.address,address.phone).run();
+      return json({address});
+    }
+    fail(405,'method_not_allowed');
+  }
+
   if (path === '/api/notifications') {
     const query = new URL(request.url).searchParams;
     const workspace = query.get('workspace');
