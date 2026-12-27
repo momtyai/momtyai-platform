@@ -4,7 +4,9 @@ function amount(value) {
 
 function summarize(items, shipments) {
   const financial = items.filter(item => item.payment_mode === 'cod' || item.payment_mode === 'test');
-  const completed = financial.filter(item => item.state === 'completed').map(item => {
+  const awaiting=new Set(shipments.filter(sh=>sh.status==='delivered'&&sh.collected==null&&sh.order_id!=null).map(sh=>JSON.stringify([sh.order_id,sh.seller_id])));
+  const pendingCOD=item=>item.payment_mode==='cod'&&awaiting.has(JSON.stringify([item.order_id,item.seller_id]));
+  const completed = financial.filter(item => item.state === 'completed'&&!pendingCOD(item)).map(item => {
     const retained = item.return_state === 'approved'
       ? amount(item.quantity)-amount(item.return_quantity ?? item.quantity)
       : amount(item.quantity);
@@ -32,7 +34,7 @@ function summarize(items, shipments) {
     totals:{
       gross, refunds, commission, sellerNet, sellerPayouts, balanceAfterPayouts:sellerNet-sellerPayouts, returnDeliveryFees, buyerReturnFees, deliveryFees, cashCollected, cashRemitted, cashAwaitingRemittance, expectedCash, cashShortfall,
       completedItems:completed.length,
-      pendingOrderItems:financial.filter(item=>!['completed','declined','cancelled'].includes(item.state)).length,
+      pendingOrderItems:financial.filter(item=>!['completed','declined','cancelled'].includes(item.state)||pendingCOD(item)).length,
       testItems:completed.filter(item=>item.payment_mode==='test').length,
       codItems:completed.filter(item=>item.payment_mode==='cod').length,
       requestOnlyItems:items.filter(item=>item.payment_mode==='request').length,

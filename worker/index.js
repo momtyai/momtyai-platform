@@ -256,6 +256,7 @@ const remittedCash = 'COALESCE((SELECT SUM(r.amount) FROM carrier_remittances r 
 const recordedPayouts = 'COALESCE((SELECT SUM(p.amount) FROM seller_payout_receipts p WHERE p.shipment_id=sh.id),0)';
 const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode<>'test'" : '';
 const checkoutPaused = env => env.VERCEL_ENV === 'production';
+const shipmentTracking=env=>deliveryOperations(env)||checkoutPaused(env);
 
 async function orderQuote(db,env,data) {
   if (checkoutPaused(env)) fail(409,'checkout_paused');
@@ -632,13 +633,13 @@ async function settlementLedger(db, env, request, sellerId) {
         *i.unit_price*i.commission_bps+5000)/10000 AS retained_commission,
       CASE WHEN ${buyerPaysReturn} THEN CAST(receipt.decision AS BIGINT) END AS buyer_fee,
       CASE WHEN NOT ${buyerPaysReturn} THEN CAST(receipt.decision AS BIGINT) END AS seller_fee,
-      receipt.created_at AS received_at,COALESCE((SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at,
+      receipt.created_at AS received_at,COALESCE((SELECT a.created_at FROM marketplace_audit a WHERE a.id='shipment-collection:' || sh.id),(SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at,
         (SELECT a.created_at FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='delivered'
           ORDER BY a.created_at,a.id LIMIT 1),o.created_at) AS delivered_at
     FROM order_items i JOIN orders o ON o.id=i.order_id JOIN sellers s ON s.id=i.seller_id
     LEFT JOIN shipments sh ON sh.order_id=i.order_id AND sh.seller_id=i.seller_id
     LEFT JOIN marketplace_audit receipt ON receipt.id='return-received:' || i.id
-    WHERE i.state='completed' AND o.payment_mode IN ('cod','test')${scope}
+    WHERE i.state='completed' AND o.payment_mode IN ('cod','test') AND (o.payment_mode<>'cod' OR sh.id IS NULL OR sh.collected IS NOT NULL)${scope}
   ), item_entries AS (
     SELECT d.*,k.kind,
       CASE k.kind WHEN 'sale' THEN d.gross WHEN 'commission' THEN -d.commission
@@ -656,7 +657,7 @@ async function settlementLedger(db, env, request, sellerId) {
     FROM item_entries WHERE amount<>0 AND recorded_at IS NOT NULL
     UNION ALL
     SELECT sh.id || ':carrier_collection','carrier_collection',sh.order_id,CAST(NULL AS TEXT),sh.id,sh.seller_id,s.name,
-      o.currency,o.payment_mode,sh.collected,COALESCE((SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at),0,CAST(NULL AS TEXT)
+      o.currency,o.payment_mode,sh.collected,COALESCE((SELECT a.created_at FROM marketplace_audit a WHERE a.id='shipment-collection:' || sh.id),(SELECT MIN(e.created_at) FROM shipment_events e WHERE e.shipment_id=sh.id AND e.status='delivered'),sh.updated_at),0,CAST(NULL AS TEXT)
     FROM shipments sh JOIN orders o ON o.id=sh.order_id JOIN sellers s ON s.id=sh.seller_id
     WHERE sh.status='delivered' AND sh.collected IS NOT NULL AND o.payment_mode='cod'${scope}
     UNION ALL
@@ -750,7 +751,7 @@ const shipmentScope = `FROM shipments sh JOIN orders o ON o.id=sh.order_id
   JOIN sellers s ON s.id=sh.seller_id`;
 const shipmentStatusSql="CASE WHEN sh.status='pending' AND sh.seller_received_at IS NOT NULL THEN 'accepted' ELSE sh.status END";
 const shipmentColumns = `sh.id,sh.order_id,o.created_at AS placed_at,${shipmentStatusSql} AS status,sh.subtotal,sh.delivery,sh.collected,
-  sh.carrier_id,sh.updated_at,sh.seller_received_at,sh.cancellation_requested_at,s.name AS seller`;
+  sh.carrier_id,sh.updated_at,o.payment_mode,sh.seller_received_at,sh.cancellation_requested_at,s.name AS seller`;
 const supportCancellationStates=['accepted','ready','picked_up','out_for_delivery','delivery_failed'];
 
 function timestampMs(value) {
@@ -804,6 +805,39 @@ async function shipmentTimeline(db, id, user, role) {
   return json(events[0].status===null ? [] : events);
 }
 
+// Separate physical delivery from COD evidence. One immutable confirmation
+// per shipment, keyed by shipment ID. Replays do not alter cash or audit.
+async function collectionEvidence(db,id) {
+  const row=await statement(db,`SELECT note,actor AS recorded_by,created_at FROM marketplace_audit
+    WHERE id=? AND kind='shipment_collection'`,'shipment-collection:'+id).first();
+  if(!row)return null;
+  return {...JSON.parse(row.note),recorded_by:row.recorded_by,created_at:row.created_at};
+}
+async function recordCollection(db,user,id,data) {
+  const amount=integer(data.amount,0,Number.MAX_SAFE_INTEGER),reference=text(data.reference,3,120),note=text(data.note,5,300);
+  if(data.confirmed!==true) fail(400,'invalid_fields');
+  const evidence={amount,reference,note};
+  const shipment=await statement(db,`SELECT sh.status,sh.collected,sh.subtotal,sh.delivery,o.payment_mode,o.currency
+    FROM shipments sh JOIN orders o ON o.id=sh.order_id WHERE sh.id=?`,id).first();
+  if(!shipment) fail(404,'not_found');
+  if(shipment.status!=='delivered'||shipment.payment_mode!=='cod'||shipment.currency!=='SYP'||amount>shipment.subtotal+shipment.delivery)
+    fail(409,'collection_unavailable');
+  const operation=crypto.randomUUID();
+  const [changed]=await db.batch([
+    statement(db,`UPDATE shipments SET collected=?,operation_id=?,revision=revision+1
+      WHERE id=? AND status='delivered' AND collected IS NULL AND ?<=subtotal+delivery
+        AND EXISTS(SELECT 1 FROM orders o WHERE o.id=shipments.order_id AND o.payment_mode='cod' AND o.currency='SYP')`,
+      amount,operation,id,amount),
+    statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+      SELECT ?,?,id,'shipment_collection','confirmed',? FROM shipments WHERE id=? AND operation_id=?`,
+      'shipment-collection:'+id,user.email,JSON.stringify(evidence),id,operation)
+  ]);
+  const existing=await collectionEvidence(db,id);
+  if(changed.meta.changes) return json({ok:true,evidence:existing},201);
+  if(existing&&existing.amount===amount&&existing.reference===reference&&existing.note===note)
+    return json({ok:true,evidence:existing});
+  fail(409,existing?'collection_conflict':'collection_unavailable');
+}
 async function recordCarrierRemittance(db, user, shipmentId, data) {
   const reference=text(data.reference,3,120);
   const amount=integer(data.amount,1,Number.MAX_SAFE_INTEGER);
@@ -899,7 +933,7 @@ async function updateShipment(db, env, user, role, id, data) {
       if (['accepted','ready'].includes(state)) fail(403,'forbidden');
       note=text(data.note,3,300);
       if (data.tracking) carrierId=text(data.tracking,1,100);
-      if (state==='delivered') collected=integer(data.collected,0,shipment.subtotal+shipment.delivery);
+      if (state==='delivered'&&data.collected!=null) fail(400,'collection_separate');
     }
   } else {
     if (role==='seller' && !['accepted','ready','cancelled'].includes(state)) fail(403,'forbidden');
@@ -1190,10 +1224,18 @@ async function api(request, env, path) {
         return json({ok:true});
       }
     }
-    if (deliveryOperations(env) && path==='/api/admin/shipments' && method==='GET') {
+    if (shipmentTracking(env) && path==='/api/admin/shipments' && method==='GET') {
       return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});
     }
-    const shipmentRoute=deliveryOperations(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/(?:events|items|remittances|payouts))?$/i);
+    const shipmentRoute=shipmentTracking(env)&&path.match(/^\/api\/admin\/shipments\/([a-f0-9-]+)(\/(?:events|items|remittances|payouts|collection))?$/i);
+    if (shipmentRoute&&method!=='GET'&&!deliveryOperations(env)) fail(403,'forbidden');
+    if (shipmentRoute?.[2]==='/collection') {
+      const id=shipmentRoute[1];
+      if (!uuid.test(id)) fail(404,'not_found');
+      if(method==='POST')return recordCollection(db,user,id,data);
+      if(method==='GET')return json({evidence:await collectionEvidence(db,id)});
+      fail(405,'method_not_allowed');
+    }
     if (shipmentRoute?.[2]==='/remittances') {
       const id=shipmentRoute[1];
       if (!uuid.test(id)) fail(404,'not_found');
@@ -1248,7 +1290,7 @@ async function api(request, env, path) {
           (SELECT COUNT(*) FROM orders o WHERE EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id) AND NOT EXISTS
             (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.state<>'completed')) AS completed,
           (SELECT CAST(COALESCE(SUM(((CASE WHEN i.return_state='approved' THEN quantity-COALESCE(return_quantity,quantity) ELSE quantity END)*unit_price*commission_bps+5000)/10000),0) AS BIGINT) FROM order_items i JOIN orders o ON o.id=i.order_id
-            WHERE i.state='completed' AND o.currency='SYP'${financeScope(env)}) AS commission`).first() : null,
+            WHERE i.state='completed' AND o.currency='SYP' AND NOT EXISTS(SELECT 1 FROM shipments sh WHERE sh.order_id=i.order_id AND sh.seller_id=i.seller_id AND o.payment_mode='cod' AND sh.collected IS NULL)${financeScope(env)}) AS commission`).first() : null,
         include('audit') ? rows(db,`SELECT a.*,s.name AS shop_name,COALESCE(i.name_en,p.name_en) AS name_en,
           COALESCE(i.name_ar,p.name_ar) AS name_ar,i.order_id
           FROM marketplace_audit a
@@ -1423,9 +1465,9 @@ async function api(request, env, path) {
     return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
-  const buyerShipment=deliveryOperations(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);
+  const buyerShipment=shipmentTracking(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);
   if (buyerShipment?.[2] && method==='GET') return shipmentTimeline(db,buyerShipment[1],user,'buyer');
-  if (buyerShipment && !buyerShipment[2] && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment[1],data);
+  if (deliveryOperations(env) && buyerShipment && !buyerShipment[2] && method==='PATCH') return updateShipment(db,env,user,'buyer',buyerShipment[1],data);
   const buyerItem=path.match(/^\/api\/orders\/([a-f0-9-]+)$/)?.[1];
   if (method==='PATCH' && buyerItem) {
     if (data.action!=='return' && await statement(db,`SELECT 1 AS found FROM order_items i JOIN orders o ON o.id=i.order_id
@@ -1469,7 +1511,7 @@ async function api(request, env, path) {
   }
   if (method === 'GET' && path === '/api/orders') {
     const ref=(new URL(request.url).searchParams.get('ref')||'').slice(0,36);
-    const shipments=deliveryOperations(env);
+    const shipments=shipmentTracking(env);
     return json(await rows(db,
       `SELECT ${scopedOrderColumns},o.created_at,o.currency,o.payment_mode,s.name AS seller,
         ${shipments?`sh.id AS shipment_id,${shipmentStatusSql} AS shipment_status,sh.updated_at AS shipment_updated_at,
@@ -1517,7 +1559,7 @@ async function api(request, env, path) {
     if (!seller.agreement_signed) fail(403,'agreement_required');
     if (path.endsWith('/ledger')) return settlementLedger(db,env,request,user.id);
     const [items,shipments]=await Promise.all([
-      rows(db,`SELECT i.id,i.order_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
+      rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
         i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
         FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=?${financeScope(env)} ORDER BY o.created_at DESC`,user.id),
       rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,CAST(${remittedCash} AS BIGINT) AS remitted,CAST(${recordedPayouts} AS BIGINT) AS paid_out
@@ -1528,7 +1570,7 @@ async function api(request, env, path) {
   if (method === 'GET' && path === '/api/me') {
     if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,dispatch_enabled:false};}
     return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
-    checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
+    checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
   }
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);

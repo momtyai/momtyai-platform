@@ -166,3 +166,25 @@ order is created by these actions. No existing shops are backfilled.
 Next: verified provider booking/status contracts, operator-controlled global
 dispatch gate, idempotent booking and delivery events, COD confirmation separate
 from Delivered, returns and settlement. Provider quote remains time-limited.
+
+### Delivered and COD independently confirmed
+
+Staff now records manual delivery with a tracking update and reason, not an
+assumed payment. The shipment and buyer order move to Delivered while cash is
+null and the buyer/staff view says collection awaits verification. Staff can
+record the actual collected amount (including verified zero or shortfall),
+reference, evidence note and confirmation as a separate operation. One evidence
+record per shipment is written with the cash value atomically. Exact replay is
+idempotent; a conflicting replay is rejected, not overwritten. The buyer's
+shipment timeline remains a physical delivery timeline. Collection evidence is
+admin-only; finance and ledger entries are held until confirmed for the shipment,
+and remittance/payout protections continue to enforce confirmed cash received.
+No new production records, provider calls, refunds, payments, or dispatch were
+made. The production checkout gate stays paused; shipments can be reviewed even
+when operations are disabled, with existing mutation controls gated. Simulated
+Joud events remain explicitly isolated.
+
+The remaining external work requires Joud's verified per-shop provisioning,
+booking and status mapping, authenticated event delivery or polling, and return
+contract verification; do not infer either delivery or cash from undocumented
+provider response fields.

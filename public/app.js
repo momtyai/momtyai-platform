@@ -214,6 +214,9 @@ function errorText(code) {
     delivery_account_changed:['The shop delivery account changed. Refresh and review before continuing.','تغيّر حساب توصيل المتجر. حدّث الصفحة وراجعه.'],
     delivery_account_duplicate:['This Joud sender ID is already assigned to another shop.','معرّف المرسل في جود مرتبط بمتجر آخر.'],
     delivery_account_ineligible:['Approve the shop and sign all its active agreements first.','اعتمد المتجر ووقّع اتفاقياته السارية أولاً.'],
+    collection_separate:['Record delivery first, then confirm cash separately.','سجّل التسليم أولاً، ثم أكّد التحصيل بشكل منفصل.'],
+    collection_unavailable:['Cash confirmation is not available for this shipment or amount.','تأكيد التحصيل غير متاح لهذه الشحنة أو المبلغ.'],
+    collection_conflict:['Cash evidence was already recorded. Review it; it cannot be overwritten.','تم تسجيل دليل التحصيل مسبقاً. راجعه؛ لا يمكن الكتابة فوقه.'],
     shipment_changed:['The shipment changed. Reload its status and try again.','تغيّرت حالة الشحنة. حدّث الصفحة وراجع حالتها.'],
     carrier_remittance_outside_collection:['Enter an amount within the unremitted collection for this delivered shipment.','أدخل مبلغًا ضمن المتبقي من تحصيل هذه الشحنة المسلّمة.'],
     remittance_reference_conflict:['This receipt reference already has a different amount for this shipment.','مرجع الإيصال هذا مسجّل بمبلغ مختلف لهذه الشحنة.'],
@@ -1504,7 +1507,7 @@ const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.s
 function carrierRemittancePanel(shipment,receipts) {
   const received=receipts.reduce((sum,receipt)=>sum+receipt.amount,0);
   const remaining=Math.max(0,(shipment.collected??0)-received);
-  const form=remaining>0?`<form data-form="carrier-remittance" data-id="${html(shipment.id)}">
+  const form=remaining>0&&me.deliveryOperations?`<form data-form="carrier-remittance" data-id="${html(shipment.id)}">
     <label class="field">${t('Amount received for this shipment (SYP)','المبلغ المستلم لهذه الشحنة (ل.س)')}
       <input name="amount" type="number" min=".01" max="${remaining/100}" step=".01" required></label>
     <label class="field">${t('Carrier receipt reference','مرجع إيصال شركة التوصيل')}
@@ -1524,7 +1527,7 @@ function carrierRemittancePanel(shipment,receipts) {
 function sellerPayoutPanel(shipment,remittances,payouts) {
   const total=payouts.reduce((sum,payout)=>sum+payout.amount,0);
   const unused=remittances.reduce((sum,receipt)=>sum+receipt.amount,0)-total;
-  const form=unused>0?`<form data-form="seller-payout" data-id="${html(shipment.id)}">
+  const form=unused>0&&me.deliveryOperations?`<form data-form="seller-payout" data-id="${html(shipment.id)}">
     <label class="field">${t('Payout allocated to this shipment (SYP)','مبلغ الدفعة المخصّص لهذه الشحنة (ل.س)')}
       <input name="amount" type="number" min=".01" max="${unused/100}" step=".01" required></label>
     <label class="field">${t('Payment reference','مرجع الدفعة')}<input name="reference" minlength="3" maxlength="120" required></label>
@@ -1540,6 +1543,22 @@ function sellerPayoutPanel(shipment,remittances,payouts) {
     ${form}</section>`;
 }
 
+function collectionPanel(shipment,evidence){
+  if(shipment.payment_mode!=='cod')return '';
+  const total=shipment.subtotal+shipment.delivery;
+  if(shipment.collected!==null)return `<section><h3>${t('COD collection confirmed','تم تأكيد تحصيل الدفع عند الاستلام')}</h3>
+    <p>${money(shipment.collected)}</p>
+    ${evidence?'<small>'+t('Evidence reference','مرجع الدليل')+' · <bdi>'+html(evidence.reference)+'</bdi></small><p dir="auto">'+html(evidence.note)+'</p><small>'+html(evidence.recorded_by)+' · '+html(orderDate(evidence.created_at))+'</small>':'<small>'+t('Historical collection record','سجل تحصيل سابق')+'</small>'}</section>`;
+  return `<section><h3>${t('COD awaiting verification','التحصيل بانتظار التحقق')}</h3>
+    <p class="notice">${t('Delivery is confirmed. Cash is not confirmed. Settlement is held until evidence is recorded.','تم تأكيد التسليم. التحصيل غير مؤكّد. التسوية معلّقة حتى تسجيل الدليل.')}</p>
+    ${me.deliveryOperations?`<form data-form="shipment-collection" data-id="${html(shipment.id)}">
+      <label class="field">${t('Actual cash collected (SYP)','المبلغ المحصّل الفعلي (ل.س)')}<input required name="amount" type="number" min="0" max="${total/100}" step=".01"></label>
+      <label class="field">${t('Carrier collection evidence reference','مرجع دليل التحصيل من شركة التوصيل')}<input required name="reference" minlength="3" maxlength="120"></label>
+      <label class="field">${t('Evidence or shortfall details','دليل التحصيل أو تفاصيل النقص')}<textarea required name="note" minlength="5" maxlength="300"></textarea></label>
+      <label class="check"><input required type="checkbox" name="confirmed" value="yes">${t('I verified the actual amount from the carrier evidence, including any shortfall.','تحقّقت من المبلغ الفعلي وفق دليل شركة التوصيل، بما في ذلك أي نقص.')}</label>
+      <button class="btn small">${t('Confirm COD collection','أكّد التحصيل')}</button></form>`:''}
+    </section>`;
+}
 async function shipmentAdminPage() {
   const query=new URLSearchParams();
   const ref=pageUrl.searchParams.get('ref')||'';
@@ -1552,11 +1571,12 @@ async function shipmentAdminPage() {
   const active=pageUrl.searchParams.get('shipment');
   const selected=shipments.find(shipment=>shipment.id===active);
   const canReadRemittances=selected?.status==='delivered'&&!tour&&!deliveryDemo;
-  const [events,items,receipts,payouts]=selected?await Promise.all([
+  const [events,items,receipts,payouts,collection]=selected?await Promise.all([
     api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items'),
     canReadRemittances?api('admin/shipments/'+active+'/remittances'):[],
-    canReadRemittances?api('admin/shipments/'+active+'/payouts'):[]
-  ]):[[],[],[],[]];
+    canReadRemittances?api('admin/shipments/'+active+'/payouts'):[],
+    canReadRemittances?api('admin/shipments/'+active+'/collection'):null
+  ]):[[],[],[],[],null];
   const filters=`<form method="get" action="/admin" class="fields"><input type="hidden" name="tab" value="shipments">
     <input type="hidden" name="lang" value="${lang}">
     <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" value="${html(ref)}"></label>
@@ -1578,20 +1598,20 @@ async function shipmentAdminPage() {
       if (shipment.cancellation_requested_at&&['accepted','ready','picked_up','out_for_delivery','delivery_failed'].includes(shipment.status)) {
         available.unshift('cancellation_dismissed');
       }
-      const demoButton=demo&&['ready','picked_up','out_for_delivery'].includes(shipment.status)
+      const demoButton=me.deliveryOperations&&demo&&['ready','picked_up','out_for_delivery'].includes(shipment.status)
         ?action(t('Simulate next Joud update','جرّب تحديث جود التالي'),path,'demo'):'';
       const history=active===shipment.id?`<h3>${t('Shipment items','منتجات الشحنة')}</h3>`+
         list(items.map(item=>`<li>${orderItemHeading(item)}<b>${money(item.quantity*item.unit_price)}</b></li>`))+
         `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
-        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?carrierRemittancePanel(shipment,receipts)+sellerPayoutPanel(shipment,receipts,payouts):''):button(
+        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?collectionPanel(shipment,collection?.evidence)+(shipment.collected!=null?carrierRemittancePanel(shipment,receipts)+sellerPayoutPanel(shipment,receipts,payouts):''):''):button(
           t('Shipment details','تفاصيل الشحنة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
-      const manual=available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
+      const manual=me.deliveryOperations&&available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
         <form data-form="shipment-update" data-id="${shipment.id}">
           <label class="field">${t('New status','الحالة الجديدة')}<select name="state">${available.map(key=>`<option value="${key}">${shipmentLabel(key)}</option>`).join('')}</select></label>
           <label class="field">${t('Reason for update','سبب التحديث')}<input name="note" required minlength="3" maxlength="300"></label>
           <label class="field">${t('Tracking reference (optional)','رقم التتبّع (اختياري)')}<input name="tracking" maxlength="100"></label>
-          ${available.includes('delivered')?`<label class="field">${t('Cash collected if delivered (SYP)','المبلغ المحصّل عند التسليم (ل.س)')}<input name="collected" type="number" min="0" step=".01" max="${total/100}"></label>`:''}
+          ${available.includes('delivered')?'<p class="muted">'+t('Delivered does not confirm cash. Record collection separately.','تأكيد التسليم لا يؤكّد التحصيل. سجّل التحصيل بشكل منفصل.')+'</p>':''}
           <button class="btn primary">${t('Save update','احفظ التحديث')}</button>
         </form></details>`:'';
       return `<li><div><strong>#${html(shipment.order_id.slice(0,8))} · ${html(shipment.seller)}</strong>
@@ -1605,7 +1625,7 @@ async function shipmentAdminPage() {
         ${shipment.status==='ready'&&!shipment.carrier_id?'<small>'+t('Waiting for carrier booking','بانتظار حجز شركة التوصيل')+'</small>':''}
         ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}
         <small>${t('Delivery','التوصيل')} · ${money(shipment.delivery)} · ${t('Total due','المبلغ المطلوب')} · ${money(total)}</small>
-        <small>${t('Cash collected','المبلغ المحصّل')} · ${shipment.collected===null?t('Unconfirmed','غير مؤكّد'):money(shipment.collected)}</small>
+        <small>${t('Cash collected','المبلغ المحصّل')} · ${shipment.collected===null?(shipment.status==='delivered'?t('Awaiting verification','بانتظار التحقق'):t('Unconfirmed','غير مؤكّد')):money(shipment.collected)}</small>
         <div class="actions">${demoButton}${history}</div>${manual}</div></li>`;
     })));
 }
@@ -1663,13 +1683,14 @@ function settlementNote() {
 function auditRow(item) {
   const kinds={seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
     cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
-    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل']};
+    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل'],shipment_collection:['COD evidence','دليل التحصيل']};
   const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
     pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع'],
     pickup_seller_paid_change_of_mind:['Change of mind · seller pays return fee','تغيير الرأي · أجرة الإرجاع على البائع']};
   const kind=Object.hasOwn(kinds,item.kind)?t(...kinds[item.kind]):html(item.kind);
   let decision=Object.hasOwn(decisions,item.decision)?t(...decisions[item.decision]):html(item.decision);
   if(item.kind==='seller_delivery_account') decision=deliveryAccountLabel(item.decision);
+  if(item.kind==='shipment_collection') decision=t('Confirmed','تم التأكيد');
   if(item.kind==='seller_delivery_profile') decision=t('Changed · verify again','تغيّر · أعد التحقق');
   if(item.kind==='cod_return_received') decision=t('Return fee','أجرة الإرجاع')+' · '+money(Number(item.decision));
   if(item.kind==='cancellation_support') decision=t('Requested','تم الطلب');
@@ -1776,7 +1797,7 @@ async function adminPage() {
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
-    ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
+    ...(me.shipmentTracking||me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
     ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
@@ -1984,11 +2005,11 @@ async function myOrders() {
       const progress=item.shipment_status?`<p>${shipmentStatus(item.shipment_status)} · ${html(orderDate(item.shipment_updated_at))}</p>`:'';
       const path='shipments/'+item.shipment_id;
       const open=['accepted','ready','picked_up','out_for_delivery','delivery_failed'].includes(item.shipment_status);
-      const cancel=item.shipment_status==='pending'?action(t('Cancel shipment','إلغاء الشحنة'),path,'cancelled'):
+      const cancel=!me.deliveryOperations?'':item.shipment_status==='pending'?action(t('Cancel shipment','إلغاء الشحنة'),path,'cancelled'):
         !open?'':item.shipment_cancellation_requested_at?'<p>'+shipmentLabel('cancellation_requested')+'</p>':
           action(t('Ask support to cancel','اطلب الإلغاء من الدعم'),path,'request_cancellation');
-      const received=item.shipment_status==='delivered'&&item.shipment_collected!=null
-        ?'<p>'+t('Cash collected','تم تحصيل المبلغ')+' · '+money(item.shipment_collected)+'</p>':'';
+      const received=item.shipment_status==='delivered'&&item.payment_mode==='cod'?
+        item.shipment_collected!=null?'<p>'+t('Cash collected','تم تحصيل المبلغ')+' · '+money(item.shipment_collected)+'</p>':'<p>'+t('Delivery confirmed · Cash collection awaiting verification','تم التسليم · تحصيل المبلغ بانتظار التحقق')+'</p>':'';
       const history=item.shipment_id ? shipmentTimeline(path) : '';
       return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${history}${orderRows(lines,'buyer')}</section>`;
     }).join('');
@@ -2476,10 +2497,13 @@ main.addEventListener('submit', event => {
           amount:Math.round(Number(fields.amount)*100),reference:fields.reference,paid_on:fields.paid_on,confirmed:fields.confirmed==='yes'
         });
         break;
+      case 'shipment-collection':
+        await api('admin/shipments/'+form.dataset.id+'/collection','POST',{amount:Math.round(Number(fields.amount)*100),
+          reference:fields.reference,note:fields.note,confirmed:fields.confirmed==='yes'});
+        break;
       case 'shipment-update':
         await api('admin/shipments/'+form.dataset.id,'PATCH',{
-          state:fields.state==='cancellation_dismissed'?'dismiss_cancellation':fields.state,note:fields.note,tracking:fields.tracking,
-          collected:fields.collected?Math.round(Number(fields.collected)*100):null
+          state:fields.state==='cancellation_dismissed'?'dismiss_cancellation':fields.state,note:fields.note,tracking:fields.tracking
         });
         break;
       case 'commission':
