@@ -1,3 +1,4 @@
+import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
 import { syria, catalogFilters, listingReview, joudTariff, joudTariffState, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
@@ -189,6 +190,55 @@ function sellerFacts(data,photos) {
 }
 
 const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
+async function sellerLink(db,id) {
+  const row=await statement(db,`SELECT ${linkProjection} ${linkJoin} WHERE s.id=?`,id).first();
+  return row?linkView(row):null;
+}
+async function deliveryLinkRoute(db,method,data,user,path,request) {
+  if(path==='/api/admin/delivery-accounts'&&method==='GET'){
+    const query=new URL(request.url).searchParams, page=integer(Number(query.get('page')||1),1,1000);
+    const found=await rows(db,`SELECT ${linkProjection} ${linkJoin} ORDER BY CASE WHEN s.state='approved' THEN 0 ELSE 1 END,s.name,s.id LIMIT 51 OFFSET ?`,(page-1)*50);
+    const accounts=await Promise.all(found.slice(0,50).map(linkView));
+    return json({accounts:accounts.map(({hash,...account})=>account),has_next:found.length>50});
+  }
+  const match=path.match(/^\/api\/admin\/delivery-accounts\/([^/]+)$/);
+  if(!match||method!=='PATCH') fail(405,'method_not_allowed');
+  const id=decodeURIComponent(match[1]), link=await sellerLink(db,id);
+  if(!link) fail(404,'not_found');
+  if(!link.eligible) fail(409,'delivery_account_ineligible');
+  if(integer(data.revision,0,2147483647)!==link.revision) fail(409,'delivery_account_changed');
+  const next=data.state;
+  if(!linkTransitions[link.state]?.includes(next)) fail(409,'delivery_account_changed');
+  const note=text(data.note,5,300);
+  if(data.confirmed!==true) fail(400,'invalid_fields');
+  let sender=link.sender_id;
+  if(next==='verified'){
+    sender=text(data.sender_id,1,20);
+    if(!/^[1-9]\d{0,19}$/.test(sender)) fail(400,'invalid_fields');
+    const duplicate=await statement(db,'SELECT 1 AS found FROM seller_delivery_links WHERE sender_id=? AND seller_id<>?',sender,id).first();
+    if(duplicate) fail(409,'delivery_account_duplicate');
+  }
+  const operation=crypto.randomUUID();
+  const write=statement(db,`INSERT INTO seller_delivery_links(seller_id,state,sender_id,scope_hash,revision,operation_id,updated_by)
+    SELECT s.id,?,?,?,?,?,? FROM sellers s WHERE s.id=? AND s.state='approved'
+      AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NULL AND a.withdrawn_at IS NULL)
+    ON CONFLICT(seller_id) DO UPDATE SET state=excluded.state,sender_id=excluded.sender_id,scope_hash=excluded.scope_hash,
+      revision=excluded.revision,operation_id=excluded.operation_id,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP
+      WHERE seller_delivery_links.revision=?`,next,sender,link.hash,link.revision+1,operation,user.email,id,link.revision);
+  let results;
+  try {
+    results=await db.batch([write,statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+      SELECT ?,?,seller_id,'seller_delivery_account',?,? FROM seller_delivery_links WHERE seller_id=? AND operation_id=?`,
+      operation,user.email,next,note,id,operation)]);
+  } catch(error) {
+    if(error.code==='23505'||String(error.message).includes('UNIQUE constraint failed')) fail(409,'delivery_account_duplicate');
+    throw error;
+  }
+  if(!results[0].meta.changes) fail(409,'delivery_account_changed');
+  const {hash,...view}=await sellerLink(db,id);
+  return json(view);
+}
 const deliveryRateColumns=new Map([['Damascus','delivery_damascus_syp'],['Rif Dimashq','delivery_rif_dimashq_syp']]);
 
 // Live bookings are blocked until the verified carrier adapter is wired in.
@@ -1077,6 +1127,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if(path.startsWith('/api/admin/delivery-accounts')) return deliveryLinkRoute(db,method,data,user,path,request);
     if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
     if (path==='/api/admin/schedule') {
       if (method==='GET') {
@@ -1203,7 +1254,7 @@ async function api(request, env, path) {
           FROM marketplace_audit a
           LEFT JOIN products p ON a.kind='product' AND p.id=a.target
           LEFT JOIN order_items i ON a.kind IN ('order','cod_return','cod_return_received','cancellation_support') AND i.id=a.target
-          LEFT JOIN sellers s ON s.id=CASE WHEN a.kind='seller' THEN a.target ELSE COALESCE(i.seller_id,p.seller_id) END
+          LEFT JOIN sellers s ON s.id=CASE WHEN a.kind IN ('seller','seller_delivery_account','seller_delivery_profile') THEN a.target ELSE COALESCE(i.seller_id,p.seller_id) END
           ORDER BY a.created_at DESC,a.id DESC LIMIT 100`) : [],
         include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
       ]);
@@ -1474,8 +1525,11 @@ async function api(request, env, path) {
     ]);
     return json(sellerFinancialStatement(items,shipments));
   }
-  if (method === 'GET' && path === '/api/me') return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
+  if (method === 'GET' && path === '/api/me') {
+    if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,dispatch_enabled:false};}
+    return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
     checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env) });
+  }
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
@@ -1535,8 +1589,17 @@ async function api(request, env, path) {
   if (!seller.agreement_signed) fail(403,'agreement_required');
   if(path==='/api/seller/campaigns') return campaignRoute(db,method,data,user,false);
   if (path === '/api/seller/shop' && method === 'PATCH') {
-    const result = await statement(db,"UPDATE sellers SET name=?,description=?,seller_contact=?,shop_categories=?,banner=COALESCE(?,banner),logo=COALESCE(?,logo) WHERE id=? AND state='approved'",
-      text(data.name,2,100), typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields'), ...shopFields(data,seller),data.banner===undefined?null:await shopImage(data.banner),data.logo===undefined?null:await shopImage(data.logo),user.id).run();
+    const name=text(data.name,2,100), [contact,shopCategories]=shopFields(data,seller);
+    const description=typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields');
+    const banner=data.banner===undefined?null:await shopImage(data.banner), logo=data.logo===undefined?null:await shopImage(data.logo);
+    const [,result]=await db.batch([
+      statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+        SELECT ?,?,id,'seller_delivery_profile','changed','Shop identity or pickup details changed'
+        FROM sellers WHERE id=? AND state='approved' AND (name<>? OR seller_contact<>?)`,
+        crypto.randomUUID(),user.email,user.id,name,contact),
+      statement(db,"UPDATE sellers SET name=?,description=?,seller_contact=?,shop_categories=?,banner=COALESCE(?,banner),logo=COALESCE(?,logo) WHERE id=? AND state='approved'",
+        name,description,contact,shopCategories,banner,logo,user.id)
+    ]);
     if (!result.meta.changes) fail(403,'store_approval_required');
     return json({ok:true});
   }

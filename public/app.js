@@ -211,6 +211,9 @@ function errorText(code) {
     auth_unavailable: ['This sign-in method is currently unavailable.', 'طريقة تسجيل الدخول غير متاحة حاليًا.'],
     outside_delivery_area: ['This address is outside Momty’s pilot delivery area.', 'هذا العنوان خارج منطقة التوصيل التجريبية لمومتي.'],
     checkout_conflict: ['An order already exists for this attempt. Check My orders before starting another checkout.', 'يوجد طلب لهذه المحاولة. راجع طلباتك قبل البدء بطلب جديد.'],
+    delivery_account_changed:['The shop delivery account changed. Refresh and review before continuing.','تغيّر حساب توصيل المتجر. حدّث الصفحة وراجعه.'],
+    delivery_account_duplicate:['This Joud sender ID is already assigned to another shop.','معرّف المرسل في جود مرتبط بمتجر آخر.'],
+    delivery_account_ineligible:['Approve the shop and sign all its active agreements first.','اعتمد المتجر ووقّع اتفاقياته السارية أولاً.'],
     shipment_changed:['The shipment changed. Reload its status and try again.','تغيّرت حالة الشحنة. حدّث الصفحة وراجع حالتها.'],
     carrier_remittance_outside_collection:['Enter an amount within the unremitted collection for this delivered shipment.','أدخل مبلغًا ضمن المتبقي من تحصيل هذه الشحنة المسلّمة.'],
     remittance_reference_conflict:['This receipt reference already has a different amount for this shipment.','مرجع الإيصال هذا مسجّل بمبلغ مختلف لهذه الشحنة.'],
@@ -1370,7 +1373,7 @@ async function sellerPage() {
       ]);
     }
   }
-  return workspace(title,html(me.seller.name),sellerNavigation(labels,selected) + content + (selected==='overview'&&approved&&me.seller.agreement_signed?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
+  return workspace(title,html(me.seller.name),sellerNavigation(labels,selected) + (me.seller.delivery_account&&!tour&&!deliveryDemo?panel(t('Delivery account','حساب التوصيل'),'<p>'+deliveryAccountLabel(me.seller.delivery_account.state)+'</p><small>'+t('Live delivery is currently paused.','التوصيل الفعلي متوقف حالياً.')+'</small>'):'') + content + (selected==='overview'&&approved&&me.seller.agreement_signed?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
 }
 
 const shipmentLabels={
@@ -1660,12 +1663,14 @@ function settlementNote() {
 function auditRow(item) {
   const kinds={seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
     cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
-    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع']};
+    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل']};
   const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
     pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع'],
     pickup_seller_paid_change_of_mind:['Change of mind · seller pays return fee','تغيير الرأي · أجرة الإرجاع على البائع']};
   const kind=Object.hasOwn(kinds,item.kind)?t(...kinds[item.kind]):html(item.kind);
   let decision=Object.hasOwn(decisions,item.decision)?t(...decisions[item.decision]):html(item.decision);
+  if(item.kind==='seller_delivery_account') decision=deliveryAccountLabel(item.decision);
+  if(item.kind==='seller_delivery_profile') decision=t('Changed · verify again','تغيّر · أعد التحقق');
   if(item.kind==='cod_return_received') decision=t('Return fee','أجرة الإرجاع')+' · '+money(Number(item.decision));
   if(item.kind==='cancellation_support') decision=t('Requested','تم الطلب');
   const name=t(item.name_en,item.name_ar)||item.name_ar||item.name_en;
@@ -1726,6 +1731,43 @@ main.addEventListener('input',event=>{
   input.nextElementSibling.textContent=input.validity.valid?t('After commission','بعد العمولة')+' · '+money(price-Math.round(price*Number(input.dataset.bps)/10000)):'';
 });
 
+const deliveryAccountLabels={
+  unlinked:['Not linked','غير مربوط'],pending_setup:['Pending setup','بانتظار الإعداد'],
+  pending_verification:['Pending verification','بانتظار التحقق'],verified:['Sender reference verified by staff','تم تحقق الإدارة من مرجع المرسل'],
+  operational_approved:['Operational approval recorded · live dispatch paused','تم تسجيل الموافقة التشغيلية · الإرسال الفعلي متوقف'],
+  suspended:['Suspended','موقوف']
+};
+function deliveryAccountLabel(state){return t(...(deliveryAccountLabels[state]||deliveryAccountLabels.unlinked));}
+function deliveryAccountForm(account){
+  if(!account.eligible)return '<p class="muted">'+t('Approve the shop and all active agreements first.','اعتمد المتجر ووقّع جميع الاتفاقيات السارية أولاً.')+'</p>';
+  const labels={
+    pending_verification:['Start or restart verification','ابدأ أو أعد التحقق'],
+    verified:['Record verified Joud sender ID','سجّل معرّف المرسل المؤكد لدى جود'],
+    operational_approved:['Record operational approval (dispatch remains paused)','سجّل الموافقة التشغيلية (الإرسال متوقف)'],
+    suspended:['Suspend delivery account','أوقف حساب التوصيل']
+  };
+  const choices={pending_setup:['pending_verification'],pending_verification:['verified','suspended'],
+    verified:['operational_approved','pending_verification','suspended'],
+    operational_approved:['pending_verification','suspended'],suspended:['pending_verification']}[account.state]||[];
+  return choices.map(next=>`<details><summary>${t(...labels[next])}</summary>
+    <form data-form="delivery-account" data-id="${html(account.id)}" data-state="${next}" data-revision="${account.revision}">
+    ${next==='verified'?'<label class="field">'+t('Verified Joud sender ID (digits only)','معرّف المرسل المؤكد في جود (أرقام فقط)')+'<input name="sender_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" required value="'+html(account.sender_id||'')+'"></label>':''}
+    <label class="field">${t('Evidence or reason (do not enter credentials)','دليل التحقق أو السبب (لا تدخل بيانات تسجيل الدخول)')}<textarea required name="note" minlength="5" maxlength="300"></textarea></label>
+    <label><input type="checkbox" required name="confirmed" value="yes"> ${t('I confirm this decision; it does not create an account or order at Joud.','أؤكد هذا القرار؛ لا ينشئ حساباً أو طلباً لدى جود.')}</label>
+    <button class="btn small">${t('Save decision','احفظ القرار')}</button></form></details>`).join('');
+}
+async function deliveryAccountsPage(){
+  const page=Math.max(1,Number(pageUrl.searchParams.get('page'))||1);
+  const result=await api('admin/delivery-accounts?page='+page);
+  return panel(t('Shop delivery accounts','حسابات توصيل المتاجر'),
+    '<p class="notice">'+t('Joud API test passed. Global live delivery is paused. Record only independently verified sender references; this page never contacts Joud.','نجح اختبار واجهة جود. التوصيل الفعلي متوقف. سجّل مراجع المرسلين التي تحققت منها بشكل مستقل؛ هذه الصفحة لا تتصل بجود.')+'</p>'+
+    (result.accounts.length?list(result.accounts.map(account=>`<li class="moderation-item"><div><strong>${html(account.name)}</strong>
+      <p class="status">${deliveryAccountLabel(account.state)}</p>
+      ${account.sender_id?'<small>'+t('Recorded Joud sender ID','معرّف المرسل المسجّل في جود')+' · <bdi>'+html(account.sender_id)+'</bdi></small>':''}
+      ${deliveryAccountForm(account)}</div></li>`)):empty(t('No shop applications yet.','لا توجد طلبات متاجر بعد.')))+
+    '<div class="actions">'+(page>1?button(t('Previous','السابق'),tabLink('/admin','delivery-accounts')+'&page='+(page-1)):'')+
+    (result.has_next?button(t('Next','التالي'),tabLink('/admin','delivery-accounts')+'&page='+(page+1)):'')+'</div>');
+}
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
@@ -1735,6 +1777,7 @@ async function adminPage() {
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
+    ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
@@ -1743,7 +1786,7 @@ async function adminPage() {
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
   if (focus) query.set('focus',focus);
-  const data=['campaigns','schedule','shipments','delivery','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
+  const data=['campaigns','schedule','shipments','delivery','delivery-accounts','finance','readiness'].includes(selected)?{}:await api('admin?'+query.toString());
   const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
   if(selected==='campaigns') content=campaignPage(await api('admin/campaigns'));
@@ -1760,7 +1803,7 @@ async function adminPage() {
         ready.checkoutPaused?(ready.joudTariff?.status==='current'?t('Dated Damascus-origin quote on file; other origins and box size require confirmation','عرض سعر مؤرخ للانطلاق من دمشق؛ يلزم تأكيد باقي المناطق وأبعاد الشحنة'):t('Updated dated tariff required','يلزم عرض سعر مؤرخ ومحدّث')):(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
       [ready.commissionConfigured,t('Commission rate','نسبة العمولة'),ready.commissionConfigured?ready.commissionBps/100+'%':t('Pending merchant terms','بانتظار اعتماد شروط البائع'),'commission'],
       [ready.carrierApiValidation==='controlled_test_passed',t('Delivery API: controlled test passed','واجهة التوصيل: نجح الاختبار المحدود'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Joud sub-shop and test order creation verified (27 Dec 2026)','تم التحقق من إنشاء متجر فرعي وطلب اختباري في جود (27/12/2026)'),'delivery'],
-      [ready.liveCarrierVerified,t('Live delivery: pending','التوصيل الفعلي: قيد التجهيز'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Per-shop carrier link, booking, delivery status and settlement not yet enabled','ربط كل متجر والحجز وحالات التسليم والتسوية لم تُفعّل بعد'),me.deliveryOperations?'shipments':'delivery'],
+      [ready.liveCarrierVerified,t('Live delivery: pending','التوصيل الفعلي: قيد التجهيز'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Per-shop administrative linking is available; live booking, delivery status and settlement not enabled','ربط حساب المتجر الإداري متاح؛ الحجز الفعلي وحالات التسليم والتسوية غير مفعّلة'),me.deliveryOperations?'shipments':'delivery'],
       [ready.settlementVerified,t('Return fees, payout and carrier reconciliation signed off','تم اعتماد رسوم الإرجاع والتسوية ومستحقات البائعين'),t('Sign-off pending','بانتظار الاعتماد'),'finance']
     ];
     content=panel(labels.readiness,`<p class="notice">${ready.checkoutPaused ? t('Orders are paused pending verified Joud integration.','الطلبات متوقفة حتى التحقق من الربط مع جود.') : ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
@@ -1787,7 +1830,7 @@ async function adminPage() {
         ${pendingAgreement ? '<p>'+t('Awaiting seller signature','بانتظار توقيع البائع')+'</p>' : ''}
         ${!signedAgreement?'<p class="notice">'+t('A signed active agreement is required before this shop can be approved or operate.','يلزم توقيع اتفاقية سارية قبل اعتماد المتجر أو تشغيله.')+'</p>':''}
         <div class="actions">${status(rejected ? 'rejected' : seller.state)}${moderation}</div>
-        ${!tour&&!deliveryDemo?'<p class="muted">'+(seller.state==='approved'&&signedAgreement?t('Delivery account: pending setup. Shop approval does not activate Joud dispatch.','حساب التوصيل: بانتظار الإعداد. اعتماد المتجر لا يفعّل إرسال الطلبات لجود.'):t('Delivery account: not linked. Approve the shop and active agreement first.','حساب التوصيل: غير مربوط. يجب اعتماد المتجر والاتفاقية أولاً.'))+'</p>':''}
+        ${!tour&&!deliveryDemo?button(t('Manage delivery accounts','إدارة حسابات التوصيل'),tabLink('/admin','delivery-accounts')):''}
         ${pending ? `<details><summary>${t('Reject application','رفض الطلب')}</summary>
           <form data-form="reject-shop" data-path="${html(path)}" data-revision="${html(seller.application_revision || 1)}">
             <label class="field">${t('Reason shown to the seller','السبب الذي سيظهر للبائع')}<textarea name="note" dir="auto" minlength="3" maxlength="500" required></textarea></label>
@@ -1822,6 +1865,8 @@ async function adminPage() {
     content = panel(labels.products,queue);
   } else if (selected === 'shipments') {
     content = await shipmentAdminPage();
+  } else if (selected === 'delivery-accounts') {
+    content=await deliveryAccountsPage();
   } else if (selected === 'delivery') {
     if (me.checkoutPaused) {
       content=panel(t('Joud delivery tariff','قائمة أسعار جود'),joudPriceList())+
@@ -2395,6 +2440,7 @@ main.addEventListener('submit', event => {
             else if(fields[key]?.size) payload[key]=await uploadedProductPhoto(fields[key]);
           }
           await api('seller/shop','PATCH',payload);
+          me=await api('me');
         }
         me = await api('me');
         break;
@@ -2410,6 +2456,9 @@ main.addEventListener('submit', event => {
         break;
       case 'schedule':
         await api('admin/schedule','PATCH',scheduleValues(form));
+        break;
+      case 'delivery-account':
+        await api('admin/delivery-accounts/'+encodeURIComponent(form.dataset.id),'PATCH',{state:form.dataset.state,revision:Number(form.dataset.revision),sender_id:fields.sender_id,note:fields.note,confirmed:fields.confirmed==='yes'});
         break;
       case 'delivery-rates':
         await api('admin/delivery-rates','PATCH',{

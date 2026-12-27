@@ -148,3 +148,21 @@ or has an expired tariff, the bag cannot guess a fee; choose another district
 for that estimate only, or edit the default address. Users may update or remove
 their saved address. No address changes, order creation, payment or dispatch
 occur when calculating a fee. The production checkout gate stays closed.
+
+### Shop carrier accounts (administrative readiness only)
+
+The Command Center Delivery accounts tab records per-shop Joud sender
+references and staff evidence after an independently verified sub-shop setup.
+Shop approval and signed agreements give pending setup; staff starts verification,
+records an externally verified numeric sender ID, and separately records
+operational approval or suspension. This is not a live activation: the global
+checkout/dispatch gate remains closed. The controlled Joud test is separate from
+all per-shop links. Duplicate sender references are rejected. The per-shop
+revision, profile snapshot, agreement and moderation history invalidate outdated
+verification; seller sign-in shows status only, not sender ID or staff notes.
+Decisions use the audited actor, reason and revision; no Joud request or real
+order is created by these actions. No existing shops are backfilled.
+
+Next: verified provider booking/status contracts, operator-controlled global
+dispatch gate, idempotent booking and delivery events, COD confirmation separate
+from Delivered, returns and settlement. Provider quote remains time-limited.
