@@ -1,5 +1,5 @@
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { syria, catalogFilters, listingReview } from '../public/market.js';
+import { syria, catalogFilters, listingReview, joudTariff, joudTariffState, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
 const categories = ["newborn","feeding","bath","clothing","diapering","nursery","travel","car_seats","toys","safety","maternity"];
@@ -213,7 +213,7 @@ async function orderQuote(db,env,data) {
   if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
   const address=deliveryAddress(data.address);
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
-  const seen = new Set(), vendors = new Map(), items = [];
+  const vendors = new Map(), items = [];
   let rate=0;
   if (mode==='cod') {
     if (!address.name) fail(400,'invalid_fields');
@@ -226,13 +226,27 @@ async function orderQuote(db,env,data) {
     rate=Number(env.MOMTY_PILOT_SHIPPING_SYP)*100;
   }
   let subtotal=0, delivery=0;
-  for (const item of data.items) {
+  for (const {product,id,variant,quantity,price} of await quoteProducts(db,data.items)) {
+    const deliveryFee=vendors.has(product.seller_id)?0:rate;
+    if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
+    subtotal+=price*quantity;
+    delivery+=deliveryFee;
+    items.push({product,id,variant,quantity,price,deliveryFee});
+  }
+  const fees=mode==='cod'?shipmentFees([...vendors].map(([seller_id,shipment])=>({seller_id,delivery_fee:shipment.delivery}))):undefined;
+  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees};
+}
+
+async function quoteProducts(db,requested) {
+  if (!Array.isArray(requested) || !requested.length || requested.length>20) fail(400,'invalid_fields');
+  const seen=new Set(), items=[];
+  for (const item of requested) {
     if (!item || !uuid.test(item.id) || (item.variant && !uuid.test(item.variant))) fail(400,'invalid_fields');
     const key = item.id+':'+(item.variant||'');
     if (seen.has(key)) fail(400,'invalid_fields');
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
-    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,
+    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,s.seller_contact,
       COALESCE(a.offer_price,v.price,p.price) AS price,a.commission_bps,a.campaign_id,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       FROM products p JOIN sellers s ON s.id=p.seller_id
@@ -242,14 +256,32 @@ async function orderQuote(db,env,data) {
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
-    const deliveryFee=vendors.has(product.seller_id)?0:rate;
-    if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
-    subtotal+=price*quantity;
-    delivery+=deliveryFee;
-    items.push({product,id:item.id,variant:item.variant||null,quantity,price,deliveryFee});
+    items.push({product,id:item.id,variant:item.variant||null,quantity,price});
   }
-  const fees=mode==='cod'?shipmentFees([...vendors].map(([seller_id,shipment])=>({seller_id,delivery_fee:shipment.delivery}))):undefined;
-  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees};
+  return items;
+}
+
+// A read-only, preliminary estimate. Never calls the carrier or writes an order,
+// and never removes the existing production order pause.
+async function deliveryEstimate(db,data) {
+  if (!data.destination || typeof data.destination.governorate!=='string' ||
+      typeof data.destination.area!=='string' || data.destination.area.length>100) fail(400,'invalid_fields');
+  const destination=joudDestination(data.destination.governorate,data.destination.area);
+  const at=Date.now();
+  const vendors=new Map();
+  let subtotal=0;
+  for (const {product,quantity,price} of await quoteProducts(db,data.items)) {
+    subtotal+=quantity*price;
+    if (vendors.has(product.seller_id)) continue;
+    let contact;
+    try { contact=JSON.parse(product.seller_contact||'{}'); } catch { contact=null; }
+    vendors.set(product.seller_id,{seller:product.seller,...joudEstimate(contact,destination,at)});
+  }
+  const shipments=[...vendors.values()];
+  const complete=shipments.every(shipment=>shipment.delivery!==null);
+  const delivery=complete?shipments.reduce((sum,shipment)=>sum+shipment.delivery,0):null;
+  return {subtotal,delivery,total:complete?subtotal+delivery:null,currency:'SYP',shipments,
+    tariff:{reference:joudTariff.reference,validThrough:joudTariff.validThrough,status:joudTariffState(at)},checkoutAvailable:false};
 }
 
 function shipmentFees(items) {
@@ -1045,7 +1077,9 @@ async function api(request, env, path) {
       return json({counts,rates,support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
-        checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false});
+        checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false,
+        carrierApiValidation:env.MOMTY_DEMO_CARRIER?'simulation':'controlled_test_passed',
+        liveDeliveryStatus:'pending',joudTariff:{reference:joudTariff.reference,validThrough:joudTariff.validThrough,status:joudTariffState()}});
     }
     if (path==='/api/admin/finance/ledger' && method==='GET') return settlementLedger(db,env,request);
     if (path==='/api/admin/finance' && method==='GET') {
@@ -1301,6 +1335,7 @@ async function api(request, env, path) {
     fail(404, 'not_found');
   }
 
+  if (method === 'POST' && path === '/api/checkout/delivery-estimate') return json(await deliveryEstimate(db,data));
   if (method === 'POST' && path === '/api/checkout/quote') {
     const {mode,subtotal,delivery,total,shipments,fees} = await orderQuote(db,env,data);
     return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});

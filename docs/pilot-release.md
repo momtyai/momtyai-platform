@@ -83,3 +83,49 @@ production database, real authentication credentials or live carrier. Sign-in
 uses individually issued short-lived, one-time links for existing fictional
 accounts. The bilingual banner marks the rehearsal and Joud updates are simulated.
 Do not share login links publicly or collect actual buyer information.
+
+## Joud controlled integration and dated estimate (27 December 2026)
+
+The carrier accepted a controlled, unpaid sub-shop API order on 27 December using
+the registered phone login, and showed that test order pending in its dashboard.
+This is evidence for **API test passed**, not for an enabled production connection,
+a real shipping fee, cancellation/returns, cash collection, or settlement. No
+credentials or provider-side test identifiers belong in the public client.
+
+Momty's read-only buyer bag estimate uses quotation DJ-Q-2026-002 (issued 25
+December; valid through 30 December 2026, Damascus date), exact listed destination
+districts, and the selected seller's recorded pickup origin. It estimates once
+per shop: 25,000 SYP for Damascus → listed Damascus, 40,000 for Damascus →
+listed near countryside, 50,000 for Damascus → listed far countryside. The
+quoted 40 × 40 cm box requirement still needs operational confirmation. A separate
+pickup address, unknown origin/destination, or expired date gives no price;
+if any shop is unpriced the combined amount is unavailable. The separate
+$150/month warehouse service is not customer delivery. These estimates never
+call the carrier, reserve stock, create an order, or activate COD. The old
+two-rate checkout configuration is only usable in the isolated pilot while
+production stays hard paused.
+
+Remaining operational increments, in order:
+1. Persist a per-shop carrier link with a private provider ID, link state and
+   audited verification. Approved active agreement → pending setup; create and
+   verify sub-shop only after operator authorization, no automatic dispatch on
+   shop approval. Separate states: not linked, pending setup, API verified,
+   operational approval pending, active; suspend and invalidate links on
+   withdrawal, suspension, or pickup-address change. Keep credentials server
+   side only and prevent duplicate sender creation.
+2. Confirm and version tariffs for other origins, package fit, date validity,
+   and fallback quotes before real checkout. Fail closed when no agreed tariff.
+3. Add idempotent shipment booking after seller acknowledges and prepares order,
+   stable numeric reference, raw provider-state validation, status polling or
+   authenticated webhook, retries without duplicate order creation, and
+   operator-controlled dispatch gate. Map pending, picked up, out for delivery,
+   delivered, delivery failed and returned; never infer a carrier state.
+4. Record delivered separately from reported COD cash. When Joud delivers without
+   explicit cash evidence, store collected as null (not zero or full invoice),
+   display delivery with cash awaiting verification, and reject remittance or
+   payout until actual collection evidence is recorded. Replay verified status
+   and collection events without double counting. Existing manual pilot requires
+   explicit cash evidence at delivered and has no live Joud updates.
+5. Verify return pickup/cancellation contracts separately; staff records manual
+   receipt and actual seller-paid fee/refund today. Live dispatch only after
+   provider and settlement gates are signed off.

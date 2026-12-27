@@ -62,3 +62,74 @@ export function listingDraft(nameEn,nameAr,category,facts) {
     ar:nameAr+' · '+group[1]+info('المقاس',size)+info('الخامة',material)
   };
 }
+
+// DeliverooJoud quotation DJ-Q-2026-002, issued 25 Dec 2026, valid through
+// 30 Dec 2026 Damascus local time. Destination classes are NOT symmetric.
+export const joudTariff = {
+  reference:'DJ-Q-2026-002', issuedOn:'2026-12-25', validThrough:'2026-12-30',
+  originGovernorate:'Damascus', maxBoxCm:[40,40], warehouseMonthlyUsd:150,
+  zones:[
+    {code:'MD-01', governorate:'Damascus', en:'Damascus', ar:'دمشق', rateSyp:25000, areas:[
+      ['أبو رمانة','Abu Rummaneh'],['الحمراء','Al Hamra'],['الدحاديل','Al Dahadil'],['القدم','Al Qadam'],
+      ['باب توما','Bab Touma'],['باب مصلى','Bab Musalla'],['برامكة','Baramkeh'],['برزة','Barzeh'],
+      ['تجارة','Tijara'],['تضامن','Tadamon'],['جبة','Jubbeh'],['جسر أبيض','Jisr Abyad'],
+      ['دف الشوك','Daf Al Shawk'],['دمر','Dummar'],['دويلعة','Dweila'],['ركن الدين','Rukn Al Din'],
+      ['روضة','Rawda'],['زاهرة','Zahira'],['زبلطاني','Zablatani'],['ساحة المحافظة','Governorate Square'],
+      ['سبع بحرات','Sabaa Bahrat'],['شارع الثورة','Al Thawra Street'],['شارع بغداد','Baghdad Street'],['شعلان','Shaalan'],
+      ['شهبندر','Shahbandar'],['صالحية','Salhiyah'],['صناعة','Sinaa'],['عباسيين','Abbasiyeen'],
+      ['عدوي','Adawi'],['عفيف','Afif'],['فحامة','Fahhamah'],['قابون','Qaboun'],
+      ['قصاع','Qassaa'],['قصور','Qusour'],['كفرسوسة','Kafr Souseh'],['مالكي','Malki'],
+      ['مجتهد','Mujtahed'],['مزة','Mezzeh'],['مزرعة','Mazraa'],['مشروع دمر','Mashrou Dummar'],
+      ['مهاجرين','Muhajireen'],['ميدان','Midan'],['ميسات','Maysat'],['نهر عيشة','Nahr Aisheh'],
+      ['باب شرقي','Bab Sharqi'],['حلبوني','Halbouni'],['مخيم اليرموك','Yarmouk Camp']
+    ]},
+    {code:'MD-02', governorate:'Rif Dimashq', en:'Near Damascus countryside', ar:'ريف دمشق القريب', rateSyp:40000, areas:[
+      ['الهامة','Al Hamah'],['ببيلا','Babbila'],['جديدة عرطوز','Jdeidet Artouz'],['جرمانا','Jaramana'],
+      ['زملكا','Zamalka'],['ضاحية قدسيا','Qudsaya Suburb'],['عربين','Arbin'],['عين ترما','Ein Tarma'],
+      ['قدسيا','Qudsaya'],['قزاز','Qazzaz'],['حي الورود','Al Wuroud'],['معضمية','Moadamiyah']
+    ]},
+    {code:'MD-03', governorate:'Rif Dimashq', en:'Far Damascus countryside', ar:'ريف دمشق البعيد', rateSyp:50000, areas:[
+      ['التل','Al Tall'],['الكسوة','Al Kiswah'],['بيت سحم','Beit Sahm'],['جمرايا','Jamraya'],
+      ['حرستا','Harasta'],['داريا','Darayya'],['ديماس','Dimas'],['سيدة زينب','Sayyida Zaynab'],
+      ['صبورة','Saboura'],['صحنايا','Sahnaya'],['ضاحية الشام','Al Sham Suburb'],['قرى الشام','Qura Al Sham'],
+      ['كفر بطنا','Kafr Batna'],['معربا','Maaraba'],['مليحة','Mleiha'],['يعفور','Yaafour'],
+      ['يلدا','Yalda'],['السبينة','Al Sabineh'],['النشابية','Al Nashabiyah']
+    ]}
+  ]
+};
+
+export function joudTariffState(at=Date.now()) {
+  const start=Date.parse(joudTariff.issuedOn+'T00:00:00+03:00');
+  const end=Date.parse('2026-12-31T00:00:00+03:00');
+  return at<start ? 'not_started' : at>=end || !Number.isFinite(at) ? 'expired' : 'current';
+}
+
+// Match a precise area name in the quoted governorate. No substring, prefix,
+// fuzzy matching, generic Rif or automatic reverse-route pricing.
+export function joudDestination(governorate,area) {
+  if (typeof area!=='string' || !area.trim()) return null;
+  const name=normalizeSearch(area).replace(/\s+/g,' ');
+  for (const zone of joudTariff.zones) {
+    if (zone.governorate!==governorate) continue;
+    const found=zone.areas.find(labels=>labels.some(label=>normalizeSearch(label).replace(/\s+/g,' ')===name));
+    if (found) return {code:zone.code,rateSyp:zone.rateSyp,area:found[0]};
+  }
+  return null;
+}
+
+export function joudOriginSupported(contact) {
+  if (!contact || contact.governorate!==joudTariff.originGovernorate || typeof contact.city!=='string' ||
+      typeof contact.address!=='string' || contact.address.trim().length<5) return false;
+  // A distinct free-text pickup address does not establish its governorate.
+  if (contact.pickup && normalizeSearch(contact.pickup)!==normalizeSearch(contact.address)) return false;
+  return ['damascus','دمشق'].includes(normalizeSearch(contact.city)) ||
+    joudDestination('Damascus',contact.city)!==null;
+}
+
+export function joudEstimate(contact, destination, at=Date.now()) {
+  const validity=joudTariffState(at);
+  if (validity!=='current') return {delivery:null,reason:validity};
+  if (!destination) return {delivery:null,reason:'destination_unconfirmed'};
+  if (!joudOriginSupported(contact)) return {delivery:null,reason:'origin_unconfirmed'};
+  return {delivery:destination.rateSyp*100,reason:null,zone:destination.code};
+}

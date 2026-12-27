@@ -1298,3 +1298,54 @@ test('pending product edits invalidate approval, stock-only changes retain appro
   assert.equal((await request('orders','POST',buyer,checkoutData([{id,variant:key,quantity:1,price:17000}])))[0],201);
   assert.equal((await read()).stock,3);
 });
+
+test('live paused checkout exposes read-only Joud delivery estimates, not booking or approval',async(t)=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+  const all=[];
+  for(const account of [seller,other]) {
+    const contact={...address,city:account===seller?'مشروع دمر':'مالكي'};
+    assert.equal((await request('seller/register','POST',account,{name:account[0]+' shop',contact,categories:['feeding']}))[0],201);
+    assert.equal((await approveSeller(request,account))[0],200);
+    for(let i=0;i<(account===seller?2:1);i++){
+      const [created,{id}]=await request('seller/products','POST',account,{...product,stock:3});
+      assert.equal(created,201);
+      assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+      all.push({id,quantity:1,price:product.price});
+    }
+  }
+  const clock=t.mock.method(Date,'now',()=>Date.parse('2026-12-27T14:00:00Z'));
+  const path='checkout/delivery-estimate';
+  const estimate=(destination,items=all)=>request(path,'POST',buyer,{destination,items});
+  assert.equal((await request(path,'POST',undefined,{destination:{governorate:'Damascus',area:'Malki'},items:all}))[0],401);
+  const [code,quote]=await estimate({governorate:'Damascus',area:'مالكي'});
+  assert.equal(code,200);
+  assert.equal(quote.subtotal,3*product.price);
+  assert.equal(quote.delivery,5000000);
+  assert.equal(quote.total,5000000+3*product.price);
+  assert.deepEqual(quote.shipments.map(v=>v.delivery),[2500000,2500000]);
+  assert.equal(quote.checkoutAvailable,false);
+  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');
+  assert.equal((await estimate({governorate:'Rif Dimashq',area:'Jaramana'}))[1].delivery,8000000);
+  assert.equal((await estimate({governorate:'Rif Dimashq',area:'التل'}))[1].delivery,10000000);
+  const unknown=(await estimate({governorate:'Rif Dimashq',area:'Unknown place'}))[1];
+  assert.equal(unknown.total,null);
+  assert.ok(unknown.shipments.every(v=>v.delivery===null&&v.reason==='destination_unconfirmed'));
+  // Changing a real pickup origin must immediately invalidate the estimate.
+  assert.equal((await request('seller/shop','PATCH',other,{name:'other shop',description:'Test description',contact:{...address,governorate:'Rif Dimashq',city:'جرمانا'},categories:['feeding']}))[0],200);
+  const mixed=(await estimate({governorate:'Damascus',area:'مالكي'}))[1];
+  assert.equal(mixed.total,null);
+  assert.deepEqual(mixed.shipments.map(v=>v.delivery),[2500000,null]);
+  assert.equal(mixed.shipments[1].reason,'origin_unconfirmed');
+  assert.equal((await estimate({governorate:'Damascus',area:'مالكي'},[{...all[0],price:1}]))[0],409);
+  assert.equal((await request('admin/readiness','GET',admin))[1].carrierApiValidation,'controlled_test_passed');
+  assert.equal((await request('admin/readiness','GET',admin))[1].liveDeliveryStatus,'pending');
+  assert.equal((await request('admin/readiness','GET',admin))[1].liveCarrierVerified,false);
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{address:{...address,name:'Test buyer'},items:all}),[409,{error:'checkout_paused'}]);
+  assert.deepEqual(await request('orders','POST',buyer,checkoutData(all)),[409,{error:'checkout_paused'}]);
+  assert.deepEqual(await request('orders','GET',buyer),[200,[]]);
+  clock.mock.mockImplementation(()=>Date.parse('2026-12-30T21:00:00Z'));
+  const expired=(await estimate({governorate:'Damascus',area:'مالكي'}))[1];
+  assert.equal(expired.tariff.status,'expired');
+  assert.equal(expired.total,null);
+  assert.ok(expired.shipments.every(v=>v.delivery===null&&v.reason==='expired'));
+});

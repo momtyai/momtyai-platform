@@ -1,5 +1,5 @@
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
-import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft } from './market.js';
+import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
@@ -892,6 +892,8 @@ async function historyWorkspace(mode, demoOrders) {
 
 let checkoutQuote=null;
 let checkoutAddress=null;
+let deliveryEstimate=null;
+let estimateArea='';
 const bagKey=item=>item.id+':'+(item.variant||'');
 const bagPayload=()=>bag.map(({id,variant,quantity,price})=>({id,variant,quantity,price}));
 
@@ -910,6 +912,40 @@ async function helpPage() {
     panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):links.length?'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p><div class="actions">'+links.join(' ')+'</div>':t('Support contact details have not been published yet.','لم تُنشر بيانات التواصل مع الدعم بعد.')));
 }
 
+function joudPriceList() {
+  const expired=joudTariffState()!=='current';
+  return '<p class="notice">'+(expired?t('This quotation is not current. New delivery prices require confirmation.','عرض السعر غير سارٍ حالياً. يجب تأكيد الأسعار الجديدة.'):t('Indicative prices for shipments originating in Damascus only, subject to confirmed pickup and package dimensions.','أسعار تقديرية للشحنات المنطلقة من دمشق فقط، بعد تأكيد عنوان الاستلام وأبعاد الشحنة.'))+'</p>'+
+    '<p>'+t('Quotation','عرض السعر')+' <b dir="ltr">'+joudTariff.reference+'</b> · '+t('Valid through','صالح حتى')+' <time datetime="'+joudTariff.validThrough+'">'+joudTariff.validThrough+'</time></p>'+
+    list(joudTariff.zones.map(zone=>'<li><div><strong>'+t(zone.en,zone.ar)+'</strong><small>'+t('Per shipment','لكل شحنة')+'</small>'+
+      '<details><summary>'+t('Covered areas','المناطق المشمولة')+'</summary><p>'+zone.areas.map(([ar,en])=>html(t(en,ar))).join(t(', ','، '))+'</p></details></div><b dir="auto">'+money(zone.rateSyp*100)+'</b></li>'))+
+    '<p>'+t('Packages must fit the 40 × 40 cm delivery box. Other origins or areas require confirmation.','يجب أن تتناسب الشحنة مع صندوق التوصيل 40 × 40 سم. يلزم تأكيد السعر للمناطق أو نقاط الانطلاق الأخرى.')+'</p>';
+}
+
+function deliveryEstimatePanel() {
+  const options=joudTariff.zones.map(zone=>'<optgroup label="'+html(t(zone.en,zone.ar))+'">'+zone.areas.map(([ar,en])=>{
+    const value=zone.code+':'+ar;
+    return '<option value="'+html(value)+'" '+(estimateArea===value?'selected':'')+'>'+html(t(en,ar))+'</option>';
+  }).join('')+'</optgroup>').join('');
+  const reasons={
+    origin_unconfirmed:t('Pickup route needs confirmation','يحتاج عنوان الانطلاق إلى تأكيد'),
+    destination_unconfirmed:t('Destination needs a carrier quote','تحتاج الوجهة إلى تأكيد السعر من شركة التوصيل'),
+    expired:t('Tariff expired — updated quote required','انتهت صلاحية عرض السعر، يلزم تحديث الأسعار'),
+    not_started:t('Tariff is not yet valid','عرض السعر غير سارٍ بعد')
+  };
+  const result=deliveryEstimate;
+  const complete=result&&result.delivery!==null;
+  const resultMarkup=result?'<div data-estimate-result role="status"><h3>'+t('Estimated delivery by shop','رسوم التوصيل التقديرية لكل متجر')+'</h3>'+
+    list(result.shipments.map(shipment=>'<li><div><strong>'+html(shipment.seller)+'</strong>'+
+      (shipment.reason?'<small>'+html(reasons[shipment.reason]||t('Price needs confirmation','السعر يحتاج إلى تأكيد'))+'</small>':'')+'</div><b>'+ (shipment.delivery===null?t('Pending','بانتظار التسعير'):money(shipment.delivery))+'</b></li>'))+
+    '<p>'+t('Items','المنتجات')+' · '+money(result.subtotal)+'</p>'+
+    (complete?'<p>'+t('Estimated delivery','إجمالي التوصيل التقديري')+' · '+money(result.delivery)+'</p><p><b>'+t('Estimated total','الإجمالي التقديري')+' · '+money(result.total)+'</b></p>':'<p class="notice">'+t('Total cannot be confirmed until all shop routes are priced.','لا يمكن تأكيد الإجمالي قبل تسعير جميع مسارات المتاجر.')+'</p>')+
+    '<p class="muted">'+t('Estimate only; no booking or order has been created.','هذا تقدير فقط؛ لم يتم إنشاء أو حجز أي طلب.')+'</p></div>':'';
+  return '<section class="panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
+    '<p>'+t('Choose one delivery area to estimate a separate shipping fee for each shop in your bag. No order or payment is made.','اختر منطقة التوصيل لتقدير أجرة مستقلة لكل متجر في سلتك. لن يُنشأ أي طلب أو دفع.')+'</p>'+
+    (me.signedIn?'<form data-form="estimate-delivery"><label class="field">'+t('Delivery area','منطقة التوصيل')+'<select name="area" required><option value="">'+t('Select area','اختر المنطقة')+'</option>'+options+'<option value="other" '+(estimateArea==='other'?'selected':'')+'>'+t('Other / not listed','أخرى / غير مدرجة')+'</option></select></label><button class="btn primary">'+t('Estimate delivery','احسب التوصيل')+'</button><button type="button" class="btn" id="refresh-bag" hidden>'+t('Refresh bag','حدّث السلة')+'</button></form>':signInPanel(withLang('/bag'),t('Sign in to estimate your bag','سجّل الدخول لحساب رسوم سلتك')))+resultMarkup+
+    '<details><summary>'+t('Delivery price list','قائمة أسعار التوصيل')+'</summary>'+joudPriceList()+'</details></section>';
+}
+
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
@@ -919,7 +955,7 @@ function bagPage() {
   const address=checkoutAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const zones=me.cashOnDelivery ? syria.filter(([key])=>['Damascus','Rif Dimashq'].includes(key)) : syria;
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
-  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>' : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
+  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>'+deliveryEstimatePanel() : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     <div class="fields">
       ${me.cashOnDelivery?`<label>${t('Recipient name','اسم المستلم')}<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="${html(address.name)}" required></label>`:''}
       <label>${t('Governorate','المحافظة')}<select name="governorate" required><option value="">${t('Select','اختر')}</option>${governorates}</select></label>
@@ -932,7 +968,7 @@ function bagPage() {
   </form>` : signInPanel(withLang('/bag'));
   const shipmentQuotes=(checkoutQuote?.shipments || []).map(shipment=>`<li><span>${html(shipment.seller)}</span><b>${money(shipment.delivery)}</b></li>`).join('');
   const cashOnDelivery=checkoutQuote?.mode==='cod';
-  const confirmation=checkoutQuote?`<form class="panel" data-form="checkout">
+  const confirmation=checkoutQuote&&!me.checkoutPaused?`<form class="panel" data-form="checkout">
     <p>${t('Confirmed address','العنوان المُراجع')} · ${html(checkoutAddress.city)} · ${html(checkoutAddress.address)}</p>
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
@@ -1631,7 +1667,8 @@ async function adminPage() {
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
-    ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات'),delivery:t('Delivery rates','أسعار التوصيل')}:{}),
+    ...(me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
+    ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
@@ -1652,9 +1689,11 @@ async function adminPage() {
       [Boolean(ready.support?.email||ready.support?.whatsapp),t('Customer support','دعم العملاء'),[ready.support?.email,ready.support?.whatsapp].filter(Boolean).join(' · ')||t('Set a support email or WhatsApp number before launch.','أدخل بريد الدعم أو رقم واتساب قبل الإطلاق.'),null],
       [ready.counts.signed_sellers>=2,t('Two approved shops with active signed agreements','متجران معتمدان باتفاقيات موقعة'),ready.counts.signed_sellers, 'agreements'],
       [ready.counts.buyable_sellers>=2,t('In-stock approved listings from two shops','منتجات معتمدة ومتوفرة من متجرين'),ready.counts.buyable_products, 'products'],
-      [ready.rates.damascus!=null&&ready.rates.rif!=null,t('Confirmed Damascus and Rif Dimashq rates','رسوم دمشق وريف دمشق المؤكدة'),(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
+      [ready.checkoutPaused?ready.joudTariff?.status==='current':ready.rates.damascus!=null&&ready.rates.rif!=null,t('Delivery tariff','قائمة أسعار التوصيل'),
+        ready.checkoutPaused?(ready.joudTariff?.status==='current'?t('Dated Damascus-origin quote on file; other origins and box size require confirmation','عرض سعر مؤرخ للانطلاق من دمشق؛ يلزم تأكيد باقي المناطق وأبعاد الشحنة'):t('Updated dated tariff required','يلزم عرض سعر مؤرخ ومحدّث')):(ready.rates.damascus??'—')+' / '+(ready.rates.rif??'—')+' SYP','delivery'],
       [ready.commissionConfigured,t('Commission rate','نسبة العمولة'),ready.commissionConfigured?ready.commissionBps/100+'%':t('Pending merchant terms','بانتظار اعتماد شروط البائع'),'commission'],
-      [ready.liveCarrierVerified,t('Live Joud booking and status contract verified','تم التحقق من الربط الفعلي مع جود'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Manual only','يدوي فقط'),'shipments'],
+      [ready.carrierApiValidation==='controlled_test_passed',t('Delivery API: controlled test passed','واجهة التوصيل: نجح الاختبار المحدود'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Joud sub-shop and test order creation verified (27 Dec 2026)','تم التحقق من إنشاء متجر فرعي وطلب اختباري في جود (27/12/2026)'),'delivery'],
+      [ready.liveCarrierVerified,t('Live delivery: pending','التوصيل الفعلي: قيد التجهيز'),ready.carrierMode==='simulation'?t('Simulation','محاكاة'):t('Per-shop carrier link, booking, delivery status and settlement not yet enabled','ربط كل متجر والحجز وحالات التسليم والتسوية لم تُفعّل بعد'),me.deliveryOperations?'shipments':'delivery'],
       [ready.settlementVerified,t('Return fees, payout and carrier reconciliation signed off','تم اعتماد رسوم الإرجاع والتسوية ومستحقات البائعين'),t('Sign-off pending','بانتظار الاعتماد'),'finance']
     ];
     content=panel(labels.readiness,`<p class="notice">${ready.checkoutPaused ? t('Orders are paused pending verified Joud integration.','الطلبات متوقفة حتى التحقق من الربط مع جود.') : ready.checkoutMode==='cod'?t('COD is enabled. Check every outstanding blocker.','الدفع عند الاستلام مفعّل. راجع جميع المتطلبات.'):t('Live COD is not enabled. Do not launch until the carrier and financial rules are verified.','الدفع الفعلي عند الاستلام غير مفعّل. لا تطلق الخدمة قبل التحقق من شركة التوصيل والقواعد المالية.')}</p>`+
@@ -1681,6 +1720,7 @@ async function adminPage() {
         ${pendingAgreement ? '<p>'+t('Awaiting seller signature','بانتظار توقيع البائع')+'</p>' : ''}
         ${!signedAgreement?'<p class="notice">'+t('A signed active agreement is required before this shop can be approved or operate.','يلزم توقيع اتفاقية سارية قبل اعتماد المتجر أو تشغيله.')+'</p>':''}
         <div class="actions">${status(rejected ? 'rejected' : seller.state)}${moderation}</div>
+        ${!tour&&!deliveryDemo?'<p class="muted">'+(seller.state==='approved'&&signedAgreement?t('Delivery account: pending setup. Shop approval does not activate Joud dispatch.','حساب التوصيل: بانتظار الإعداد. اعتماد المتجر لا يفعّل إرسال الطلبات لجود.'):t('Delivery account: not linked. Approve the shop and active agreement first.','حساب التوصيل: غير مربوط. يجب اعتماد المتجر والاتفاقية أولاً.'))+'</p>':''}
         ${pending ? `<details><summary>${t('Reject application','رفض الطلب')}</summary>
           <form data-form="reject-shop" data-path="${html(path)}" data-revision="${html(seller.application_revision || 1)}">
             <label class="field">${t('Reason shown to the seller','السبب الذي سيظهر للبائع')}<textarea name="note" dir="auto" minlength="3" maxlength="500" required></textarea></label>
@@ -1716,12 +1756,19 @@ async function adminPage() {
   } else if (selected === 'shipments') {
     content = await shipmentAdminPage();
   } else if (selected === 'delivery') {
-    const rates=await api('admin/delivery-rates');
-    content = panel(labels.delivery,`<p>${t('Set one rate in Syrian pounds per seller shipment. A blank rate disables checkout for that governorate.','حط أجرة بالليرة السورية لكل شحنة من محل. الخانة الفاضية بتوقف تأكيد الطلب لهالمحافظة.')}</p>
+    if (me.checkoutPaused) {
+      content=panel(t('Joud delivery tariff','قائمة أسعار جود'),joudPriceList())+
+        panel(t('Delivery activation','تفعيل التوصيل'),'<p><strong>'+t('API: controlled test passed','الواجهة: نجح الاختبار المحدود')+'</strong></p><p>'+t('Live delivery and checkout: pending. Seller approval, per-shop carrier account linking and operational approval are separate steps.','التوصيل الفعلي وتأكيد الطلبات: قيد التجهيز. اعتماد المتجر وربط حسابه في جود والموافقة التشغيلية خطوات مستقلة.')+'</p><p>'+t('No dispatch or new carrier order is triggered by this price list.','عرض قائمة الأسعار لا ينشئ أي طلب أو إرسال لشركة التوصيل.')+'</p>');
+    } else if (me.deliveryOperations) {
+      const rates=await api('admin/delivery-rates');
+      content = panel(labels.delivery,`<p>${t('Set one rate in Syrian pounds per seller shipment for the isolated pilot. A blank rate disables pilot checkout for that governorate.','اضبط أجرة بالليرة السورية لكل شحنة من متجر في الاختبار المعزول. الخانة الفارغة توقف تأكيد الطلب التجريبي لهذه المحافظة.')}</p>
       <form data-form="delivery-rates"><div class="fields">
         <label>${t('Damascus','دمشق')}<input name="damascus" type="number" min="0" max="9999999" step="1" value="${rates.damascus??''}"></label>
         <label>${t('Rif Dimashq','ريف دمشق')}<input name="rif" type="number" min="0" max="9999999" step="1" value="${rates.rif??''}"></label>
-      </div><button class="btn primary">${t('Save rates','احفظ الأسعار')}</button></form>`);
+      </div><button class="btn primary">${t('Save pilot rates','احفظ أسعار الاختبار')}</button></form>`);
+    } else {
+      content=panel(t('Joud delivery tariff','قائمة أسعار جود'),joudPriceList());
+    }
   } else if (selected === 'orders') {
     content = metrics([[t('Total orders','إجمالي الطلبات'),totals.orders],[t('Open orders','الطلبات المفتوحة'),totals.open],
       [t('Fully completed','المكتملة بالكامل'),totals.completed]]) + panel(t('Order management','إدارة الطلبات'),await historyWorkspace('admin',orders)) + pilotBalances(orders);
@@ -1729,7 +1776,7 @@ async function adminPage() {
     const [statement,ledger]=await Promise.all([api('admin/finance'),settlementLedgerPanel('admin')]);
     const totals=statement.totals;
     const warnings=(!statement.commissionConfigured?'<p class="notice">'+t('Commission is pending. Confirm the rate with merchants before accepting orders.','العمولة قيد الاتفاق. اعتمد النسبة مع البائعين قبل استقبال الطلبات.')+'</p>':'')+
-      (statement.deliveryRates.damascus==null||statement.deliveryRates.rif==null?'<p class="notice">'+t('Delivery rates are incomplete. Configure the supported governorates before enabling cash-on-delivery checkout.','أسعار التوصيل غير مكتملة. اضبط المحافظات المدعومة قبل تفعيل الدفع عند الاستلام.')+'</p>':'');
+      (!me.checkoutPaused&&(statement.deliveryRates.damascus==null||statement.deliveryRates.rif==null)?'<p class="notice">'+t('Delivery rates are incomplete. Configure the supported governorates before enabling cash-on-delivery checkout.','أسعار التوصيل غير مكتملة. اضبط المحافظات المدعومة قبل تفعيل الدفع عند الاستلام.')+'</p>':'');
     content=warnings+settlementNote()+metrics([
       [t('Delivered product value','قيمة المنتجات المسلّمة'),money(totals.gross,'SYP')],
       [t('Net refunds to buyers','صافي المبالغ المعادة للمشترين'),money(totals.refunds-(totals.buyerReturnFees||0),'SYP')],
@@ -2011,6 +2058,7 @@ function saveBag() {
   write('momty-market-bag',bag);
   requestId = null;
   checkoutQuote = null;
+  deliveryEstimate=null;
   write('momty-request-id',null);
 }
 
@@ -2042,6 +2090,8 @@ async function update(control, task) {
     const refresh = $('#refresh-bag');
     if (['product_unavailable','quote_changed','delivery_quote_unavailable'].includes(error.message) && refresh) {
       checkoutQuote = null;
+      deliveryEstimate=null;
+      main.querySelector('[data-estimate-result]')?.remove();
       main.querySelector('[data-form="checkout"]')?.remove();
       if (error.message === 'product_unavailable') refresh.hidden = false;
     }
@@ -2085,6 +2135,11 @@ main.addEventListener('change',async event=>{
 });
 
 main.addEventListener('input',event=>{
+  if (event.target.closest('[data-form="estimate-delivery"]')) {
+    estimateArea=event.target.value;
+    deliveryEstimate=null;
+    main.querySelector('[data-estimate-result]')?.remove();
+  }
   if (checkoutQuote&&event.target.closest('[data-form="quote"]')) {
     checkoutQuote=null;
     main.querySelector('[data-form="checkout"]')?.remove();
@@ -2139,6 +2194,20 @@ main.addEventListener('submit', event => {
         await render();
         return;
       }
+      case 'estimate-delivery': {
+        deliveryEstimate=null;
+        main.querySelector('[data-estimate-result]')?.remove();
+        const quotedItems=bagPayload();
+        const [code,...areaParts]=fields.area.split(':');
+        const zone=joudTariff.zones.find(item=>item.code===code);
+        const destination={governorate:zone?.governorate||'other',area:areaParts.join(':')||'other'};
+        const estimate=await api('checkout/delivery-estimate','POST',{items:quotedItems,destination});
+        if (!form.isConnected||form.elements.area.value!==fields.area||JSON.stringify(quotedItems)!==JSON.stringify(bagPayload())) return;
+        estimateArea=fields.area;
+        deliveryEstimate=estimate;
+        await render();
+        return;
+      }
       case 'quote': {
         checkoutQuote=null;
         main.querySelector('[data-form="checkout"]')?.remove();
@@ -2152,7 +2221,7 @@ main.addEventListener('submit', event => {
         return;
       }
       case 'checkout': {
-        if (!checkoutQuote) return;
+        if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
         write('momty-request-id',requestId);
         await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees});
