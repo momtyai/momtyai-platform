@@ -98,9 +98,10 @@ export const joudTariff = {
   ]
 };
 
+export const joudTariffExpiresAt=()=>Date.parse(joudTariff.validThrough+'T00:00:00+03:00')+86400000;
 export function joudTariffState(at=Date.now()) {
   const start=Date.parse(joudTariff.issuedOn+'T00:00:00+03:00');
-  const end=Date.parse('2026-12-31T00:00:00+03:00');
+  const end=joudTariffExpiresAt();
   return at<start ? 'not_started' : at>=end || !Number.isFinite(at) ? 'expired' : 'current';
 }
 

@@ -1456,3 +1456,106 @@ test('delivery account lifecycle is scoped, audited, fail-closed and never enabl
   assert.equal(audit.filter(x=>x.kind==='seller_delivery_account'&&x.target==='seller').length,5);
   assert.equal((await request('admin/delivery-accounts','GET',admin))[1].accounts.find(x=>x.id==='seller').state,'pending_verification');
 });
+
+test('versioned Joud quote is identical for bag and confirmation, binding exact seller pickup, destination, fees and expiry',async(t)=>{
+  let runtime;
+  const request=await setup({captureEnv:env=>{runtime=env;},env:{MOMTY_CHECKOUT_MODE:'cod'},seed:async(db)=>{
+    await db.prepare('INSERT INTO momty_accounts(id,email) VALUES(?,?)').bind(buyer[0],buyer[1]).run();
+  }});
+  const clock=t.mock.method(Date,'now',()=>Date.parse('2026-12-27T14:00:00Z'));
+  const buyerAddress={...address,name:'Synthetic buyer',city:'Malki'};
+  const items=[];
+  for(const account of [seller,other]){
+    const contact={...address,city:account===seller?'Mashrou Dummar':'Malki'};
+    assert.equal((await request('seller/register','POST',account,{name:account[0]+' shop',contact,categories:['feeding']}))[0],201);
+    assert.equal((await approveSeller(request,account))[0],200);
+    for(let n=0;n<(account===seller?2:1);n++){
+      const [created,{id}]=await request('seller/products','POST',account,{...product,stock:5});
+      assert.equal(created,201);
+      assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+      items.push({id,quantity:1,price:product.price});
+    }
+  }
+  const quotePath='checkout/quote';
+  const estimate=async(address)=>(await request('checkout/delivery-estimate','POST',buyer,{items,destination:{governorate:address.governorate,area:address.city}}))[1];
+  const review=address=>request(quotePath,'POST',buyer,{items,address});
+  const change=(id,state,revision,extra={})=>request('admin/delivery-accounts/'+id,'PATCH',admin,{state,revision,confirmed:true,note:'Synthetic pickup verification',...extra});
+  const indicative=await estimate(buyerAddress);
+  assert.equal(indicative.delivery,5000000);
+  assert.equal(indicative.verified,false);assert.equal(indicative.quoteId,null);
+  assert.ok(indicative.shipments.every(s=>s.reason==='pickup_verification_pending'));
+  // Flat governorate rates never substitute for a verified Joud quote.
+  assert.equal((await request('admin/delivery-rates','PATCH',admin,{damascus:1,rif:1}))[0],200);
+  assert.deepEqual(await review(buyerAddress),[409,{error:'delivery_quote_unavailable'}]);
+  for(const [id,sender] of [['seller','9870001'],['other','9870002']]){
+    assert.equal((await change(id,'pending_verification',0))[0],200);
+    assert.equal((await change(id,'verified',1,{sender_id:sender}))[0],200);
+    assert.equal((await change(id,'operational_approved',2))[0],200);
+  }
+  assert.equal((await request('account/address','PATCH',buyer,{address:buyerAddress}))[0],200);
+  const saved=(await request('account/address','GET',buyer))[1].address;
+  assert.equal(saved.city,'مالكي');
+  const exact=await estimate(saved);
+  const [reviewed,quote]=await review(saved);
+  assert.equal(reviewed,200);assert.ok(exact.verified);assert.ok(exact.quoteId);
+  assert.equal(exact.quoteId,quote.quoteId);
+  assert.deepEqual(exact.shipments.map(s=>[s.seller,s.delivery]),quote.shipments.map(s=>[s.seller,s.delivery]));
+  assert.equal(quote.delivery,5000000);assert.equal(exact.total,quote.total);
+  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.expiresAt,'2026-12-30T21:00:00.000Z');
+  const override={...saved,governorate:'Rif Dimashq',city:'Jaramana'};
+  const alternate=await estimate(override);
+  const [,alternateQuote]=await review(override);
+  assert.equal(alternate.delivery,8000000);assert.equal(alternate.quoteId,alternateQuote.quoteId);
+  assert.notEqual(alternate.quoteId,quote.quoteId);
+  assert.deepEqual((await request('account/address','GET',buyer))[1].address,saved);
+  assert.deepEqual(await review({...saved,city:'Damascus'}),[409,{error:'delivery_quote_unavailable'}]);
+  assert.deepEqual(await review({...saved,governorate:'Rif Dimashq',city:'Unknown district'}),[409,{error:'delivery_quote_unavailable'}]);
+  const order={id:crypto.randomUUID(),items,address:override,mode:'cod',delivery:alternateQuote.delivery,fees:alternateQuote.fees,quoteId:alternateQuote.quoteId};
+  assert.deepEqual(await request('orders','POST',buyer,{...order,quoteId:quote.quoteId}),[409,{error:'quote_changed'}]);
+  assert.deepEqual(await request('orders','POST',buyer,{...order,fees:[['other',3000000],['seller',5000000]]}),[409,{error:'quote_changed'}]);
+  assert.deepEqual(await request('orders','POST',buyer,{...order,address:{...override,city:'Zamalka'}}),[409,{error:'quote_changed'}]);
+  // Simulate pickup changing after validation but before the DB transaction.
+  // The new shipment INSERT must no-match and its required event FK must roll
+  // back the whole order (both shops), not store an obsolete tariff.
+  const db=runtime.DB;
+  const originalContact=(await db.prepare('SELECT seller_contact FROM sellers WHERE id=?').bind('seller').first()).seller_contact;
+  const originalBatch=db.batch.bind(db);
+  db.batch=async statements=>{
+    db.batch=originalBatch;
+    await db.prepare('UPDATE sellers SET seller_contact=? WHERE id=?').bind(JSON.stringify({...address,city:'Malki'}),'seller').run();
+    return originalBatch(statements);
+  };
+  assert.deepEqual(await request('orders','POST',buyer,order),[409,{error:'quote_changed'}]);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM orders').first()).n,0);
+  await db.prepare('UPDATE sellers SET seller_contact=? WHERE id=?').bind(originalContact,'seller').run();
+  assert.equal((await request('orders','POST',buyer,order))[0],201);
+  const stored=(await db.prepare('SELECT shipping_address FROM orders WHERE id=?').bind(order.id).first()).shipping_address;
+  assert.equal(JSON.parse(stored).city,'جرمانا');
+  const shipments=(await db.prepare('SELECT id,seller_id,delivery FROM shipments WHERE order_id=? ORDER BY seller_id').bind(order.id).all()).results;
+  assert.equal(shipments.length,2);assert.ok(shipments.every(s=>s.delivery===4000000));
+  for(const shipment of shipments){
+    const audit=await db.prepare("SELECT note FROM marketplace_audit WHERE id=? AND kind='shipment_tariff'").bind('shipment-tariff:'+shipment.id).first();
+    const proof=JSON.parse(audit.note);
+    assert.equal(proof.delivery,shipment.delivery);assert.equal(proof.quoteId,alternateQuote.quoteId);
+    assert.equal(proof.tariff.reference,'DJ-Q-2026-002');assert.equal(proof.destination.area,'جرمانا');
+    assert.equal(proof.origin.governorate,'Damascus');assert.equal(proof.linkRevision,3);
+  }
+  assert.equal((await request('orders','POST',buyer,order))[0],200);
+  const fresh={...order,id:crypto.randomUUID()};
+  assert.equal((await request('seller/shop','PATCH',seller,{name:'seller shop',description:'Changed pickup',contact:{...address,city:'Malki'},categories:['feeding']}))[0],200);
+  assert.equal((await estimate(override)).verified,false);
+  assert.deepEqual(await request('orders','POST',buyer,fresh),[409,{error:'delivery_quote_unavailable'}]);
+  assert.equal((await change('seller','verified',3,{sender_id:'9870001'}))[0],200);
+  const [,requote]=await review(override);
+  assert.notEqual(requote.quoteId,alternateQuote.quoteId);
+  assert.deepEqual(await request('orders','POST',buyer,fresh),[409,{error:'quote_changed'}]);
+  const storedFees=(await db.prepare('SELECT delivery FROM shipments WHERE order_id=?').bind(order.id).all()).results;
+  assert.deepEqual(storedFees.map(s=>s.delivery),[4000000,4000000]);
+  // Expiry fails closed at the exact validity boundary. Replay of already accepted
+  // order is just an idempotent read and must not create another shipment.
+  clock.mock.mockImplementation(()=>Date.parse('2026-12-30T21:00:00Z'));
+  const expired=await estimate(override);assert.equal(expired.delivery,null);assert.equal(expired.quoteId,null);
+  assert.deepEqual(await request('orders','POST',buyer,{...fresh,quoteId:requote.quoteId}),[409,{error:'delivery_quote_unavailable'}]);
+  assert.equal((await request('orders','POST',buyer,order))[0],200);
+  const count=await db.prepare('SELECT COUNT(*) AS n FROM orders').first();assert.equal(count.n,1);
+});

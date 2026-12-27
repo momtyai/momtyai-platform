@@ -188,3 +188,23 @@ The remaining external work requires Joud's verified per-shop provisioning,
 booking and status mapping, authenticated event delivery or polling, and return
 contract verification; do not infer either delivery or cash from undocumented
 provider response fields.
+
+### One versioned Joud quote for bag, confirmation and shipment
+
+The shared tariff engine calculates exact listed destinations from Damascus,
+with one fee per seller. An otherwise supported shop without a current linked
+verified sender and exact pickup district may show a clearly marked indicative
+non-payable estimate, never a confirmation token. Unsupported routes and
+expired tariffs have no price. Expiry is derived from the quote validity date.
+The future non-simulated COD review and order confirmation use the same engine
+and require the current verified pickup snapshot, exact canonical destination,
+matching item prices/quantities and per-shop fees, current tariff version and
+review token; inaccurate/stale quotes must be reviewed again. Shipment creation
+and private per-shipment tariff, route, fee and link revision evidence are
+atomic; existing order records and replay behavior are unchanged. Seller
+contact/verification changes invalidate previous quotes. No Joud calls or new
+production orders, dispatch, charges or schema changes are made. Checkout is
+still paused in production. Isolated simulated/hosted pilot flat rates remain
+simulation only, never a fallback for production checkout. Box fit (40x40 cm),
+physical parcel validation and other origin tariffs remain operational launch
+gates.

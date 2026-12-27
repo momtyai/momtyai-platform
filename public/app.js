@@ -996,6 +996,7 @@ function deliveryEstimatePanel() {
   }).join('')+'</optgroup>').join('');
   const reasons={
     origin_unconfirmed:t('Pickup route needs confirmation','يحتاج عنوان الانطلاق إلى تأكيد'),
+    pickup_verification_pending:t('Indicative rate only · Pickup branch verification pending','سعر استرشادي فقط · بانتظار التحقق من فرع الاستلام'),
     destination_unconfirmed:t('Destination needs a carrier quote','تحتاج الوجهة إلى تأكيد السعر من شركة التوصيل'),
     expired:t('Tariff expired — updated quote required','انتهت صلاحية عرض السعر، يلزم تحديث الأسعار'),
     not_started:t('Tariff is not yet valid','عرض السعر غير سارٍ بعد')
@@ -1012,6 +1013,7 @@ function deliveryEstimatePanel() {
       (shipment.reason?'<small>'+html(reasons[shipment.reason]||t('Price needs confirmation','السعر يحتاج إلى تأكيد'))+'</small>':'')+'</div><b>'+ (shipment.delivery===null?t('Pending','بانتظار التسعير'):money(shipment.delivery))+'</b></li>'))+
     '<p>'+t('Items','المنتجات')+' · '+money(result.subtotal)+'</p>'+
     (complete?'<p>'+t('Estimated delivery','إجمالي التوصيل التقديري')+' · '+money(result.delivery)+'</p><p><b>'+t('Estimated total','الإجمالي التقديري')+' · '+money(result.total)+'</b></p>':'<p class="notice">'+t('Total cannot be confirmed until all shop routes are priced.','لا يمكن تأكيد الإجمالي قبل تسعير جميع مسارات المتاجر.')+'</p>')+
+    (complete&&!result.verified?'<p class="notice">'+t('Indicative, non-payable total. Each pickup branch must be verified before confirmation.','إجمالي استرشادي غير قابل للدفع؛ يجب التحقق من فرع الاستلام لكل متجر قبل التأكيد.')+'</p>':'')+
     '<p class="muted">'+t('Estimate only; no booking or order has been created.','هذا تقدير فقط؛ لم يتم إنشاء أو حجز أي طلب.')+'</p></div>':'';
   return '<section class="panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
     '<p>'+t('Choose one delivery area to estimate a separate shipping fee for each shop in your bag. No order or payment is made.','اختر منطقة التوصيل لتقدير أجرة مستقلة لكل متجر في سلتك. لن يُنشأ أي طلب أو دفع.')+'</p>'+
@@ -1046,6 +1048,7 @@ function bagPage() {
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
     ${shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
+    ${checkoutQuote.tariff?'<small>'+t('Tariff','عرض السعر')+' · <bdi>'+html(checkoutQuote.tariff.reference)+'</bdi> · '+t('Valid through','صالح حتى')+' <bdi>'+html(checkoutQuote.tariff.validThrough)+'</bdi></small>':''}
     <p><b>${(hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
     <p>${(hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
     <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
@@ -2370,7 +2373,7 @@ main.addEventListener('submit', event => {
         if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
         write('momty-request-id',requestId);
-        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees});
+        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId});
         bag=[];
         saveBag();
         location.assign(tourPath(withLang('/orders')));

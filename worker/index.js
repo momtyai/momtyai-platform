@@ -1,6 +1,6 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { syria, catalogFilters, listingReview, joudTariff, joudTariffState, joudDestination, joudEstimate } from '../public/market.js';
+import { syria, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
 const categories = ["newborn","feeding","bath","clothing","diapering","nursery","travel","car_seats","toys","safety","maternity"];
@@ -258,34 +258,83 @@ const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode
 const checkoutPaused = env => env.VERCEL_ENV === 'production';
 const shipmentTracking=env=>deliveryOperations(env)||checkoutPaused(env);
 
+// Flat rates belong only to explicitly isolated simulations, not live commerce.
+const legacyPilotRates=env=>env.VERCEL_ENV!=='production'&&(typeof env.MOMTY_DEMO_CARRIER==='function'||env.MOMTY_HOSTED_PILOT==='1');
+function canonicalAddress(address) {
+  const destination=joudDestination(address.governorate,address.city);
+  return destination?{...address,city:destination.area}:address;
+}
+async function sharedJoudQuote(db,items,destination,at=Date.now()) {
+  const vendors=new Map();
+  let subtotal=0;
+  const tariff={reference:joudTariff.reference,validThrough:joudTariff.validThrough,
+    expiresAt:new Date(joudTariffExpiresAt()).toISOString(),status:joudTariffState(at)};
+  for (const {product,quantity,price} of items) {
+    subtotal+=quantity*price;
+    if(vendors.has(product.seller_id))continue;
+    const row=await statement(db,`SELECT ${linkProjection} ${linkJoin} WHERE s.id=?`,product.seller_id).first();
+    let contact;
+    try{contact=JSON.parse(row?.seller_contact||'{}');}catch{contact=null;}
+    const estimate=joudEstimate(contact,destination,at);
+    const origin=contact&&joudDestination(contact.governorate,contact.city);
+    const link=row?await linkView(row):null;
+    const verified=Boolean(estimate.delivery!==null&&origin&&link?.eligible&&
+      ['verified','operational_approved'].includes(link.state)&&link.sender_id&&row.seller_contact===product.seller_contact);
+    const reason=estimate.reason||(verified?null:'pickup_verification_pending');
+    vendors.set(product.seller_id,{seller:product.seller,delivery:estimate.delivery,reason,
+      verified,zone:estimate.zone??null,origin:origin?{governorate:contact.governorate,area:origin.area}:null,
+      row,link});
+  }
+  const routes=[...vendors.entries()].sort(([a],[b])=>a.localeCompare(b));
+  const complete=routes.every(([,route])=>route.delivery!==null);
+  const verified=complete&&routes.every(([,route])=>route.verified);
+  const delivery=complete?routes.reduce((sum,[,route])=>sum+route.delivery,0):null;
+  const publicShipments=[...vendors.values()].map(({seller,delivery,reason,verified,zone})=>({seller,delivery,reason,verified,zone}));
+  // Deterministic review token: binds current tariff, canonical destination, seller
+  // pickup verification revision, price and quantity, but exposes no private address/ID.
+  const snapshot=verified?await digest(JSON.stringify([tariff.reference,tariff.expiresAt,destination.code,destination.area,
+    routes.map(([id,r])=>[id,r.origin,r.link.hash,r.link.revision,r.delivery]),
+    items.map(({id,variant,quantity,price})=>[id,variant,quantity,price]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  ])):null;
+  return {subtotal,delivery,total:complete?subtotal+delivery:null,currency:'SYP',shipments:publicShipments,
+    tariff,quoteId:snapshot,verified,checkoutAvailable:false,routes:vendors,destination};
+}
+
 async function orderQuote(db,env,data) {
   if (checkoutPaused(env)) fail(409,'checkout_paused');
   const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
-  if (!Array.isArray(data.items) || !data.items.length || data.items.length>20) fail(400,'invalid_fields');
-  const address=deliveryAddress(data.address);
+  let address=deliveryAddress(data.address);
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
   const vendors = new Map(), items = [];
-  let rate=0;
+  const products=await quoteProducts(db,data.items);
+  let rate=0,joud=null;
   if (mode==='cod') {
     if (!address.name) fail(400,'invalid_fields');
-    const column=deliveryRateColumns.get(address.governorate);
-    if (!column) fail(409,'outside_delivery_area');
-    const saved=await statement(db,'SELECT '+column+' AS rate FROM marketplace_settings WHERE id=1').first();
-    if (saved?.rate==null) fail(409,'delivery_quote_unavailable');
-    rate=saved.rate*100;
+    if(legacyPilotRates(env)) {
+      const column=deliveryRateColumns.get(address.governorate);
+      if (!column) fail(409,'outside_delivery_area');
+      const saved=await statement(db,'SELECT '+column+' AS rate FROM marketplace_settings WHERE id=1').first();
+      if (saved?.rate==null) fail(409,'delivery_quote_unavailable');
+      rate=saved.rate*100;
+    } else {
+      address=canonicalAddress(address);
+      const destination=joudDestination(address.governorate,address.city);
+      joud=await sharedJoudQuote(db,products,destination);
+      if(!joud.verified)fail(409,'delivery_quote_unavailable');
+    }
   } else if (mode==='test' && /^\d{1,7}$/.test(env.MOMTY_PILOT_SHIPPING_SYP || '')) {
     rate=Number(env.MOMTY_PILOT_SHIPPING_SYP)*100;
   }
   let subtotal=0, delivery=0;
-  for (const {product,id,variant,quantity,price} of await quoteProducts(db,data.items)) {
-    const deliveryFee=vendors.has(product.seller_id)?0:rate;
+  for (const {product,id,variant,quantity,price} of products) {
+    const deliveryFee=vendors.has(product.seller_id)?0:joud?joud.routes.get(product.seller_id).delivery:rate;
     if (!vendors.has(product.seller_id)) vendors.set(product.seller_id,{seller:product.seller,delivery:deliveryFee});
     subtotal+=price*quantity;
     delivery+=deliveryFee;
     items.push({product,id,variant,quantity,price,deliveryFee});
   }
   const fees=mode==='cod'?shipmentFees([...vendors].map(([seller_id,shipment])=>({seller_id,delivery_fee:shipment.delivery}))):undefined;
-  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees};
+  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees,joud};
 }
 
 async function quoteProducts(db,requested) {
@@ -318,21 +367,8 @@ async function deliveryEstimate(db,data) {
   if (!data.destination || typeof data.destination.governorate!=='string' ||
       typeof data.destination.area!=='string' || data.destination.area.length>100) fail(400,'invalid_fields');
   const destination=joudDestination(data.destination.governorate,data.destination.area);
-  const at=Date.now();
-  const vendors=new Map();
-  let subtotal=0;
-  for (const {product,quantity,price} of await quoteProducts(db,data.items)) {
-    subtotal+=quantity*price;
-    if (vendors.has(product.seller_id)) continue;
-    let contact;
-    try { contact=JSON.parse(product.seller_contact||'{}'); } catch { contact=null; }
-    vendors.set(product.seller_id,{seller:product.seller,...joudEstimate(contact,destination,at)});
-  }
-  const shipments=[...vendors.values()];
-  const complete=shipments.every(shipment=>shipment.delivery!==null);
-  const delivery=complete?shipments.reduce((sum,shipment)=>sum+shipment.delivery,0):null;
-  return {subtotal,delivery,total:complete?subtotal+delivery:null,currency:'SYP',shipments,
-    tariff:{reference:joudTariff.reference,validThrough:joudTariff.validThrough,status:joudTariffState(at)},checkoutAvailable:false};
+  const {routes,destination:canonical,...result}=await sharedJoudQuote(db,await quoteProducts(db,data.items),destination);
+  return result;
 }
 
 function shipmentFees(items) {
@@ -349,7 +385,11 @@ async function matchesExistingOrder(db,user,data,address) {
   if (order.buyer_id!==user.id || !Array.isArray(data.items) || data.items.length>20) fail(409,'checkout_conflict');
   const saved=await rows(db,'SELECT product_id AS id,variant_id AS variant,quantity,unit_price AS price,seller_id,delivery_fee FROM order_items WHERE order_id=?',data.id);
   const itemKeys=items=>items.map(item=>JSON.stringify([item?.id,item?.variant||null,item?.quantity,item?.price])).sort();
-  if (order.shipping_address!==JSON.stringify(address)||order.payment_mode!==data.mode||
+  const tariffRows=await rows(db,`SELECT a.note FROM marketplace_audit a JOIN shipments sh ON sh.id=a.target
+    WHERE sh.order_id=? AND a.kind='shipment_tariff'`,data.id);
+  const savedQuote=tariffRows.length?JSON.parse(tariffRows[0].note).quoteId:null;
+  if ((savedQuote!==null&&savedQuote!==data.quoteId)||(savedQuote===null&&data.quoteId!=null)||
+      order.shipping_address!==JSON.stringify(savedQuote?canonicalAddress(address):address)||order.payment_mode!==data.mode||
       saved.reduce((sum,item)=>sum+item.delivery_fee,0)!==data.delivery||
       (data.mode==='cod'&&JSON.stringify(shipmentFees(saved))!==JSON.stringify(data.fees))||
       JSON.stringify(itemKeys(saved))!==JSON.stringify(itemKeys(data.items))) fail(409,'checkout_conflict');
@@ -361,10 +401,10 @@ async function placeOrder(db, env, user, data) {
   const address=deliveryAddress(data.address);
   if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
   const quote=await orderQuote(db,env,data);
-  if (data.delivery!==quote.delivery || data.mode!==quote.mode ||
+  if ((quote.joud&&data.quoteId!==quote.joud.quoteId)||data.delivery!==quote.delivery || data.mode!==quote.mode ||
       (quote.mode==='cod'&&JSON.stringify(quote.fees)!==JSON.stringify(data.fees))) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
-    VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(address),quote.mode)];
+    VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(quote.address),quote.mode)];
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
       unit_price,commission_bps,variant_id,variant_label,fulfillment,delivery_fee,purchased_photo,campaign_id)
@@ -379,17 +419,39 @@ async function placeOrder(db, env, user, data) {
     }
     for (const [sellerId,delivery] of quote.fees) {
       const shipmentId=crypto.randomUUID();
-      transactions.push(statement(db,'INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery) VALUES(?,?,?,?,?)',
+      if(quote.joud) {
+        const route=quote.joud.routes.get(sellerId), row=route.row, link=route.link;
+        // Verify the same link/pickup snapshot inside the order transaction. A
+        // no-match cannot create its required shipment event (FK), rolling back.
+        transactions.push(statement(db,`INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery)
+          SELECT ?,?,s.id,?,? FROM sellers s JOIN seller_delivery_links l ON l.seller_id=s.id
+          WHERE s.id=? AND s.state='approved' AND s.name=? AND s.seller_contact=? AND l.revision=? AND l.scope_hash=?
+          AND l.state IN ('verified','operational_approved')
+          AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)=?
+          AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NULL AND a.withdrawn_at IS NULL)=?
+          AND (SELECT COUNT(*) FROM seller_agreements a WHERE a.seller_id=s.id)=?
+          AND (SELECT COUNT(*) FROM marketplace_audit a WHERE a.target=s.id AND a.kind IN ('seller','seller_delivery_profile'))=?`,
+          shipmentId,data.id,subtotals.get(sellerId),delivery,sellerId,row.name,row.seller_contact,link.revision,link.hash,
+          row.signed,row.pending,row.agreements,row.profile_revision));
+        const accepted={quoteId:quote.joud.quoteId,tariff:quote.joud.tariff,origin:route.origin,
+          destination:{governorate:quote.address.governorate,area:quote.joud.destination.area,zone:quote.joud.destination.code},
+          delivery,linkRevision:link.revision,senderId:link.sender_id,maxBoxCm:joudTariff.maxBoxCm};
+        transactions.push(statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+          SELECT ?,?,id,'shipment_tariff','accepted',? FROM shipments WHERE id=?`,
+          'shipment-tariff:'+shipmentId,user.email,JSON.stringify(accepted),shipmentId));
+      } else transactions.push(statement(db,'INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery) VALUES(?,?,?,?,?)',
         shipmentId,data.id,sellerId,subtotals.get(sellerId),delivery));
       transactions.push(statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor)
         VALUES(?,?,'pending',0,'buyer',?)`,crypto.randomUUID(),shipmentId,user.email));
     }
   }
+  if(quote.joud&&joudTariffState()!=='current')fail(409,'quote_changed');
   try {
     await db.batch(transactions);
   } catch (error) {
     if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
     if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
+    if(quote.joud&&(error.code==='23503'||String(error).includes('FOREIGN KEY constraint failed')))fail(409,'quote_changed');
     throw error;
   }
   return json({id:data.id},201);
@@ -1461,8 +1523,8 @@ async function api(request, env, path) {
 
   if (method === 'POST' && path === '/api/checkout/delivery-estimate') return json(await deliveryEstimate(db,data));
   if (method === 'POST' && path === '/api/checkout/quote') {
-    const {mode,subtotal,delivery,total,shipments,fees} = await orderQuote(db,env,data);
-    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees});
+    const {mode,subtotal,delivery,total,shipments,fees,joud} = await orderQuote(db,env,data);
+    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees,...(joud?{quoteId:joud.quoteId,tariff:joud.tariff}: {})});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerShipment=shipmentTracking(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);
