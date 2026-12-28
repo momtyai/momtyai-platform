@@ -882,6 +882,9 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   const sellerPath='seller/shipments/'+shipment.id;
   const receiptPath=staffPath+'/remittances';
   const receipt={reference:'BANK-LOCAL-1',amount:60000,confirmed:true};
+  const registerReceipt=(reference,amount)=>request('admin/carrier-receipts','POST',admin,{reference,amount,received_on:'2026-01-01',confirmed:true});
+  assert.equal((await registerReceipt(receipt.reference,128001))[0],201);
+  assert.equal((await registerReceipt('Before collection',1))[0],201);
   assert.equal((await request(receiptPath,'POST',admin,receipt))[0],409);
   assert.equal((await request(sellerPath,'PATCH',other,{state:'ready'}))[0],404);
   assert.equal((await request(sellerPath,'PATCH',seller,{state:'delivered'}))[0],403);
@@ -1180,6 +1183,8 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal(partialFinance.totals.cashRemitted,60000);
   assert.equal(partialFinance.totals.cashAwaitingRemittance,68000);
   assert.equal(partialFinance.totals.sellerNet,sellerFinance.totals.sellerNet);
+  for(const reference of ['BANK-LOCAL-2','BANK-LOCAL-3'])assert.equal((await registerReceipt(reference,50000))[0],201);
+  assert.equal((await registerReceipt('BANK-LOCAL-4',18000))[0],201);
   const race=await Promise.all(['BANK-LOCAL-2','BANK-LOCAL-3'].map(reference=>
     request(receiptPath,'POST',admin,{reference,amount:50000,confirmed:true})));
   assert.deepEqual(race.map(([status])=>status).sort(),[201,409]);
@@ -1191,6 +1196,9 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.ok(receipts.every(row=>row.recorded_by===admin[1]));
   await assert.rejects(async()=>runtime.DB.prepare('UPDATE carrier_remittances SET amount=1 WHERE shipment_id=?').bind(shipment.id).run(),/carrier_remittance_immutable/);
   await assert.rejects(async()=>runtime.DB.prepare('DELETE FROM carrier_remittances WHERE shipment_id=?').bind(shipment.id).run(),/carrier_remittance_immutable/);
+  await assert.rejects(async()=>runtime.DB.prepare('UPDATE carrier_cash_receipts SET amount=1 WHERE reference=?').bind(receipt.reference).run(),/carrier_receipt_immutable|check constraint/);
+  await assert.rejects(async()=>runtime.DB.prepare('DELETE FROM carrier_cash_receipts WHERE reference=?').bind(receipt.reference).run(),/carrier_receipt_immutable/);
+  await assert.rejects(async()=>runtime.DB.prepare('UPDATE carrier_cash_receipts SET allocated=0 WHERE reference=?').bind(receipt.reference).run(),/carrier_receipt_balance_invalid/);
   const [,remittedFinance]=await request('seller/finance','GET',seller);
   const [,remittedAdmin]=await request('admin/finance','GET',admin);
   assert.equal(remittedFinance.totals.cashRemitted,128000);
@@ -1302,6 +1310,40 @@ test('fictional pre-launch catalog: ten moderated listings, two signed sellers, 
   assert.equal(rehearsal.returnFee,pilotSettings.returnFee*100);
   assert.equal((await request('seller/finance','GET',buyer))[0],403);
   assert.equal((await call('staff','admin/readiness','GET')).counts.buyable_products,10);
+  // The same independently confirmed receipt can fund multiple shipments, but never exceed its actual total.
+  const shipmentA=(await call('seller-a','seller/shipments','GET'))[0];
+  const shipmentB=(await call('seller-b','seller/shipments','GET'))[0];
+  const aPath='admin/shipments/'+shipmentA.id+'/remittances', bPath='admin/shipments/'+shipmentB.id+'/remittances';
+  const register={reference:'PILOT-R-01',amount:100000,received_on:'2026-12-01',confirmed:true};
+  const allocate=(path,reference,amount)=>request(path,'POST',admin,{reference,amount,confirmed:true});
+  assert.deepEqual(await allocate(aPath,register.reference,60000),[409,{error:'carrier_receipt_required'}]);
+  assert.equal((await request('admin/carrier-receipts','GET',seller))[0],403);
+  assert.equal((await request('admin/carrier-receipts','POST',seller,register))[0],403);
+  assert.equal((await request('admin/carrier-receipts','POST',admin,{...register,confirmed:false}))[0],400);
+  assert.equal((await request('admin/carrier-receipts','POST',admin,{...register,received_on:'2026-02-30'}))[0],400);
+  const registered=await request('admin/carrier-receipts','POST',admin,register);
+  assert.equal(registered[0],201);assert.equal(registered[1].receipt.remaining,100000);
+  assert.equal((await request('admin/carrier-receipts','POST',admin,register))[0],200);
+  assert.deepEqual(await request('admin/carrier-receipts','POST',admin,{...register,amount:100001}),[409,{error:'carrier_receipt_conflict'}]);
+  assert.deepEqual(await request('admin/carrier-receipts','POST',admin,{...register,received_on:'2026-12-02'}),[409,{error:'carrier_receipt_conflict'}]);
+  assert.equal((await allocate(aPath,register.reference,60000))[0],201);
+  assert.deepEqual(await allocate(bPath,register.reference,50000),[409,{error:'carrier_receipt_exhausted'}]);
+  assert.equal((await allocate(bPath,register.reference,40000))[0],201);
+  assert.equal((await allocate(aPath,register.reference,60000))[0],200);
+  assert.equal((await allocate(bPath,register.reference,40000))[0],200);
+  let balances=(await call('staff','admin/carrier-receipts','GET'));
+  assert.equal(balances[0].amount,100000);assert.equal(balances[0].allocated,100000);assert.equal(balances[0].remaining,0);
+  assert.equal((await call('staff',aPath,'GET')).reduce((sum,row)=>sum+row.amount,0),60000);
+  assert.equal((await call('staff',bPath,'GET')).reduce((sum,row)=>sum+row.amount,0),40000);
+  // Race different shipments for a second receipt, then allocate the exact remaining balance to the loser.
+  const raceReceipt={...register,reference:'PILOT-R-02'};
+  assert.equal((await request('admin/carrier-receipts','POST',admin,raceReceipt))[0],201);
+  const competition=await Promise.all([aPath,bPath].map(path=>allocate(path,raceReceipt.reference,60000)));
+  assert.deepEqual(competition.map(row=>row[0]).sort(),[201,409]);
+  const loser=competition[0][0]===409?aPath:bPath;
+  assert.equal((await allocate(loser,raceReceipt.reference,40000))[0],201);
+  balances=(await call('staff','admin/carrier-receipts','GET'));
+  assert.ok(balances.every(row=>row.allocated===row.amount&&row.remaining===0));
 });
 
 test('shop privacy, signature notices, campaign inventory and historical order prices',async()=>{

@@ -1,0 +1,16 @@
+# Momty soft-launch missions — 28 December 2026
+
+Owner decision: no public or invited real checkout until the operational launch gate is approved. Keep existing `main`, deploy only tested increments; preserve the current design. Separate test evidence, real business evidence and actual funds. Never invent merchant inventory, partnerships, provider responses or payment receipts.
+
+| Mission | State | Acceptance / next action |
+| --- | --- | --- |
+| M-SL01 — Real catalog and shops | On hold — founder/team | Omar will discuss actual merchants and products with partners. At least two real approved shops, active signed agreements, accurate listings, physical stock and real photos; remove sanctioned test inventory before invitations. No seller recruitment, inventory fabrication or production moderation while on hold. |
+| M-SL02 — Joud commercial and pickup readiness | Awaiting Gabi/Tony/Anas meeting, 28 Dec 15:00 Istanbul | Written pricing workbook and validity, per-origin coverage and pickup attestation, box sizes, service/cancel/returns terms, COD remittance, privacy and partner contract. Explicit operator and founder approval. No automatic activation on seller approval. |
+| M-SL03 — Carrier operations | Pending provider contract | One approved shipment with exact per-shop pickup/link and agreed amount; idempotent booking, verified statuses, timeout reconciliation, cancellation and return transport. Do not dispatch on ambiguous status or use simulation as proof. |
+| M-SL04 — Finance and reconciliation | In progress | **A:** independently register actual carrier receipt total, then allocate across delivered, confirmed-COD shipments. Atomic cross-shipment receipt cap as well as per-shipment cap; immutable receipt and allocations, no duplicate allocations. **B:** reconcile real carrier remittance, verified refunds, weekly seller statements/payment receipts and settlement rules after commercial agreement. No actual cash, refund or payout is authorized by this work. |
+| M-SL05 — Operational safety, privacy, support and device QA | Pending | Dedicated public support channel, reviewed terms and privacy, admin security and role isolation, protected backup/restore, mobile and email login/recovery, monitoring. |
+| M-SL06 — Supervised soft launch | Blocked on M-SL01–05 | Founder + carrier authorization, one genuine purchase through fulfillment and final cash reconciliation, then 5–10 invited customers with capped daily processing and staffed support. Global safety gate stays closed until sign-off. |
+
+## M-SL04A acceptance scenario (fictional only)
+
+Register a verifiable receipt of 1,000 SYP, then allocate 600 SYP to one delivered shipment. A proposed 500 SYP allocation to a second delivered shipment must fail; 400 SYP must pass. Receipt show total 1,000, allocated 1,000 and remaining 0. Exact replays do not move money. Races across different shipments must not breach either total. Unknown receipts, invalid dates, unauthorized users, conflicting amounts and historical references without a known total fail closed. Pre-existing allocation records remain untouched and must be resolved independently instead of inventing a receipt total. No live payout or carrier operation.

@@ -971,6 +971,27 @@ async function recordCollection(db,user,id,data) {
     return json({ok:true,evidence:existing});
   fail(409,existing?'collection_conflict':'collection_unavailable');
 }
+const carrierReceiptColumns = `reference,amount,allocated,amount-allocated AS remaining,
+  CAST(received_on AS TEXT) AS received_on,recorded_by,created_at`;
+async function recordCarrierCashReceipt(db,user,data) {
+  const reference=text(data.reference,3,120),amount=integer(data.amount,1,Number.MAX_SAFE_INTEGER);
+  const receivedOn=text(data.received_on,10,10);
+  const today=new Intl.DateTimeFormat('en-CA',{dateStyle:'short',timeZone:'Asia/Damascus'}).format(new Date());
+  const receivedAt=Date.parse(receivedOn+'T00:00:00Z');
+  if(data.confirmed!==true||!/^\d{4}-\d{2}-\d{2}$/.test(receivedOn)||!Number.isFinite(receivedAt)||
+    new Date(receivedAt).toISOString().slice(0,10)!==receivedOn||receivedOn<'0001-01-01'||receivedOn>today) fail(400,'invalid_fields');
+  let inserted;
+  try {
+    inserted=await statement(db,`INSERT INTO carrier_cash_receipts(reference,amount,received_on,recorded_by)
+      VALUES(?,?,?,?) ON CONFLICT(reference) DO NOTHING`,reference,amount,receivedOn,user.email).run();
+  } catch(error) {
+    if(error.message.includes('carrier_receipt_legacy_reference'))fail(409,'carrier_receipt_legacy_reference');
+    throw error;
+  }
+  const receipt=await statement(db,`SELECT ${carrierReceiptColumns} FROM carrier_cash_receipts WHERE reference=?`,reference).first();
+  if(!receipt||receipt.amount!==amount||receipt.received_on!==receivedOn)fail(409,'carrier_receipt_conflict');
+  return json({ok:true,receipt},inserted.meta.changes?201:200);
+}
 async function recordCarrierRemittance(db, user, shipmentId, data) {
   const reference=text(data.reference,3,120);
   const amount=integer(data.amount,1,Number.MAX_SAFE_INTEGER);
@@ -982,6 +1003,8 @@ async function recordCarrierRemittance(db, user, shipmentId, data) {
     if (inserted.meta.changes) return json({ok:true},201);
   } catch (error) {
     if (error.message.includes('carrier_remittance_outside_collection')) fail(409,'carrier_remittance_outside_collection');
+    if (error.message.includes('carrier_receipt_required')) fail(409,'carrier_receipt_required');
+    if (error.message.includes('carrier_receipt_exhausted')) fail(409,'carrier_receipt_exhausted');
     throw error;
   }
   const match=await statement(db,'SELECT amount FROM carrier_remittances WHERE shipment_id=? AND reference=?',shipmentId,reference).first();
@@ -1358,6 +1381,13 @@ async function api(request, env, path) {
           rate(data.damascus),rate(data.rif)).run();
         return json({ok:true});
       }
+    }
+    if (path==='/api/admin/carrier-receipts' && shipmentTracking(env)) {
+      if(method==='GET')return json(await rows(db,`SELECT ${carrierReceiptColumns} FROM carrier_cash_receipts
+        ORDER BY CASE WHEN allocated<amount THEN 0 ELSE 1 END,received_on DESC,reference LIMIT 100`));
+      if(method==='POST'&&deliveryOperations(env))return recordCarrierCashReceipt(db,user,data);
+      if(method==='POST')fail(403,'forbidden');
+      fail(405,'method_not_allowed');
     }
     if (shipmentTracking(env) && path==='/api/admin/shipments' && method==='GET') {
       return json({shipments:await shipmentList(db,request,'admin',user),demo:Boolean(env.MOMTY_DEMO_CARRIER)});

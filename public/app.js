@@ -227,6 +227,10 @@ function errorText(code) {
     shipment_changed:['The shipment changed. Reload its status and try again.','تغيّرت حالة الشحنة. حدّث الصفحة وراجع حالتها.'],
     carrier_remittance_outside_collection:['Enter an amount within the unremitted collection for this delivered shipment.','أدخل مبلغًا ضمن المتبقي من تحصيل هذه الشحنة المسلّمة.'],
     remittance_reference_conflict:['This receipt reference already has a different amount for this shipment.','مرجع الإيصال هذا مسجّل بمبلغ مختلف لهذه الشحنة.'],
+    carrier_receipt_required:['Register the actual carrier receipt before allocating it.','سجّل إيصال شركة التوصيل الفعلي قبل تخصيصه للشحنات.'],
+    carrier_receipt_exhausted:['This allocation exceeds the unallocated carrier receipt balance.','يتجاوز التخصيص الرصيد المتبقي من الإيصال.'],
+    carrier_receipt_conflict:['This receipt already has a different confirmed total or date.','تم تسجيل الإيصال سابقاً بمجموع أو تاريخ مختلف.'],
+    carrier_receipt_legacy_reference:['This reference has historical allocations. Finance must reconcile them separately before using it again.','لهذا المرجع تخصيصات قديمة. يجب على المالية مطابقتها بشكل منفصل قبل إعادة استخدامه.'],
     payout_outside_remittance:['The allocated payout exceeds confirmed remittance for this delivered shipment.','يتجاوز المبلغ المخصّص للدفع التحويل المؤكد لهذه الشحنة المسلّمة.'],
     payout_reference_conflict:['This payout reference already has a different amount or date for this shipment.','مرجع الدفعة هذا مسجّل بمبلغ أو تاريخ مختلف لهذه الشحنة.'],
     delivery_quote_unavailable:['Delivery pricing is unavailable for this address and bag.','أجرة التوصيل غير متاحة لهذا العنوان والمنتجات الموجودة بالسلة.'],
@@ -1551,24 +1555,37 @@ const sellerShipmentCard=shipment=>`<li><div><strong>#${html(shipment.order_id.s
   ${shipment.cancellation_requested_at&&!['cancelled','returned','delivered'].includes(shipment.status)
     ?'<small>'+shipmentLabel('cancellation_requested')+'</small>':''}</li>`;
 
-function carrierRemittancePanel(shipment,receipts) {
+function carrierRemittancePanel(shipment,receipts,carrierReceipts) {
   const received=receipts.reduce((sum,receipt)=>sum+receipt.amount,0);
   const remaining=Math.max(0,(shipment.collected??0)-received);
-  const form=remaining>0&&me.deliveryOperations?`<form data-form="carrier-remittance" data-id="${html(shipment.id)}">
-    <label class="field">${t('Amount received for this shipment (SYP)','المبلغ المستلم لهذه الشحنة (ل.س)')}
+  const available=carrierReceipts.filter(receipt=>receipt.remaining>0);
+  const canRecord=remaining>0&&me.deliveryOperations;
+  const register=canRecord?`<details><summary>${t('Register a new carrier receipt','سجّل إيصال استلام جديد من شركة التوصيل')}</summary>
+    <form data-form="carrier-cash-receipt">
+      <p>${t('Enter the total Momty actually received, not the amount for this shipment.','أدخل إجمالي المبلغ الذي استلمته مومتي فعلياً، وليس مبلغ هذه الشحنة وحدها.')}</p>
+      <label class="field">${t('Carrier receipt reference','مرجع إيصال شركة التوصيل')}<input name="reference" minlength="3" maxlength="120" required></label>
+      <label class="field">${t('Full receipt total (SYP)','إجمالي الإيصال (ل.س)')}<input name="amount" type="number" min=".01" step=".01" required></label>
+      <label class="field">${t('Received date','تاريخ الاستلام')}<input name="received_on" type="date" required></label>
+      <label class="check"><input name="confirmed" type="checkbox" value="yes" required>${t('I checked the external receipt and confirmed the full amount received by Momty.','تحقّقت من الإيصال الخارجي وأكّدت إجمالي المبلغ الذي استلمته مومتي.')}</label>
+      <button class="btn small">${t('Record receipt total','سجّل إجمالي الإيصال')}</button>
+    </form></details>`:'';
+  const form=canRecord&&available.length?`<form data-form="carrier-remittance" data-id="${html(shipment.id)}">
+    <label class="field">${t('Registered carrier receipt','إيصال شركة التوصيل المسجّل')}
+      <select name="reference" required><option value="">${t('Select receipt','اختر إيصالاً')}</option>${available.map(receipt=>`<option value="${html(receipt.reference)}">${html(receipt.reference)} · ${t('Remaining','المتبقي')}: ${money(receipt.remaining)}</option>`).join('')}</select></label>
+    <label class="field">${t('Amount allocated to this shipment (SYP)','المبلغ المخصّص لهذه الشحنة (ل.س)')}
       <input name="amount" type="number" min=".01" max="${remaining/100}" step=".01" required></label>
-    <label class="field">${t('Carrier receipt reference','مرجع إيصال شركة التوصيل')}
-      <input name="reference" minlength="3" maxlength="120" required></label>
     <label class="check"><input name="confirmed" type="checkbox" value="yes" required>
-      ${t('I verified that Momty received this amount.','تحقّقت من أن مومتي استلمت هذا المبلغ.')}</label>
-    <button class="btn small">${t('Record remittance','سجّل التحويل')}</button>
-  </form>`:'';
+      ${t('I verified this allocation against the registered receipt.','تحقّقت من تخصيص المبلغ ومطابقته مع الإيصال المسجّل.')}</label>
+    <button class="btn small">${t('Record allocation','سجّل التخصيص')}</button>
+  </form>`:canRecord?`<p class="notice">${t('Register a confirmed receipt with an available balance first.','سجّل أولاً إيصالاً مؤكداً برصيد متاح.')}</p>`:'';
   return `<section><h3>${t('Carrier remittance','تحويلات شركة التوصيل')}</h3>
-    <p>${t('Confirmed received','المبلغ المستلم المؤكد')} · ${money(received)}</p>
+    <p>${t('Confirmed allocated to this shipment','المبلغ المؤكد المخصّص لهذه الشحنة')} · ${money(received)}</p>
     ${shipment.collected!=null?`<p>${t('Collection awaiting remittance','التحصيل بانتظار التحويل')} · ${money(remaining)}</p>`:''}
     ${receipts.length?list(receipts.map(receipt=>`<li><div><strong dir="auto">${html(receipt.reference)}</strong>
       <small>${html(orderDate(receipt.created_at))} · ${html(receipt.recorded_by)}</small></div><bdi>${money(receipt.amount)}</bdi></li>`)):''}
-    ${form}</section>`;
+    <h4>${t('Registered receipt balances','أرصدة الإيصالات المسجّلة')}</h4>
+    ${carrierReceipts.length?list(carrierReceipts.map(receipt=>`<li><div><strong dir="auto">${html(receipt.reference)}</strong><small><bdi>${html(receipt.received_on)}</bdi> · ${t('Total','الإجمالي')} ${money(receipt.amount)} · ${t('Allocated','المخصّص')} ${money(receipt.allocated)}</small></div><bdi>${t('Remaining','المتبقي')} ${money(receipt.remaining)}</bdi></li>`)):''}
+    ${register}${form}</section>`;
 }
 
 function sellerPayoutPanel(shipment,remittances,payouts) {
@@ -1618,12 +1635,13 @@ async function shipmentAdminPage() {
   const active=pageUrl.searchParams.get('shipment');
   const selected=shipments.find(shipment=>shipment.id===active);
   const canReadRemittances=selected?.status==='delivered'&&!tour&&!deliveryDemo;
-  const [events,items,receipts,payouts,collection]=selected?await Promise.all([
+  const [events,items,receipts,payouts,collection,carrierReceipts]=selected?await Promise.all([
     api('admin/shipments/'+active+'/events'),api('admin/shipments/'+active+'/items'),
     canReadRemittances?api('admin/shipments/'+active+'/remittances'):[],
     canReadRemittances?api('admin/shipments/'+active+'/payouts'):[],
-    canReadRemittances?api('admin/shipments/'+active+'/collection'):null
-  ]):[[],[],[],[],null];
+    canReadRemittances?api('admin/shipments/'+active+'/collection'):null,
+    canReadRemittances?api('admin/carrier-receipts'):[]
+  ]):[[],[],[],[],null,[]];
   const filters=`<form method="get" action="/admin" class="fields"><input type="hidden" name="tab" value="shipments">
     <input type="hidden" name="lang" value="${lang}">
     <label>${t('Order reference','رقم الطلب')}<input name="ref" maxlength="37" value="${html(ref)}"></label>
@@ -1651,7 +1669,7 @@ async function shipmentAdminPage() {
         list(items.map(item=>`<li>${orderItemHeading(item)}<b>${money(item.quantity*item.unit_price)}</b></li>`))+
         `<h3>${t('Shipment timeline','سجل حركة الشحنة')}</h3>`+list(events.map(event=>`<li><div><strong>${shipmentLabel(event.status)}</strong>
         <small>${html(orderDate(event.created_at))} · ${html(event.source==='joud_demo'?'Joud demo':event.actor)}</small>
-        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?collectionPanel(shipment,collection?.evidence)+(shipment.collected!=null?carrierRemittancePanel(shipment,receipts)+sellerPayoutPanel(shipment,receipts,payouts):''):''):button(
+        ${event.note?'<small>'+html(event.note)+'</small>':''}</div></li>`))+(canReadRemittances?collectionPanel(shipment,collection?.evidence)+(shipment.collected!=null?carrierRemittancePanel(shipment,receipts,carrierReceipts)+sellerPayoutPanel(shipment,receipts,payouts):''):''):button(
           t('Shipment details','تفاصيل الشحنة'),tabLink('/admin','shipments')+'&'+query.toString()+'&shipment='+shipment.id);
       const manual=me.deliveryOperations&&available.length?`<details><summary>${t('Record a manual update','سجّل تحديث يدوي')}</summary>
         <form data-form="shipment-update" data-id="${shipment.id}">
@@ -2542,6 +2560,9 @@ main.addEventListener('submit', event => {
           damascus:fields.damascus===''?null:Number(fields.damascus),
           rif:fields.rif===''?null:Number(fields.rif)
         });
+        break;
+      case 'carrier-cash-receipt':
+        await api('admin/carrier-receipts','POST',{reference:fields.reference,amount:Math.round(Number(fields.amount)*100),received_on:fields.received_on,confirmed:fields.confirmed==='yes'});
         break;
       case 'carrier-remittance':
         await api('admin/shipments/'+form.dataset.id+'/remittances','POST',{
