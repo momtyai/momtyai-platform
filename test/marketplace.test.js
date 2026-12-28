@@ -1006,6 +1006,10 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   const returnedItem=delivered.find(line=>line.product_id===items[0].id);
   const returnPath='orders/'+returnedItem.id;
   const returnAdmin='admin/orders/'+returnedItem.id;
+  const transportPath=returnAdmin+'/return-transport';
+  const returnTimelinePath='order-items/'+returnedItem.id+'/return-transport';
+  const arrangement={state:'pickup_scheduled',tracking:'LOCAL-RETURN-1',revision:0,note:'Staff-only carrier evidence'};
+  const move=(state,revision,extra={})=>request(transportPath,'POST',admin,{state,revision,note:'Verified return movement',...extra});
   const reason='Wrong size received';
   const note='Carrier and seller receipt verified';
   assert.equal((await request(returnPath,'PATCH',other,{action:'return',reason}))[0],409);
@@ -1018,6 +1022,11 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.equal((await request('seller/orders/'+returnedItem.id,'PATCH',seller,{state:'return_approved'}))[0],409);
   assert.equal((await request(returnAdmin,'PATCH',seller,{state:'cod_return_approve',reason_code:'seller_error',note}))[0],403);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_received',fee:100,note}))[0],409);
+  assert.equal((await request(transportPath,'POST',seller,arrangement))[0],403);
+  assert.equal((await request(transportPath,'POST',admin,arrangement, 'https://foreign.test'))[0],403);
+  assert.equal((await request(transportPath,'POST',admin,arrangement))[0],409);
+  assert.equal((await request(returnTimelinePath))[0],401);
+  assert.equal((await request(returnTimelinePath,'GET',other))[0],404);
   const refund={state:'cod_return_refund',note,refund_confirmed:true,restock_quantity:1,net_refund:39000};
   assert.equal((await request(returnAdmin,'PATCH',admin,refund))[0],409);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_approve',reason_code:'seller_error',note}))[0],200);
@@ -1025,6 +1034,35 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   const [,pickupLines]=await request('orders?ref='+order.id,'GET',buyer);
   assert.equal(pickupLines.find(line=>line.id===returnedItem.id).return_progress,'pickup_approved');
   assert.equal(pickupLines.find(line=>line.id===returnedItem.id).return_reason,reason);
+  assert.deepEqual(await request(returnTimelinePath,'GET',buyer),[200,[]]);
+  assert.equal((await move('picked_up',0))[0],409);
+  assert.equal((await move('pickup_scheduled',0))[0],400);
+  const arrangements=await Promise.all([arrangement,arrangement].map(body=>request(transportPath,'POST',admin,body)));
+  assert.deepEqual(arrangements.map(([status])=>status).sort(),[200,409]);
+  assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_received',fee:100,note}))[0],409);
+  assert.equal((await move('pickup_failed',1))[0],200);
+  assert.equal((await move('picked_up',2))[0],409);
+  const [,failedItems]=await request('orders?ref='+order.id,'GET',buyer);
+  const failedReturn=failedItems.find(line=>line.id===returnedItem.id);
+  assert.equal(failedReturn.return_progress,'pickup_failed');
+  assert.equal(failedReturn.return_tracking,'LOCAL-RETURN-1');
+  assert.equal(failedReturn.return_delivery_fee,null);
+  assert.equal((await request('products/'+returnedItem.product_id))[1].stock,0);
+  assert.equal((await move('pickup_scheduled',2,{tracking:'LOCAL-RETURN-2'}))[0],200);
+  assert.equal((await move('picked_up',3))[0],200);
+  assert.equal((await move('in_transit',4))[0],200);
+  const scopedHistory=await request(returnTimelinePath,'GET',buyer);
+  assert.equal(scopedHistory[0],200);
+  assert.deepEqual(scopedHistory[1].map(({status,tracking})=>[status,tracking]),[
+    ['pickup_scheduled','LOCAL-RETURN-1'],['pickup_failed','LOCAL-RETURN-1'],
+    ['pickup_scheduled','LOCAL-RETURN-2'],['picked_up','LOCAL-RETURN-2'],['in_transit','LOCAL-RETURN-2']
+  ]);
+  assert.deepEqual(await request(returnTimelinePath,'GET',seller),scopedHistory);
+  assert.deepEqual(await request(returnTimelinePath,'GET',admin),scopedHistory);
+  assert.ok(scopedHistory[1].every(event=>Object.keys(event).sort().join(',')==='created_at,status,tracking'));
+  const [,staffAudit]=await request('admin?tab=audit','GET',admin);
+  assert.equal(staffAudit.audit.filter(event=>event.kind==='cod_return_transport'&&event.target===returnedItem.id).length,5);
+
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_received',fee:100,note}))[0],200);
   assert.equal((await request(returnAdmin,'PATCH',admin,{state:'cod_return_received',fee:100,note}))[0],409);
   assert.equal((await request(returnAdmin,'PATCH',admin,{...refund,refund_confirmed:false}))[0],400);
@@ -1036,6 +1074,8 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   const [,returnLines]=await request('orders?ref='+order.id,'GET',buyer);
   const returned=returnLines.find(line=>line.id===returnedItem.id);
   assert.equal(returned.return_progress,'approved');
+  assert.equal(returned.return_tracking,'LOCAL-RETURN-2');
+  assert.equal((await move('in_transit',5))[0],409);
   assert.equal(returned.quantity,3);
   assert.equal(returned.return_quantity,2);
   assert.equal(returned.return_restock_quantity,1);
@@ -1207,6 +1247,13 @@ test('cash-on-delivery checkout, scoped shipment timelines and independent deliv
   assert.ok(!(await getLedger('seller',other)).entries.some(entry=>entry.kind==='seller_payout'));
 
 
+
+  const rejected=delivered.find(line=>line.shipment_id===shipment.id&&line.id!==returnedItem.id);
+  const rejectedPath='admin/orders/'+rejected.id;
+  assert.equal((await request('orders/'+rejected.id,'PATCH',buyer,{action:'return',reason:'Outside return policy'}))[0],200);
+  assert.equal((await request(rejectedPath,'PATCH',admin,{state:'cod_return_reject',note:'Return is not eligible'}))[0],200);
+  assert.equal((await request(rejectedPath+'/return-transport','POST',admin,arrangement))[0],409);
+  assert.deepEqual(await request('order-items/'+rejected.id+'/return-transport','GET',buyer),[200,[]]);
 
   const returnOrder={...checkoutData([items.at(-1)]),address:recipient,mode:'cod',delivery:80000,fees:[['other',80000]]};
   assert.equal((await request('orders','POST',buyer,returnOrder))[0],201);

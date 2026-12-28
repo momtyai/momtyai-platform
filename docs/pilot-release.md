@@ -51,8 +51,12 @@ proof of business sign-off. Live Joud integration and payout approval remain exp
 blockers until provider sandbox evidence and agreed settlement procedures exist.
 
 For a delivered COD line, the buyer must provide a return reason. Staff approve
-pickup or reject the request; approval is an instruction to coordinate pickup
-manually, not a carrier booking. When the seller confirms physical receipt, staff
+pickup or reject the request. After arranging pickup externally, staff can
+record the separate return carrier reference, failed attempts, retries, pickup
+and transit. The buyer and owning seller see those updates in the order.
+For a tracked return, record pickup before confirming seller receipt. Direct
+receipt remains available when no carrier timeline was started. When the
+seller confirms physical receipt, staff
 record the actual carrier return fee in whole SYP and the receipt evidence. This
 fee is charged to that seller for every newly approved return, including change
 of mind. Previously recorded buyer-paid approvals retain the original payer for

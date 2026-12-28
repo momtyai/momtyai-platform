@@ -26,8 +26,21 @@ const returnPickup = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='retu
 const buyerPaysReturn = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-decision:' || i.id AND a.decision='pickup_change_of_mind')";
 const recordedFee = "(SELECT CAST(a.decision AS BIGINT) FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
 const returnReceived = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id='return-received:' || i.id)";
+const latestReturnTransport = column=>`(SELECT e.${column} FROM return_transport_events e
+  WHERE e.item_id=i.id ORDER BY e.revision DESC LIMIT 1)`;
+const returnTransportState = latestReturnTransport('state');
+const pendingCodReturn = `FROM order_items i JOIN orders o ON o.id=i.order_id
+  WHERE i.id=? AND o.payment_mode='cod' AND i.state='completed' AND i.fulfillment='delivered' AND i.return_state='requested'`;
+const returnTransportMoves = {
+  pickup_scheduled:['pickup_approved','pickup_failed'],
+  pickup_failed:['pickup_scheduled'],
+  picked_up:['pickup_scheduled'],
+  in_transit:['picked_up']
+};
 const returnDetails = `i.return_quantity,i.return_restock_quantity,CASE WHEN i.return_state='requested' AND ${returnReceived} THEN 'received'
-  WHEN i.return_state='requested' AND ${returnPickup} THEN 'pickup_approved' ELSE i.return_state END AS return_progress,
+  WHEN i.return_state='requested' AND ${returnPickup} THEN COALESCE(${returnTransportState},'pickup_approved') ELSE i.return_state END AS return_progress,
+  ${latestReturnTransport('tracking')} AS return_tracking,
+  COALESCE(${latestReturnTransport('revision')},0) AS return_transport_revision,
   (SELECT a.note FROM marketplace_audit a WHERE a.target=i.id AND a.kind='order' AND a.decision='return_requested'
     ORDER BY a.created_at DESC LIMIT 1) AS return_reason,
   ${buyerPaysReturn} AS buyer_pays_return,
@@ -799,8 +812,51 @@ async function orderHistory(db, request, sellerId) {
   const itemIds = items.map(item=>item.id);
   const events = !sellerId && reference && itemIds.length ? await rows(db,`SELECT target,kind,decision,created_at
     FROM marketplace_audit WHERE target IN (${itemIds.map(()=>'?').join(',')})
-      AND kind IN ('order','cancellation_support','cod_return','cod_return_received') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
+      AND kind IN ('order','cancellation_support','cod_return','cod_return_received','cod_return_transport') ORDER BY created_at DESC,id DESC LIMIT 100`,...itemIds) : [];
   return json({items,events,page,hasNext});
+}
+
+// Transport and receipt writes share the item lock so a staff receipt cannot race a pickup change.
+function lockReturnItem(db,id) {
+  const sql=db.dialect==='postgres'
+    ? 'SELECT id FROM order_items WHERE id=? FOR NO KEY UPDATE'
+    : 'UPDATE order_items SET operation_note=operation_note WHERE id=?';
+  return statement(db,sql,id);
+}
+
+async function recordReturnTransport(db,user,id,data) {
+  const state=data.state;
+  if (!Object.hasOwn(returnTransportMoves,state)) fail(400,'invalid_fields');
+  const [first,second=first]=returnTransportMoves[state];
+  const revision=integer(data.revision,0,2147483646);
+  const tracking=state==='pickup_scheduled'?text(data.tracking,2,100):null;
+  const note=text(data.note,3,300);
+  const operation=crypto.randomUUID();
+  const [,written]=await db.batch([
+    lockReturnItem(db,id),
+    statement(db,`INSERT INTO return_transport_events(id,item_id,revision,state,tracking)
+      SELECT ?,i.id,?,?,COALESCE(?,${latestReturnTransport('tracking')}) ${pendingCodReturn}
+      AND ${returnPickup} AND NOT ${returnReceived}
+      AND COALESCE(${latestReturnTransport('revision')},0)=?
+      AND COALESCE(${returnTransportState},'pickup_approved') IN (?,?)
+      ON CONFLICT(item_id,revision) DO NOTHING`,operation,revision+1,state,tracking,id,revision,first,second),
+    statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+      SELECT e.id,?,e.item_id,'cod_return_transport',e.state,? FROM return_transport_events e WHERE e.id=?`,
+      user.email,note,operation)
+  ]);
+  if (!written.meta.changes) fail(409,'return_transport_changed');
+  return json({ok:true});
+}
+
+async function returnTransportTimeline(db,user,id) {
+  const events=await rows(db,`SELECT e.state AS status,e.tracking,e.created_at
+    FROM order_items i JOIN orders o ON o.id=i.order_id
+    LEFT JOIN return_transport_events e ON e.item_id=i.id
+    WHERE i.id=? AND o.payment_mode='cod' AND i.return_state IS NOT NULL
+    AND (?=1 OR i.seller_id=? OR o.buyer_id=?) ORDER BY e.revision`,
+    id,Number(user.admin),user.id,user.id);
+  if (!events.length) fail(404,'not_found');
+  return json(events[0].status===null?[]:events);
 }
 
 async function purchasedItemPhoto(db,user,id) {
@@ -1159,6 +1215,8 @@ async function api(request, env, path) {
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if (method === 'GET' && path === '/api/me' && !user) return json(checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
+  const returnItem=path.match(/^\/api\/order-items\/([a-f0-9-]+)\/return-transport$/i)?.[1];
+  if (method==='GET' && returnItem && uuid.test(returnItem)) return returnTransportTimeline(db,user,returnItem);
   const purchasedPhoto = path.match(/^\/api\/order-items\/([a-f0-9-]+)\/photo$/i)?.[1];
   if (method==='GET' && purchasedPhoto && uuid.test(purchasedPhoto)) return purchasedItemPhoto(db,user,purchasedPhoto);
   let data;
@@ -1372,7 +1430,7 @@ async function api(request, env, path) {
           COALESCE(i.name_ar,p.name_ar) AS name_ar,i.order_id
           FROM marketplace_audit a
           LEFT JOIN products p ON a.kind='product' AND p.id=a.target
-          LEFT JOIN order_items i ON a.kind IN ('order','cod_return','cod_return_received','cancellation_support') AND i.id=a.target
+          LEFT JOIN order_items i ON a.kind IN ('order','cod_return','cod_return_received','cod_return_transport','cancellation_support') AND i.id=a.target
           LEFT JOIN sellers s ON s.id=CASE WHEN a.kind IN ('seller','seller_delivery_account','seller_delivery_profile') THEN a.target ELSE COALESCE(i.seller_id,p.seller_id) END
           ORDER BY a.created_at DESC,a.id DESC LIMIT 100`) : [],
         include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
@@ -1397,6 +1455,8 @@ async function api(request, env, path) {
       if (!result.meta.changes) fail(409,'agreement_changed');
       return json({ok:true});
     }
+    const returnTransportId=path.match(/^\/api\/admin\/orders\/([a-f0-9-]+)\/return-transport$/i)?.[1];
+    if (method==='POST' && returnTransportId && uuid.test(returnTransportId)) return recordReturnTransport(db,user,returnTransportId,data);
     const staffOrder = path.match(/^\/api\/admin\/orders\/([a-f0-9-]+)$/)?.[1];
     if (method==='PATCH' && staffOrder && data.state==='approve_cancellation') {
       const result=await statement(db,`UPDATE order_items SET state='declined',fulfillment='cancelled',
@@ -1409,8 +1469,7 @@ async function api(request, env, path) {
     }
     if (method==='PATCH' && staffOrder && ['cod_return_approve','cod_return_reject','cod_return_received','cod_return_refund'].includes(data.state)) {
       const note=text(data.note,3,300);
-      const base=`FROM order_items i JOIN orders o ON o.id=i.order_id
-        WHERE i.id=? AND o.payment_mode='cod' AND i.state='completed' AND i.fulfillment='delivered' AND i.return_state='requested'`;
+      const base=pendingCodReturn;
       if (data.state==='cod_return_approve'||data.state==='cod_return_reject') {
         let decision='rejected';
         if (data.state==='cod_return_approve') {
@@ -1430,11 +1489,15 @@ async function api(request, env, path) {
       } else if (data.state==='cod_return_received') {
         // The charged return fee is entered in SYP by staff after carrier confirmation.
         const fee=integer(data.fee,0,9999999)*100;
-        const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
-          SELECT ?,?,i.id,'cod_return_received',?,? ${base} AND ${returnPickup}
-          AND (NOT ${buyerPaysReturn} OR ? <= COALESCE(i.return_quantity,i.quantity)*i.unit_price)
-          ON CONFLICT(id) DO NOTHING`,
-          'return-received:'+staffOrder,user.email,String(fee),note,staffOrder,fee).run();
+        const [,result]=await db.batch([
+          lockReturnItem(db,staffOrder),
+          statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+            SELECT ?,?,i.id,'cod_return_received',?,? ${base} AND ${returnPickup}
+            AND COALESCE(${returnTransportState},'direct_receipt') IN ('direct_receipt','picked_up','in_transit')
+            AND (NOT ${buyerPaysReturn} OR ? <= COALESCE(i.return_quantity,i.quantity)*i.unit_price)
+            ON CONFLICT(id) DO NOTHING`,
+            'return-received:'+staffOrder,user.email,String(fee),note,staffOrder,fee)
+        ]);
         if (!result.meta.changes) fail(409,'order_changed');
       } else {
         // New approvals refund the full returned product value. Retain the net

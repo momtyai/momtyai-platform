@@ -143,6 +143,10 @@ const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
   delivery_failed:['Delivery failed','تعذّر التسليم'],
   cancelled:['Cancelled','ملغاة'], return_requested:['Return requested','طُلب الإرجاع'],
+  return_pickup_scheduled:['Return pickup scheduled','تم تحديد موعد استلام المرتجع'],
+  return_pickup_failed:['Return pickup failed','تعذّر استلام المرتجع'],
+  return_picked_up:['Return picked up','تم استلام المرتجع'],
+  return_in_transit:['Return in transit to seller','المرتجع في طريقه إلى البائع'],
   return_pickup_approved:['Return pickup approved','تمت الموافقة على استلام المرتجع'], return_received:['Return received by seller','وصل المرتجع إلى البائع'], return_approved:['Return approved','تمت الموافقة على الإرجاع'], return_rejected:['Return declined','رُفض الإرجاع'],
   review: ['In review','قيد المراجعة'], rejected: ['Rejected','مرفوض'], pending: ['Pending approval','بانتظار الموافقة'], approved: ['Approved','معتمد'], suspended: ['Suspended','موقوف'],
   resubmitted: ['Resubmitted','أُعيد تقديمه'],
@@ -186,6 +190,7 @@ const sellerName = product => product.demo ? localized(product,'seller') : html(
 function errorText(code) {
   const messages = {
     invalid_schedule:['Check opening hours, days off, deadlines and holiday dates.','تحقق من الدوام والعطل والمُهل والتواريخ.'],
+    return_transport_changed:['The return changed. Refresh its timeline before saving another update.','تغيّرت حالة المرتجع. حدّث سجلّه قبل حفظ تحديث آخر.'],
     return_reason_required:['Choose who is responsible for the return before approval.','حدّد سبب الإرجاع قبل الموافقة.'],
     checkout_paused:['Ordering will open after delivery is confirmed. You can still save products.','سيُفتح الطلب بعد تأكيد خدمة التوصيل. يمكنك حفظ المنتجات الآن.'],
     tour_only: ['This action is not simulated in the walkthrough. No live data was submitted.','هذه العملية غير متاحة في الجولة. لم تُرسل بيانات حقيقية.'],
@@ -777,24 +782,46 @@ const returnPolicy = () => t(
   'يتحمّل البائع أجرة التوصيل لكل مرتجع جديد تتم الموافقة عليه، بما في ذلك تغيير الرأي. يستردّ المشتري كامل قيمة المنتجات المرتجعة.'
 );
 
+function returnTransportActions(item,state) {
+  const next={
+    pickup_approved:['pickup_scheduled'],pickup_failed:['pickup_scheduled'],
+    pickup_scheduled:['picked_up','pickup_failed'],picked_up:['in_transit']
+  }[state];
+  if (!next) return '';
+  const schedule=next[0]==='pickup_scheduled';
+  const labels={
+    pickup_scheduled:state==='pickup_failed'?t('Record rearranged pickup','سجّل إعادة تنسيق الاستلام'):t('Record arranged pickup','سجّل تنسيق الاستلام'),
+    picked_up:t('Record pickup from buyer','سجّل الاستلام من المشتري'),
+    pickup_failed:t('Record failed pickup','سجّل تعذّر الاستلام'),
+    in_transit:t('Record transit to seller','سجّل نقل المرتجع إلى البائع')
+  };
+  return `<form data-form="return-transport" data-id="${html(item.id)}" data-revision="${html(item.return_transport_revision??0)}">
+    <label class="field">${t('Return shipment update','تحديث شحنة المرتجع')}<select name="state">${next.map(value=>`<option value="${value}">${labels[value]}</option>`).join('')}</select></label>
+    ${schedule?`<label class="field">${t('Return carrier reference','مرجع شحنة المرتجع')}<input name="tracking" required minlength="2" maxlength="100"></label>`:''}
+    <label class="field">${t('Evidence for the recorded update','دليل التحديث المسجّل')}<input name="note" required minlength="3" maxlength="300"></label>
+    <button class="btn small">${t('Save shipment update','احفظ تحديث الشحنة')}</button></form>`;
+}
+
 function codReturnActions(item) {
   if(item.return_state!=='requested') return '';
   const state=item.return_progress||'requested';
   const returnQuantity=item.return_quantity??item.quantity;
   const productValue=returnQuantity*item.unit_price;
   const netRefund=productValue-(item.buyer_return_fee||0);
+  const canReceive=['pickup_approved','picked_up','in_transit'].includes(state);
+  const transport=returnTransportActions(item,state);
   const options=state==='requested'?[['cod_return_approve',t('Approve return pickup','وافق على استلام المرتجع')],['cod_return_reject',t('Reject return','ارفض الإرجاع')]]:
-    state==='pickup_approved'?[['cod_return_received',t('Confirm seller received return','أكّد وصول المرتجع للبائع')]]:
+    canReceive?[['cod_return_received',t('Confirm seller received return','أكّد وصول المرتجع للبائع')]]:
     state==='received'?[['cod_return_refund',t('Record confirmed product refund','سجّل استرداد ثمن المنتج المؤكد')]]:[];
-  if(!options.length) return '';
-  return `<form data-form="cod-return" data-id="${html(item.id)}">
+  if(!options.length) return transport;
+  return transport+`<form data-form="cod-return" data-id="${html(item.id)}">
     <label class="field">${t('Action','الإجراء')}<select name="state">${options.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
     ${state==='requested'?`<label class="field">${t('Reason for approval','سبب الموافقة')}
       <select name="reason_code"><option value="">${t('Select for approval','اختر عند الموافقة')}</option>
       <option value="seller_error">${t('Defect or error · seller pays','عيب أو خطأ · على البائع')}</option>
       <option value="change_of_mind">${t('Change of mind · seller pays','تغيير الرأي · على البائع')}</option></select></label>
       <small>${t('Arrange pickup separately with the carrier.','نسّق استلام المرتجع مع شركة التوصيل.')}</small>`:''}
-    ${state==='pickup_approved'?`<label class="field">${item.buyer_pays_return?t('Return fee deducted from buyer refund (SYP)','أجرة الإرجاع المخصومة من المشتري (ل.س)'):t('Return fee charged to seller (SYP)','أجرة الإرجاع على البائع (ل.س)')}<input name="fee" type="number" min="0" max="${item.buyer_pays_return?Math.min(9999999,Math.floor(productValue/100)):9999999}" step="1" required></label>`:''}
+    ${canReceive?`<label class="field">${item.buyer_pays_return?t('Return fee deducted from buyer refund (SYP)','أجرة الإرجاع المخصومة من المشتري (ل.س)'):t('Return fee charged to seller (SYP)','أجرة الإرجاع على البائع (ل.س)')}<input name="fee" type="number" min="0" max="${item.buyer_pays_return?Math.min(9999999,Math.floor(productValue/100)):9999999}" step="1" required></label>`:''}
     ${state==='received'?`<input type="hidden" name="net_refund" value="${netRefund}">
     <label class="check"><input required type="checkbox" name="refund_confirmed" value="yes">${t('I confirm the buyer received the net refund','أؤكد أن المشتري استلم صافي المبلغ المسترد')} · ${money(netRefund,item.currency)}</label>
     <label class="field">${t('Inspected units suitable for resale','عدد القطع المفحوصة الصالحة لإعادة البيع')}<input name="restock_quantity" type="number" min="0" max="${html(returnQuantity)}" step="1" value="0" required></label>`:''}
@@ -844,6 +871,8 @@ function orderRows(orders, mode) {
       ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
       ${cod&&item.return_state?`<small>${t('Return quantity','كمية الإرجاع')} · ${html(item.return_quantity??item.quantity)} / ${html(item.quantity)}</small>`:''}
       ${mode!=='buyer'&&item.return_restock_quantity!=null?`<small>${t('Units returned to stock','القطع المعادة إلى المخزون')} · ${html(item.return_restock_quantity)}</small>`:''}
+      ${item.return_tracking?`<small>${t('Return carrier reference','مرجع شحنة المرتجع')} · <bdi>${html(item.return_tracking)}</bdi></small>`:''}
+      ${item.return_transport_revision>0?returnTransportTimeline(item.id):''}
       ${item.return_reason?`<small>${t('Return reason','سبب الإرجاع')} · ${html(item.return_reason)}</small>`:''}
       ${item.return_delivery_fee!=null?`<small>${t('Return delivery charged to seller','رسوم الإرجاع على البائع')} · ${money(item.return_delivery_fee,item.currency)}</small>`:''}
       ${item.buyer_pays_return?`<small>${t('Change of mind · product value','تغيير الرأي · قيمة المنتجات المرتجعة')} · ${money((item.return_quantity??item.quantity)*item.unit_price,item.currency)}</small>
@@ -898,7 +927,8 @@ async function historyWorkspace(mode, demoOrders) {
     const timeline = events.filter(event=>itemIds.has(event.target)).map(event=>{
       const label = event.kind==='cancellation_support'
         ? t('Cancellation requested through support','طُلب الإلغاء من الدعم')
-        : states[event.decision] ? t(...states[event.decision]) : html(event.decision);
+        : event.kind==='cod_return_transport' ? t(...states['return_'+event.decision])
+          : states[event.decision] ? t(...states[event.decision]) : html(event.decision);
       return `<li><time>${orderDate(event.created_at)}</time> · ${label}</li>`;
     }).join('');
     return `<section class="panel order-record" id="notice-order-${html(id)}">
@@ -1397,6 +1427,14 @@ const shipmentLabels={
 const shipmentLabel=state=>t(...shipmentLabels[state]);
 const shipmentStatus=state=>'<strong>'+shipmentLabel(state)+'</strong>';
 
+function returnTransportTimeline(id) {
+  if (tour || deliveryDemo) return '';
+  return `<details data-return-timeline="order-items/${html(id)}/return-transport">
+    <summary>${t('Return shipment timeline','سجل حركة شحنة المرتجع')}</summary>
+    <div data-shipment-events aria-live="polite"></div>
+  </details>`;
+}
+
 function shipmentTimeline(path) {
   if (tour || deliveryDemo) return '';
   return `<details data-shipment-timeline="${html(path)}/events">
@@ -1407,14 +1445,16 @@ function shipmentTimeline(path) {
 
 main.addEventListener('toggle', async event => {
   const details=event.target;
-  if (!details.matches('details[data-shipment-timeline]') || !details.open || details.dataset.loading) return;
+  if (!details.matches('details[data-shipment-timeline],details[data-return-timeline]') || !details.open || details.dataset.loading) return;
   const content=details.querySelector('[data-shipment-events]');
   details.dataset.loading='true';
   content.textContent=t('Loading shipment updates…','جارٍ تحميل تحديثات الشحنة…');
   try {
-    const events=await api(details.dataset.shipmentTimeline);
+    const returnPath=details.dataset.returnTimeline;
+    const events=await api(returnPath||details.dataset.shipmentTimeline);
     content.innerHTML=events.length ? `<ol class="items">${events.map(event=>`<li><div>
-      ${shipmentStatus(event.status)}<small>${html(orderDate(event.created_at))}</small>
+      ${returnPath?`<strong>${t(...states['return_'+event.status])}</strong>`:shipmentStatus(event.status)}
+      <small>${html(orderDate(event.created_at))}${returnPath?` · <bdi>${html(event.tracking)}</bdi>`:''}</small>
     </div></li>`).join('')}</ol>` : empty(t('No shipment updates yet.','لا توجد تحديثات للشحنة بعد.'));
   } catch {
     content.textContent=t('Shipment updates could not load. Reopen the timeline to try again.','تعذّر تحميل تحديثات الشحنة. أعد فتح السجل للمحاولة مجددًا.');
@@ -1690,7 +1730,7 @@ function settlementNote() {
 function auditRow(item) {
   const kinds={seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
     cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
-    cod_return_received:['Return received','استلام المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل'],seller_delivery_pickup_activation:['Joud pickup acceptance evidence','دليل قبول عنوان الاستلام لدى جود'],shipment_collection:['COD evidence','دليل التحصيل']};
+    cod_return_received:['Return received','استلام المرتجع'],cod_return_transport:['Return shipment','شحنة المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل'],seller_delivery_pickup_activation:['Joud pickup acceptance evidence','دليل قبول عنوان الاستلام لدى جود'],shipment_collection:['COD evidence','دليل التحصيل']};
   const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
     pickup_approved:['Seller pays return fee','أجرة الإرجاع على البائع'],
     pickup_seller_paid_change_of_mind:['Change of mind · seller pays return fee','تغيير الرأي · أجرة الإرجاع على البائع']};
@@ -1699,6 +1739,7 @@ function auditRow(item) {
   if(item.kind==='seller_delivery_account') decision=deliveryAccountLabel(item.decision);
   if(item.kind==='shipment_collection') decision=t('Confirmed','تم التأكيد');
   if(item.kind==='seller_delivery_profile') decision=t('Changed · verify again','تغيّر · أعد التحقق');
+  if(item.kind==='cod_return_transport') decision=t(...states['return_'+item.decision]);
   if(item.kind==='cod_return_received') decision=t('Return fee','أجرة الإرجاع')+' · '+money(Number(item.decision));
   if(item.kind==='cancellation_support') decision=t('Requested','تم الطلب');
   const name=t(item.name_en,item.name_ar)||item.name_ar||item.name_en;
@@ -2388,6 +2429,11 @@ main.addEventListener('submit', event => {
       }
       case 'buyer-return':
         await api('orders/'+form.dataset.id,'PATCH',{action:'return',reason:fields.reason,quantity:fields.quantity==null?undefined:Number(fields.quantity)});
+        break;
+      case 'return-transport':
+        await api('admin/orders/'+form.dataset.id+'/return-transport','POST',{
+          state:fields.state,tracking:fields.tracking,note:fields.note,revision:Number(form.dataset.revision)
+        });
         break;
       case 'cod-return':
         if (fields.state==='cod_return_approve' && !fields.reason_code) {
