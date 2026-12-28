@@ -1438,6 +1438,16 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   const path='checkout/delivery-estimate';
   const estimate=(destination,items=all)=>request(path,'POST',buyer,{destination,items});
   assert.equal((await request(path,'POST',undefined,{destination:{governorate:'Damascus',area:'Malki'},items:all}))[0],401);
+  const productEstimate=(item,governorate='Damascus',area='مالكي',overrides={})=>request('products/'+item.id+'/delivery-estimate?'+new URLSearchParams({governorate,area,quantity:item.quantity,price:item.price,...overrides}));
+  const productQuote=(await productEstimate(all[0]))[1];
+  assert.deepEqual(productQuote,{delivery:null,workbookRate:25000,currencyDenomination:null,reason:'currency_unit_unconfirmed',tariffStatus:'current',validThrough:'2026-12-30',checkoutAvailable:false});
+  assert.equal((await productEstimate(all[0],'Rif Dimashq','جرمانا'))[1].workbookRate,40000);
+  assert.equal((await productEstimate(all[0],'Rif Dimashq','التل'))[1].workbookRate,50000);
+  assert.deepEqual((await productEstimate(all[0],'Damascus','Unknown area'))[1].workbookRate,null);
+  assert.equal((await productEstimate(all[0],'Damascus','مالكي',{price:1}))[0],409);
+  assert.equal((await productEstimate(all[0],'Damascus','مالكي',{quantity:21}))[0],400);
+  assert.equal((await productEstimate(all[0],'Damascus','مالكي',{variant:crypto.randomUUID()}))[0],409);
+  assert.equal(Object.keys(productQuote).some(k=>['quoteId','sender_id','routes','seller_contact','total'].includes(k)),false);
   const [code,quote]=await estimate({governorate:'Damascus',area:'مالكي'});
   assert.equal(code,200);
   assert.equal(quote.subtotal,3*product.price);
@@ -1462,6 +1472,9 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(mixed.total,null);
   assert.deepEqual(mixed.shipments.map(v=>v.delivery),[2500000,null]);
   assert.equal(mixed.shipments[1].reason,'origin_unconfirmed');
+  const publicMixed=(await productEstimate(all[2]))[1];
+  assert.equal(publicMixed.workbookRate,null);assert.equal(publicMixed.reason,'origin_unconfirmed');
+
   assert.equal((await estimate({governorate:'Damascus',area:'مالكي'},[{...all[0],price:1}]))[0],409);
   assert.equal((await request('admin/readiness','GET',admin))[1].carrierApiValidation,'controlled_test_passed');
   assert.equal((await request('admin/readiness','GET',admin))[1].liveDeliveryStatus,'pending');
@@ -1474,6 +1487,10 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(expired.tariff.status,'expired');
   assert.equal(expired.total,null);
   assert.ok(expired.shipments.every(v=>v.delivery===null&&v.reason==='expired'));
+  const expiredProduct=(await productEstimate(all[0]))[1];
+  assert.equal(expiredProduct.delivery,null);assert.equal(expiredProduct.workbookRate,null);assert.equal(expiredProduct.reason,'expired');
+  assert.equal((await request('admin/products/'+all[1].id,'PATCH',admin,{state:'hidden'}))[0],200);
+  assert.equal((await productEstimate(all[1]))[0],409);
 });
 
 test('saved delivery address is opt-in, account-owned, canonical and removable; no order is created',async(t)=>{

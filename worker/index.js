@@ -398,6 +398,25 @@ async function deliveryEstimate(db,data) {
   return result;
 }
 
+// Public product estimate: one currently visible purchasable listing only.
+// No session, street, phone, personal address, pickup proof, quote token or booking.
+async function productDeliveryEstimate(db,request,id) {
+  if(!uuid.test(id))fail(400,'invalid_fields');
+  const p=new URL(request.url).searchParams;
+  const quantity=Number(p.get('quantity')),price=Number(p.get('price'));
+  const variant=p.get('variant')||null;
+  const quote=await deliveryEstimate(db,{items:[{id,variant,quantity,price}],
+    destination:{governorate:p.get('governorate'),area:p.get('area')}});
+  const hasRate=quote.delivery!==null;
+  const normalized=joudTariff.currencyDenomination==='new-syp';
+  return {delivery:hasRate&&normalized?quote.delivery:null,
+    // The workbook number is a source reference only until the denomination is confirmed.
+    workbookRate:hasRate&&!normalized?quote.delivery/100:null,
+    currencyDenomination:joudTariff.currencyDenomination,
+    reason:hasRate&&!normalized?'currency_unit_unconfirmed':quote.shipments[0].reason,
+    tariffStatus:quote.tariff.status,validThrough:quote.tariff.validThrough,checkoutAvailable:false};
+}
+
 function shipmentFees(items) {
   const fees = new Map();
   for (const { seller_id, delivery_fee } of items) {
@@ -1177,6 +1196,8 @@ async function api(request, env, path) {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: 'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
   }
+  const estimateProduct=path.match(/^\/api\/products\/([a-f0-9-]+)\/delivery-estimate$/i)?.[1];
+  if(estimateProduct&&method==='GET')return json(await productDeliveryEstimate(db,request,estimateProduct));
   const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
   if (reviewProduct && method === 'GET') {
     const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)}`,reviewProduct).first();

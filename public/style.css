@@ -280,3 +280,12 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
 .shop-choices label:has(:checked){background:#e3eee8;border-color:#254e45}
 .shop-choices input{width:auto}
 .shop-choices small{display:block;margin-inline-start:22px}
+
+/* Product-level delivery preview; reuse Momty's established colors and controls. */
+.product-delivery{border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:12px 14px;margin:0 0 13px;max-width:100%}
+.product-delivery-title{display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:baseline}
+.product-delivery-title b{color:var(--accent);text-align:end}
+.product-delivery-form{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin:8px 0}
+.product-delivery-form .field{flex:1 1 170px;min-width:0;margin:0}
+.product-delivery-form select{width:100%;min-width:0;max-width:100%}
+.product-delivery small{display:block;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}

@@ -575,6 +575,66 @@ function productPhotos(item) {
   return Array.isArray(photos) ? photos : [item?.photo].filter(Boolean);
 }
 
+let productEstimateArea='',productEstimateGeneration=0;
+const deliveryAreaOptions=value=>joudTariff.zones.map(zone=>'<optgroup label="'+html(t(zone.en,zone.ar))+'">'+zone.areas.map(([ar,en])=>{
+  const key=zone.code+':'+ar;
+  return '<option value="'+html(key)+'" '+(value===key?'selected':'')+'>'+html(t(en,ar))+'</option>';
+}).join('')+'</optgroup>').join('');
+function productDeliveryPanel(product) {
+  if(product.demo||tour||deliveryDemo||product.currency!=='SYP'||!product.stock)return '';
+  return `<section class="product-delivery" aria-label="${t('Delivery estimate','تقدير أجرة التوصيل')}">
+    <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price>${t('Choose your area','اختر منطقتك')}</b></div>
+    <form data-form="product-delivery-estimate" class="product-delivery-form">
+      <label class="field">${t('Delivery area','منطقة التوصيل')}
+        <select name="area" required><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(productEstimateArea)}<option value="other" ${productEstimateArea==='other'?'selected':''}>${t('Other / not listed','أخرى / غير مدرجة')}</option></select></label>
+      <button class="btn small" type="submit">${t('Estimate','احسب')}</button>
+    </form>
+    <small data-product-delivery-status aria-live="polite">${t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.')}</small>
+  </section>`;
+}
+function resetProductEstimate() {
+  productEstimateGeneration++;
+  const price=main.querySelector('[data-product-delivery-price]'),status=main.querySelector('[data-product-delivery-status]');
+  if(price)price.textContent=productEstimateArea?t('Estimate pending','بانتظار التقدير'):t('Choose your area','اختر منطقتك');
+  if(status)status.textContent=t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.');
+}
+async function refreshProductEstimate(form) {
+  if(!form?.isConnected||!currentProduct)return;
+  productEstimateArea=form.elements.area.value;
+  resetProductEstimate();
+  if(!productEstimateArea)return;
+  const buy=main.querySelector('[data-form="bag-add"]');
+  const variant=buy?.elements.variant?.value||null;
+  const selected=variant?currentProduct.variants.find(v=>v.id===variant):currentProduct;
+  const quantity=Number(buy?.elements.quantity?.value??1);
+  if(!selected||!Number.isSafeInteger(quantity)||quantity<1||quantity>Math.min(selected.stock,20))return;
+  const generation=productEstimateGeneration,productId=currentProduct.id;
+  const price=main.querySelector('[data-product-delivery-price]'),status=main.querySelector('[data-product-delivery-status]');
+  price.textContent=t('Calculating…','جارٍ الحساب…');
+  const query=new URLSearchParams({...selectedEstimateDestination(productEstimateArea),quantity:String(quantity),price:String(selected.price)});
+  if(variant)query.set('variant',variant);
+  const stillCurrent=()=>generation===productEstimateGeneration&&form.isConnected&&currentProduct?.id===productId;
+  try {
+    const estimate=await api('products/'+productId+'/delivery-estimate?'+query);
+    if(!stillCurrent())return;
+    if(estimate.delivery!==null&&estimate.currencyDenomination==='new-syp') {
+      price.textContent=money(estimate.delivery);
+      status.textContent=t('Estimated per shop shipment; confirm at checkout.','تقديري لكل شحنة من المتجر؛ يؤكَّد عند الطلب.');
+    } else if(estimate.reason==='currency_unit_unconfirmed'&&estimate.workbookRate!==null) {
+      price.textContent=t('Price pending confirmation','السعر بانتظار التأكيد');
+      status.textContent=t('Joud rate sheet: ','رقم قائمة جود: ')+new Intl.NumberFormat(lang==='ar'?'ar':'en').format(estimate.workbookRate)+t(' · Currency denomination not confirmed; not a payable quote.',' · فئة العملة غير مؤكدة؛ ليس سعراً قابلاً للدفع.');
+    } else {
+      price.textContent=t('Price unavailable','السعر غير متاح');
+      const reasons={expired:t('Tariff expired; updated price required.','انتهت صلاحية الأسعار؛ يلزم تأكيد السعر الجديد.'),not_started:t('Tariff not yet valid.','الأسعار غير سارية بعد.'),origin_unconfirmed:t('Pickup address needs confirmation.','يحتاج عنوان الانطلاق إلى تأكيد.'),destination_unconfirmed:t('Delivery to this area requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')};
+      status.textContent=reasons[estimate.reason]||t('Delivery price requires confirmation.','أجرة التوصيل تحتاج إلى تأكيد.');
+    }
+  } catch(error) {
+    if(!stillCurrent())return;
+    price.textContent=t('Price unavailable','السعر غير متاح');
+    status.textContent=errorText(error.message);
+  }
+}
+
 function details(product) {
   const facts=readFacts(product);
   const options=product.variants || [];
@@ -593,6 +653,7 @@ function details(product) {
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
     ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
+    ${productDeliveryPanel(product)}
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : product.stock ? `<form class="actions" id="buy" data-form="bag-add">
@@ -1006,12 +1067,16 @@ async function refreshDeliveryEstimate() {
 }
 
 async function loadSavedProfileAddress() {
-  if (!me.signedIn||tour||deliveryDemo||!['/account','/bag'].includes(route)) return;
+  if (!me.signedIn||tour||deliveryDemo||(!['/account','/bag'].includes(route)&&!route.startsWith('/product/'))) return;
   try {
     savedProfileAddress=(await api('account/address')).address||null;
   } catch {
     profileAddressUnavailable=true;
     return;
+  }
+  if(route.startsWith('/product/')&&savedProfileAddress) {
+    const destination=joudDestination(savedProfileAddress.governorate,savedProfileAddress.city);
+    if(destination)productEstimateArea=destination.code+':'+destination.area;
   }
   if(route!=='/bag'||!savedProfileAddress) return;
   if(!me.checkoutPaused) {
@@ -2218,6 +2283,11 @@ async function render() {
   // Keep the selected district in sync with the quote after each render.
   const districtSelect=main.querySelector('[data-form="estimate-delivery"] select[name="area"]');
   if(districtSelect) districtSelect.value=estimateArea;
+  const productDistrictSelect=main.querySelector('[data-form="product-delivery-estimate"] select[name="area"]');
+  if(productDistrictSelect) {
+    productDistrictSelect.value=productEstimateArea;
+    if(productEstimateArea)void refreshProductEstimate(productDistrictSelect.form);
+  }
   const searchInput=main.querySelector('[data-listing-search]');
   if(searchInput&&!pageUrl.searchParams.has('focus')&&!pageUrl.searchParams.has('archive')){
     try {searchInput.value=sessionStorage.getItem('listing-filter-'+me.seller.id)||'';searchInput.dispatchEvent(new Event('input',{bubbles:true}));} catch {}
@@ -2328,8 +2398,16 @@ main.addEventListener('change',async event=>{
     }
     return;
   }
+  if(event.target.closest('[data-form="product-delivery-estimate"]')) {
+    await refreshProductEstimate(event.target.form);return;
+  }
   const form = event.target.closest('[data-form="bag-add"]');
-  if (!form || event.target.name !== 'variant') return;
+  if (!form) return;
+  if(event.target.name==='quantity') {
+    if(productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
+    return;
+  }
+  if(event.target.name !== 'variant')return;
   const variant = currentProduct.variants.find(item=>item.id===event.target.value);
   if (!variant?.stock) return;
   const quantity = form.elements.quantity;
@@ -2337,9 +2415,13 @@ main.addEventListener('change',async event=>{
   quantity.value = Math.min(Number(quantity.value) || 1,Number(quantity.max));
   $('#product-price').textContent = money(variant.price,currentProduct.currency);
   $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
+  if(productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
 });
 
 main.addEventListener('input',event=>{
+  if(event.target.closest('[data-form="product-delivery-estimate"]')) {
+    productEstimateArea=event.target.value;resetProductEstimate();
+  } else if(event.target.closest('[data-form="bag-add"]'))resetProductEstimate();
   if (event.target.closest('[data-form="estimate-delivery"]')) {
     estimateArea=event.target.value;
     deliveryEstimate=null;
@@ -2415,6 +2497,9 @@ main.addEventListener('submit', event => {
         toast(t('Saved address removed.','تم حذف العنوان المحفوظ.'));
         return;
       }
+      case 'product-delivery-estimate':
+        await refreshProductEstimate(form);
+        return;
       case 'estimate-delivery': {
         estimateArea=fields.area;
         main.querySelector('[data-estimate-result]')?.remove();

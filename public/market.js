@@ -71,6 +71,8 @@ export const joudTariff = {
   reference:'DJ-Q-2026-002', issuedOn:'2026-12-25', validThrough:'2026-12-30',
   version:'MOMTY-XLS-2026-12-27-feb03fa13a89', source:'قائمة اسعار momty.xls',
   receivedOn:'2026-12-27', effectiveDateConfirmed:false, validityCapSource:'DJ-Q-2026-002',
+  // Joud has not yet labelled the workbook's old/new pound denomination.
+  currencyDenomination:null,
   originGovernorate:'Damascus', maxBoxCm:[40,40], warehouseMonthlyUsd:150,
   zones:[
     {code:'MD-01', governorate:'Damascus', en:'Damascus', ar:'دمشق', rateSyp:25000, areas:[
