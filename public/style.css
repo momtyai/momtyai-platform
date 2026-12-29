@@ -341,3 +341,13 @@ footer { background: #f8ece1; border-top: 1px solid var(--line); }
   .storefront-bar > .catalog-nav { gap:0 15px; padding-inline:2px; justify-content:flex-start; }
   .storefront-bar > .tools { gap:2px; }
 }
+
+/* Seller-private pricing aid, never part of public product display. */
+.seller-price-field { min-width: 0; }
+.seller-price-calculator { margin-block-start: 8px; padding: 10px; border: 1px solid var(--line,#ded6d0); border-radius: 8px; font-size: .85rem; }
+.seller-price-calculator summary { cursor: pointer; font-weight: 650; }
+.seller-price-calculator label { margin-block: 8px; }
+.seller-price-calculator small { display: block; margin-block: 5px; }
+.seller-price-calculator input { width: 100%; max-width: 100%; }
+.seller-price-calculator [data-cost-feedback] { margin-block: 8px 0; }
+.inventory-form .seller-price-calculator { max-width: 360px; }

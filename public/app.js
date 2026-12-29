@@ -5,6 +5,7 @@ import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
 import { attachListingPhotoFeedback, normalizeListingPhoto } from './listing-photos.js';
+import { normalizeSellerRate, calculateSellerSyp, sellerRateStatus } from './seller-price-calculator.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
@@ -1206,11 +1207,71 @@ function optionPair(ar,en){
   if(label.length>80)throw new Error('option_length');
   return label;
 }
+// Local rate preference is scoped to the authenticated seller's shop and this browser.
+const sellerPriceRateMemory = new Map();
+const priceRateKey = () => 'momty-private-cost-rate-v1-'+me.seller.id;
+function currentSellerPriceRate() {
+  const key=priceRateKey();
+  return sellerRateStatus(sellerPriceRateMemory.get(key)||read(key,null));
+}
+function sellerRateCaption(record) {
+  if(!record)return t('No rate saved. Confirm the current rate.','لم يُحفظ سعر صرف. أكّد السعر الحالي.');
+  const timestamp=new Intl.DateTimeFormat(t('en-GB','ar'),{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Damascus'}).format(record.updatedAt);
+  return t('Confirmed: ','آخر تأكيد: ')+timestamp+' · '+t('Damascus time','توقيت دمشق')+(record.stale?' · '+t('Review rate: 24 hours have passed.','راجع سعر الصرف: مرّت ٢٤ ساعة.'):'');
+}
+function sellerPriceField(name,value,{base=false,currency='SYP'}={}) {
+  const label=currency==='SYP'?t('Price (new SYP)','السعر (الليرة السورية الجديدة)'):t('Price','السعر')+' ('+html(currency)+')';
+  const input=`<label>${label}<input name="${name}" type="number" min=".01" max="10000000" step=".01" required value="${html(value)}"></label>`;
+  if(currency!=='SYP'||!me.seller?.id||me.seller.state!=='approved'||!me.seller.agreement_signed||tour||deliveryDemo)
+    return `<div ${base?'data-base-field':''}>${input}</div>`;
+  const record=currentSellerPriceRate();
+  return `<div class="seller-price-field" ${base?'data-base-field':''}>${input}
+    <details class="seller-price-calculator" data-cost-calculator><summary>${t('Private cost calculator (optional)','حاسبة التكاليف الخاصة (اختياري)')}</summary>
+      <p class="muted">${t('For internal cost reference only. Buyers see and pay only your confirmed SYP price. This does not change existing prices or orders.','مرجع داخلي للتكلفة فقط. يرى المشتري السعر الذي تؤكّده بالليرة السورية ويدفع بها فقط. لا تغيّر الحاسبة الأسعار أو الطلبات الحالية.')}</p>
+      <label>${t('Reference amount (USD)','المبلغ المرجعي (دولار أمريكي)')}<input data-cost-usd type="text" inputmode="decimal" maxlength="15" autocomplete="off"></label>
+      <label>${t('Your exchange rate (new SYP per 1 USD)','سعر الصرف لديك (ليرة سورية جديدة لكل دولار أمريكي واحد)')}<input data-cost-rate type="text" inputmode="decimal" maxlength="15" autocomplete="off" value="${html(record?.rate||'')}"></label>
+      <small data-cost-date>${html(sellerRateCaption(record))}</small>
+      <small>${t('Only the rate and date are saved on this browser for this shop. Confirm the lawful current rate every 24 hours.','يُحفظ سعر الصرف وتاريخه على هذا المتصفح لهذا المتجر فقط. أكّد سعر الصرف القانوني الحالي كل ٢٤ ساعة.')}</small>
+      <div class="actions"><button type="button" class="btn small" data-cost-save>${t('Confirm rate','أكّد سعر الصرف')}</button>
+      <button type="button" class="btn small" data-cost-apply>${t('Use calculated SYP price','استخدم السعر المحسوب بالليرة')}</button></div>
+      <p role="status" data-cost-feedback></p>
+    </details></div>`;
+}
+main.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&event.target.matches('[data-cost-usd],[data-cost-rate]'))event.preventDefault();
+});
+function handleSellerCost(button) {
+  const calculator=button.closest('[data-cost-calculator]');
+  const field=calculator.closest('.seller-price-field');
+  const output=field.querySelector('input[name]');
+  const result=calculator.querySelector('[data-cost-feedback]');
+  const rate=normalizeSellerRate(calculator.querySelector('[data-cost-rate]').value);
+  if(!rate){result.textContent=t('Enter a positive rate with up to six decimal places.','أدخل سعر صرف موجباً حتى ست منازل عشرية.');return;}
+  if(button.hasAttribute('data-cost-save')){
+    const record={rate,updatedAt:Date.now()};
+    const key=priceRateKey();
+    sellerPriceRateMemory.set(key,record);write(key,record);
+    const persisted=read(key,null)?.updatedAt===record.updatedAt;
+    for(const widget of main.querySelectorAll('[data-cost-calculator]')){
+      widget.querySelector('[data-cost-rate]').value=rate;
+      widget.querySelector('[data-cost-date]').textContent=sellerRateCaption(sellerRateStatus(record));
+    }
+    result.textContent=persisted?t('Rate confirmed on this browser. No prices changed.','تم تأكيد السعر على هذا المتصفح. لم تتغير أي أسعار.'):t('Rate confirmed for this page only; browser storage unavailable.','تم التأكيد لهذه الصفحة فقط؛ التخزين في المتصفح غير متاح.');
+    return;
+  }
+  const stored=currentSellerPriceRate();
+  if(!stored||stored.stale||stored.rate!==rate){result.textContent=t('Confirm the current rate before calculating.','أكّد سعر الصرف الحالي قبل الحساب.');return;}
+  const amount=calculateSellerSyp(calculator.querySelector('[data-cost-usd]').value,rate);
+  if(amount===null){result.textContent=t('Enter a valid positive USD reference amount. Result must be 0.01–10,000,000 new SYP.','أدخل مبلغاً مرجعياً موجباً صالحاً. يجب أن تكون النتيجة بين ٠٫٠١ و١٠٬٠٠٠٬٠٠٠ ليرة جديدة.');return;}
+  output.value=amount;
+  output.dispatchEvent(new Event('input',{bubbles:true}));
+  result.textContent=t('Calculated price: ','السعر المحسوب: ')+amount+' '+t('new SYP. Review it then submit the listing for approval.','ليرة سورية جديدة. راجعه ثم أرسل المنتج للمراجعة.');
+}
 function colorFields(entry, prefix='') {
   const [ar,en]=String(entry?.label||'').split(' | ');
   return `<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')} · عربي<input name="${prefix}label" maxlength="80" value="${html(ar)}" required></label><label>Size / color · English<input name="${prefix}english" dir="ltr" maxlength="80" value="${html(en)}"></label>
     <label>${t('Stock','المخزون')}<input name="${prefix}stock" type="number" min="0" max="100000" value="${entry?.stock ?? ''}" required></label>
-    <label>${t('Price (SYP)','السعر بالليرة السورية')}<input name="${prefix}price" type="number" min=".01" max="10000000" step=".01" value="${entry ? entry.price/100 : ''}" required></label>`;
+    ${sellerPriceField(prefix+'price',entry?entry.price/100:'')}`;
 }
 
 const inventoryPhotoGalleries=new Map();
@@ -1288,7 +1349,7 @@ function productForm(item) {
       ${!tour&&!deliveryDemo?'<div data-category-proposal hidden><label>'+t('Proposed category name','اسم القسم المقترح')+'<input name="proposed-category" maxlength="100"></label><button class="btn small" type="button" data-request-category>'+t('Send category request','أرسل طلب إضافة القسم')+'</button> <button class="btn small" type="button" data-refresh-categories>'+t('Refresh categories','حدّث الأقسام')+'</button><p data-category-feedback role="status"></p></div>':''}
       ${details.map(([key,label,max])=>`<label>${label} · عربي<input dir="rtl" name="${key}" required maxlength="${max}" value="${html(facts[key])}"></label><label>${label} · English<input dir="ltr" name="${key}_en" maxlength="${max}" value="${html(facts[key+'_en'])}"></label>`).join('')}
       <label>${t('Age in months','العمر بالأشهر')}<input name="age_months" type="number" min="0" max="144" required value="${html(facts.age_months)}"></label>
-      <label data-base-field>${t('Price','السعر')} (${item?.currency||'SYP'})<input name="price" type="number" min=".01" max="10000000" step=".01" required value="${item ? item.price / 100 : ''}"></label>
+      ${sellerPriceField('price',item?item.price/100:'',{base:true,currency:item?.currency||'SYP'})}
       <label data-base-field>${t('Stock on hand','الكمية المتوفرة')}<input name="stock" type="number" min="0" max="100000" required value="${item ? item.stock : ''}"></label>
     </div>
     ${photoFields(item)}
@@ -1484,7 +1545,7 @@ async function sellerPage() {
         inventoryPhotoGalleries.set(item.id,photos);
         const form=(entry,variant='')=>`<form class="inventory-form" data-form="${variant?'variant':'inventory'}" data-id="${item.id}" data-variant="${variant}" data-stock="${entry.stock}" data-price="${entry.price}" data-revision="${item.review_revision}">
           ${variant ? colorFields(entry)+variantPhotoField(photos,entry) : `<label>${t('Stock','المخزون')}<input type="number" name="stock" min="0" max="100000" value="${entry.stock}" required></label>
-          <label>${t('Price','السعر')} (${item.currency})<input type="number" name="price" min=".01" max="10000000" step=".01" value="${entry.price/100}" required></label>`}
+          ${sellerPriceField('price',entry.price/100,{currency:item.currency})}`}
           <button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form>`;
         const optionsList=options.length ? options.map(option=>form(option,option.id)).join('') : form(item);
         const add=item.currency==='SYP'&&options.length<12?`<details><summary>${t('Add size or color','أضف مقاساً أو لوناً')}</summary>
@@ -2889,6 +2950,8 @@ function toggleBaseInventory(form) {
 }
 
 document.addEventListener('click', event => {
+  const costButton=event.target.closest('[data-cost-save],[data-cost-apply]');
+  if(costButton){handleSellerCost(costButton);return;}
   const thumbnail=event.target.closest('[data-gallery-photo]');
   if (thumbnail) {
     showProductPhoto(thumbnail.dataset.galleryPhoto);
@@ -2945,6 +3008,8 @@ document.addEventListener('click', event => {
     const form=addColor.closest('form');
     const rows=form.querySelector('[data-color-rows]');
     rows.append(form.querySelector('[data-color-template]').content.cloneNode(true));
+    const rateWidget=rows.lastElementChild.querySelector('[data-cost-calculator]');
+    if(rateWidget){const saved=currentSellerPriceRate();rateWidget.querySelector('[data-cost-rate]').value=saved?.rate||'';rateWidget.querySelector('[data-cost-date]').textContent=sellerRateCaption(saved);}
     toggleBaseInventory(form);
     rows.lastElementChild.querySelector('input').focus();
     addColor.disabled=rows.children.length>=12;

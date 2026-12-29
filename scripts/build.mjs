@@ -31,7 +31,7 @@ const worker = (await readFile('worker/index.js', 'utf8'))
 const server = new URL('../dist/server/index.js', import.meta.url);
 await writeFile(server, 'const ASSETS = ' + JSON.stringify(assets) + ';\n' + market + deadlines + finance + deliveryAccounts + worker);
 const { default: app } = await import(server);
-for (const route of ['/', '/shop', '/services', '/services/gender-reveal', '/services/baby-shower', '/services/newborn-welcome', '/services/first-birthday', '/services/aqiqah', '/seller/signup', '/admin', '/app.js', '/assets/hero.webp']) {
+for (const route of ['/', '/shop', '/services', '/services/gender-reveal', '/services/baby-shower', '/services/newborn-welcome', '/services/first-birthday', '/services/aqiqah', '/seller/signup', '/admin', '/app.js', '/seller-price-calculator.js', '/assets/hero.webp']) {
   const response = await app.fetch(new Request('https://build.test' + route), {});
   if (!response.ok) throw new Error(`Missing built route ${route} (${response.status})`);
 }
