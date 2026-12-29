@@ -3,7 +3,7 @@ const title=(item,t)=>t(item.title_en,item.title_ar);
 const typeLabel=(item,t)=>t(...eventTypeNames[item.event_type]);
 const states={pending:['Under review','قيد المراجعة'],approved:['Approved','معتمد'],rejected:['Rejected','مرفوض'],hidden:['Hidden','مخفي']};
 function directoryNotice(t) {
-  return t('Service directory only. Quote-only directory. Inquiries, bookings and payments are not available yet.','دليل خدمات فقط. السعر حسب عرض السعر؛ الاستفسار والحجز والدفع غير متاحين بعد.');
+  return t('Service directory only. Inquiries, bookings and payments are not available yet.','دليل خدمات فقط. الاستفسار والحجز والدفع غير متاحين حالياً.');
 }
 function images(item,html,t){
   return '<div class="event-service-photos">'+item.photos.map((p,i)=>'<img loading="lazy" referrerpolicy="no-referrer" width="120" height="120" src="'+html(p)+'" alt="'+html(t('Service photo','صورة الخدمة')+' '+(i+1))+'">').join('')+'</div>';
@@ -38,12 +38,12 @@ export function sellerEventServices(items,{html,t,panel}){
   function form(item={}){
     const field=(key,en,ar,max,area=false)=>'<label class="field">'+t(en,ar)+(area?'<textarea required maxlength="'+max+'" name="'+key+'">'+html(item[key]||'')+'</textarea>':'<input required maxlength="'+max+'" name="'+key+'" value="'+html(item[key]||'')+'">')+'</label>';
     return '<form data-form="event-service" data-id="'+html(item.id||'')+'" data-revision="'+html(item.revision||'')+'"><label class="field">'+t('Event type','نوع المناسبة')+'<select name="event_type">'+Object.entries(eventTypeNames).map(([key,labels])=>'<option value="'+key+'" '+(item.event_type===key?'selected':'')+'>'+html(t(...labels))+'</option>').join('')+'</select></label>'+
-      field('title_en','English title','العنوان بالإنجليزية',100)+field('title_ar','Arabic title','العنوان بالعربية',100)+field('description_en','English description','الوصف بالإنجليزية',1600,true)+field('description_ar','Arabic description','الوصف بالعربية',1600,true)+field('city','Coverage city','مدينة التغطية',100)+
+      field('city','Coverage city','مدينة التغطية',100)+field('title_ar','Arabic title','العنوان بالعربية',100)+field('title_en','English title','العنوان بالإنجليزية',100)+field('description_ar','Arabic description','الوصف بالعربية',1600,true)+field('description_en','English description','الوصف بالإنجليزية',1600,true)+
       '<p>'+t('Upload at least 2 different clear photos; 3 recommended. Existing photos stay unless replaced.','أضف صورتين واضحتين مختلفتين على الأقل؛ نوصي بثلاث. تبقى الصور الحالية ما لم تستبدلها.')+'</p>'+
       Array.from({length:5},(_,i)=>'<label class="field">'+t('Photo','الصورة')+' '+(i+1)+'<input name="upload-'+i+'" type="file" accept="image/jpeg,image/png,image/webp"><input type="hidden" name="existing-'+i+'" value="'+html(item.photos?.[i]||'')+'">'+(item.photos?.[i]?'<span>'+t('Existing photo','الصورة الحالية')+'</span>':'')+'</label>').join('')+
       '<p class="notice">'+directoryNotice(t)+'</p><button class="btn primary">'+t('Submit for review','إرسال للمراجعة')+'</button></form>';
   }
-  return panel(t('List an event service','أضف خدمة مناسبات'),form())+
+  return '<div class="service-editor" id="event-service-editor">'+panel(t('List an event service','أضف خدمة مناسبات'),form())+'</div>'+
     items.map(item=>panel(html(title(item,t)),images(item,html,t)+'<p>'+t(...states[item.state])+' · '+html(item.city)+'</p>'+(item.review_note?'<p class="notice">'+html(item.review_note)+'</p>':'')+
       '<details><summary>'+t('Edit and resubmit','تعديل وإعادة الإرسال')+'</summary>'+form(item)+'</details>'+(item.state!=='hidden'?'<form data-form="event-withdraw" data-id="'+html(item.id)+'" data-revision="'+item.revision+'"><button class="btn">'+t('Hide listing','إخفاء الخدمة')+'</button></form>':''))).join('');
 }

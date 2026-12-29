@@ -1,4 +1,5 @@
-import { loadEventServices, sellerEventServices, adminEventServices } from './event-services.js';
+import { visibleFeaturedDepartments, addressReturnPath } from './storefront-ux.js';
+import { loadEventServices, sellerEventServices, adminEventServices } from './event-services.js?v=20261229-ux3';
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
 import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, productCategoryKeys, eventCategories, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState, joudDestination } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
@@ -323,10 +324,17 @@ function shell() {
   const typedSearch = header.querySelector('.header-search input[type=search]')?.value;
   const footer = $('#footer');
   const top = $('#top');
+  const mobileNav = $('#mobile-store-nav');
+  if(mobileNav){
+    mobileNav.hidden=Boolean(workspacePath||authPage);
+    mobileNav.setAttribute('aria-label',t('Mobile shopping navigation','تنقّل التسوق على الهاتف'));
+    mobileNav.innerHTML=[['/',t('Home','الرئيسية'),'newborn'],['/shop',t('Shop','التسوّق'),'search'],['/bag',t('Bag','السلة'),'bag'],['/account',t('My account','حسابي'),'account']].map(([path,label,glyph])=>'<a href="'+withLang(path)+'" '+(route===path?'aria-current="page"':'')+'>'+icon(glyph)+'<span>'+label+'</span></a>').join('');
+    scopeTourLinks(mobileNav);
+  }
   const languageLink = `<a class="plain language-link" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}" aria-label="${t('العربية','English')}" title="${t('العربية','English')}">${t('AR','EN')}</a>`;
   const logout = me.signedIn&&!deliveryDemo ? `<button type="button" class="btn small" data-logout>${t('Sign out','تسجيل الخروج')}</button>` : '';
   $('.skip').textContent = t('Skip to content','انتقل إلى المحتوى');
-  top.hidden = Boolean(workspacePath && !tour && !hostedPilot);
+  top.hidden = Boolean(!tour && !hostedPilot);
   top.textContent = hostedPilot ? t('PILOT · Fictional accounts and inventory. No real orders, payments or deliveries.','اختبار · حسابات ومنتجات افتراضية. لا طلبات أو مدفوعات أو توصيلات حقيقية.') : tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
   header.classList.toggle('workspace-bar', Boolean(workspacePath));
   header.classList.toggle('storefront-bar',!workspacePath);
@@ -599,24 +607,35 @@ function eventsPage() {
   const title=t('Events & celebrations','المناسبات والاحتفالات');
   const cards=Object.entries(eventCategories).map(([key,label])=>'<a class="panel event-tile" href="/services/'+key+'"><h3>'+t(...label)+'</h3><span class="link">'+t('Explore services','تصفّح الخدمات')+' →</span></a>').join('');
   const note='<div id="event-service-results" data-event-type="'+html(eventKey)+'"><div class="notice">'+t('Loading approved services…','جارٍ تحميل الخدمات المعتمدة…')+'</div></div>';
-  if(!eventKey) return workspace(title,t('Find services for the special moments in your family’s story.','تصفّح خدمات المناسبات الخاصة بعائلتك.'),'<div class="event-grid">'+cards+'</div>'+note);
+  if(!eventKey) return workspace(title,t('Little celebrations, big memories.','احتفالات صغيرة، ذكريات كبيرة.'),'<div class="event-intro"><p>'+t('Find services for baby showers, gender reveals, newborn welcomes and birthdays.','تصفّحي خدمات حفلات ما قبل الولادة، كشف جنس المولود، استقبال المولود وأعياد الميلاد.')+'</p>'+button(t('List your event service','أضف خدمة مناسبات'),tabLink('/seller','event-services')+'#event-service-editor')+'</div><h2 class="event-heading">'+t('Choose your celebration','اختاري مناسبتكِ')+'</h2><div class="event-grid">'+cards+'</div>'+note);
   return '<div class="crumb"><a href="/services">'+title+'</a><span>/</span><span>'+t(...eventCategories[eventKey])+'</span></div>'+
     workspace(t(...eventCategories[eventKey]),t('Browse this event’s service directory.','تصفّح دليل الخدمات لهذه المناسبة.'),note+
       '<h2 class="event-heading">'+t('Other celebrations','مناسبات أخرى')+'</h2><div class="event-grid">'+Object.entries(eventCategories).filter(([key])=>key!==eventKey).map(([key,label])=>'<a class="panel event-tile" href="/services/'+key+'">'+t(...label)+'</a>').join('')+'</div>');
 }
 
+function homeCategories() {
+  if(taxonomyUnavailable) return '<p class="muted">'+t('Categories are temporarily unavailable.','الأقسام غير متاحة مؤقتاً.')+' '+button(t('Retry','أعد المحاولة'),currentPath)+'</p>';
+  if(taxonomyRows===null) return '<div class="home-category-skeleton" aria-label="'+t('Loading categories','جارٍ تحميل الأقسام')+'">'+Array.from({length:4},()=>'<div></div>').join('')+'</div>';
+  const groups=visibleFeaturedDepartments(activeTaxonomy(),productDepartments);
+  return groups.length ? '<div class="home-category-grid">'+groups.map(group=>'<a class="home-category-card" href="'+html(catalogLink(group.key))+'"><div class="home-category-image"><img loading="lazy" src="'+html(group.image)+'" alt=""></div><div class="home-category-copy"><h3>'+html(t(group.en,group.ar))+'</h3><span class="link">'+t('Browse','تصفّحي')+' ←</span></div></a>').join('')+'</div>' : '';
+}
+
 function home() {
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${t('Baby essentials from Syrian sellers','مستلزمات الأطفال من بائعين سوريين')}</div>
-    <h1>${t('Little things.','أشياء صغيرة.') }<br><em>${t('Big love.','حبّ كبير.')}</em></h1>
-    <p>${t('Soft layers, first-meal favorites and bath-time essentials for the little moments you’ll remember.','لفافات ناعمة، وأدوات للوجبات الأولى، ومستلزمات للاستحمام. تفاصيل صغيرة ترافق ذكرياتكم الكبيرة.')}</p>
-    <div class="actions">${button(t('Browse products','تصفّح المنتجات'), '/shop', true)}
-      ${button(t('Open a shop','افتح متجرك'), '/seller/signup')}</div></div>
+  return `<section class="hero home-hero"><div class="hero-copy"><div class="eyebrow">${t('Welcome to Momty','أهلاً بكِ في مومتي')}</div>
+    <h1>${t('Everything your little one needs, in one place.','كل ما يحتاجه صغيركِ في مكان واحد.')}</h1>
+    <p>${t('Find baby essentials from local shops, simply and with confidence.','اختاري مستلزمات طفلكِ من متاجر محلية، ببساطة واطمئنان.')}</p>
+    <div class="actions">${button(t('Browse products','تصفّحي المنتجات'), '/shop', true)}</div></div>
     <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
-  </section><section class="section">
-    <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
-    <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
+  </section>
+  <section class="section home-section" id="baby-categories">
+    <div class="heading-row"><div><h2>${t('Shop by need','تسوّقي حسب احتياجك')}</h2><p class="muted">${t('Find the right category quickly.','اختاري القسم للوصول مباشرة')}</p></div><a class="home-view-all" href="${withLang('/shop')}">${t('All categories','كل الأقسام')}</a></div>
+    <div data-inline-categories>${homeCategories()}</div>
+  </section>
+  <section class="section home-section">
+    <div class="heading-row"><div><h2>${t('Daily picks','مختارات لكل يوم')}</h2><p class="muted">${t('Explore the latest listings from our shops.','اكتشفي أحدث المنتجات من متاجرنا')}</p></div><a class="home-view-all" href="${withLang('/shop')}">${t('View all','عرض الكل')}</a></div>
     <div data-catalog-results>${catalogStatus() || (catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace())}</div>
-    ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>`;
+    ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>
+  <section class="home-events"><div><h2>${t('Little celebrations, big memories.','اللحظات الحلوة تستحق احتفالاً')}</h2><p>${t('Explore services for baby showers, gender reveals and more.','تصفّحي خدمات المناسبات واختاري فكرة تناسبكِ.')}</p>${button(t('Explore celebrations','استكشفي المناسبات'),withLang('/services'),true)}</div><img src="/assets/hero.webp" alt="" loading="lazy"></section>`;
 }
 
 function shop() {
@@ -677,21 +696,24 @@ const deliveryAreaOptions=value=>joudTariff.zones.map(zone=>'<optgroup label="'+
 }).join('')+'</optgroup>').join('');
 function productDeliveryPanel(product) {
   if(product.demo||tour||deliveryDemo||product.currency!=='SYP'||!product.stock)return '';
+  const saved=Boolean(me.signedIn&&savedProfileAddress);
+  const initial=saved?(productEstimateArea?t('Estimate pending','بانتظار التقدير'):t('Price unavailable','السعر غير متاح')):t('Choose your area','اختر منطقتك');
   return `<section class="product-delivery" aria-label="${t('Delivery estimate','تقدير أجرة التوصيل')}">
-    <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price>${t('Choose your area','اختر منطقتك')}</b></div>
-    <form data-form="product-delivery-estimate" class="product-delivery-form">
+    <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price>${initial}</b></div>
+    ${saved?savedAddressSummary({compact:true}):me.signedIn?'<p class="muted">'+(profileAddressUnavailable?t('Saved address unavailable.','تعذّر تحميل العنوان المحفوظ.'):t('Save your address once for automatic delivery estimates.','احفظي عنوانك مرة واحدة لتقدير التوصيل تلقائياً.'))+' '+button(t('My address','عنواني'),savedAddressEditorLink())+'</p>':''}
+    <form data-form="product-delivery-estimate" class="product-delivery-form" ${saved?'hidden':''}>
       <label class="field">${t('Delivery area','منطقة التوصيل')}
         <select name="area" required><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(productEstimateArea)}<option value="other" ${productEstimateArea==='other'?'selected':''}>${t('Other / not listed','أخرى / غير مدرجة')}</option></select></label>
       <button class="btn small" type="submit">${t('Estimate','احسب')}</button>
     </form>
-    <small data-product-delivery-status aria-live="polite">${t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.')}</small>
+    <small data-product-delivery-status aria-live="polite">${saved&&!productEstimateArea?t('Your address is saved; delivery pricing for this district requires confirmation.','عنوانك محفوظ؛ سعر التوصيل لهذه المنطقة يحتاج إلى تأكيد.'):t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.')}</small>
   </section>`;
 }
 function resetProductEstimate() {
   productEstimateGeneration++;
   const price=main.querySelector('[data-product-delivery-price]'),status=main.querySelector('[data-product-delivery-status]');
-  if(price)price.textContent=productEstimateArea?t('Estimate pending','بانتظار التقدير'):t('Choose your area','اختر منطقتك');
-  if(status)status.textContent=t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.');
+  if(price)price.textContent=productEstimateArea?t('Estimate pending','بانتظار التقدير'):savedProfileAddress?t('Price unavailable','السعر غير متاح'):t('Choose your area','اختر منطقتك');
+  if(status)status.textContent=savedProfileAddress&&!productEstimateArea?t('Your address is saved; delivery pricing for this district requires confirmation.','عنوانك محفوظ؛ سعر التوصيل لهذه المنطقة يحتاج إلى تأكيد.'):t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.');
 }
 async function refreshProductEstimate(form) {
   if(!form?.isConnected||!currentProduct)return;
@@ -866,6 +888,15 @@ async function loginPage(signup = false) {
 }
 
 let savedProfileAddress=null;
+const addressBack=addressReturnPath(pageUrl.searchParams.get('return'));
+function savedAddressEditorLink() {
+  const back=addressReturnPath(route);
+  return withLang('/account')+(back?'&return='+encodeURIComponent(back):'')+'#delivery-address';
+}
+function savedAddressSummary({compact=false}={}) {
+  if(!savedProfileAddress) return '';
+  return '<div class="saved-address-summary"><div><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html(savedProfileAddress.city)+(compact?'':' · '+html(savedProfileAddress.address))+'</p></div>'+button(t('Change address','تغيير العنوان'),savedAddressEditorLink())+'</div>';
+}
 let profileAddressUnavailable=false;
 let deliveryEstimateProblem=null;
 
@@ -900,7 +931,7 @@ function buyerAccount() {
     : [t('Open a shop','افتح متجرًا'),t('Apply to open your shop.','قدّم طلب فتح متجرك.'),'/seller/signup']]);
   const admin=me.admin?group(t('Administration','الإدارة'),[[t('Staff workspace','مساحة الإدارة'),t('Review marketplace operations.','راجع عمليات السوق.'),'/admin']]):'';
   return workspace(t('My account','حسابي'),html(me.email||t('You’re signed in','تم تسجيل الدخول')),
-    selling+admin+shopping+(!tour&&!deliveryDemo?profileAddressPanel():'')+'<button class="btn" data-logout>'+t('Sign out','تسجيل الخروج')+'</button>');
+    shopping+(!tour&&!deliveryDemo?'<div id="delivery-address">'+(addressBack?button(t('Back to shopping','العودة إلى التسوّق'),withLang(addressBack)):'')+profileAddressPanel()+'</div>':'')+selling+admin+'<button class="btn" data-logout>'+t('Sign out','تسجيل الخروج')+'</button>');
 }
 
 const action = (label, route, state, revision) => `<button type="button" class="btn small" data-action="${html(route)}" data-state="${state}"${revision !== undefined ? ' data-revision="'+revision+'"' : ''}>${label}</button>`;
@@ -1229,10 +1260,10 @@ function deliveryEstimatePanel() {
   };
   const result=deliveryEstimate;
   const complete=result&&result.delivery!==null;
-  const defaultAddressMarkup=savedProfileAddress
-    ? '<div class="notice"><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html(savedProfileAddress.city)+' · '+html(savedProfileAddress.address)+'</p>'+
-      '<p>'+ (defaultEstimateArea?(estimateArea===defaultEstimateArea?t('Using your saved district.','نستخدم منطقتك المحفوظة.'):t('A different district is selected for this estimate only.','تم اختيار منطقة مختلفة لهذا التقدير فقط.')):t('No exact quoted district match. Choose your district below or update your address.','لا يوجد تطابق دقيق لمنطقتك ضمن عرض السعر. اختر المنطقة أدناه أو حدّث عنوانك.'))+'</p>'+button(t('Edit saved address','عدّل العنوان المحفوظ'),withLang('/account'))+'</div>'
-    : '<p class="muted">'+(profileAddressUnavailable?t('Your saved address could not be loaded. Choose a district manually.','تعذّر تحميل عنوانك المحفوظ. اختر المنطقة يدوياً.'):t('Save a default address once to estimate automatically next time.','احفظ عنواناً افتراضياً مرة واحدة لحساب التكلفة تلقائياً في المرة المقبلة.'))+' '+button(t('My delivery address','عنوان التوصيل الخاص بي'),withLang('/account'))+'</p>';
+  const hasSaved=Boolean(savedProfileAddress);
+  const defaultAddressMarkup=hasSaved
+    ? savedAddressSummary()+(!defaultEstimateArea?'<p class="notice">'+t('Your address is saved. The carrier has not confirmed a price for this exact district.','عنوانك محفوظ. لم تؤكد شركة التوصيل سعراً لهذه المنطقة المحددة.')+'</p>':'')
+    : '<p class="muted">'+(profileAddressUnavailable?t('Your saved address could not be loaded. Choose a district manually or retry.','تعذّر تحميل عنوانك المحفوظ. اختر المنطقة يدوياً أو أعد المحاولة.'):t('Save your address once for automatic estimates.','احفظ عنوانك مرة واحدة لتقدير التوصيل تلقائياً.'))+' '+button(t('My delivery address','عنوان التوصيل الخاص بي'),savedAddressEditorLink())+'</p>';
   const problemMarkup=deliveryEstimateProblem?'<p class="notice" role="status">'+html(errorText(deliveryEstimateProblem))+'</p>':'';
   const resultMarkup=result?'<div data-estimate-result role="status"><h3>'+t('Estimated delivery by shop','رسوم التوصيل التقديرية لكل متجر')+'</h3>'+
     list(result.shipments.map(shipment=>'<li><div><strong>'+html(shipment.seller)+'</strong>'+
@@ -1241,10 +1272,12 @@ function deliveryEstimatePanel() {
     (complete?'<p>'+t('Estimated delivery','إجمالي التوصيل التقديري')+' · '+money(result.delivery)+'</p><p><b>'+t('Estimated total','الإجمالي التقديري')+' · '+money(result.total)+'</b></p>':'<p class="notice">'+t('Total cannot be confirmed until all shop routes are priced.','لا يمكن تأكيد الإجمالي قبل تسعير جميع مسارات المتاجر.')+'</p>')+
     (complete&&!result.verified?'<p class="notice">'+t('Indicative, non-payable total. Each pickup branch must be verified before confirmation.','إجمالي استرشادي غير قابل للدفع؛ يجب التحقق من فرع الاستلام لكل متجر قبل التأكيد.')+'</p>':'')+
     '<p class="muted">'+t('Estimate only; no booking or order has been created.','هذا تقدير فقط؛ لم يتم إنشاء أو حجز أي طلب.')+'</p></div>':'';
-  return '<section class="panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
-    '<p>'+t('Choose one delivery area to estimate a separate shipping fee for each shop in your bag. No order or payment is made.','اختر منطقة التوصيل لتقدير أجرة مستقلة لكل متجر في سلتك. لن يُنشأ أي طلب أو دفع.')+'</p>'+
-    (me.signedIn?defaultAddressMarkup+'<form data-form="estimate-delivery"><label class="field">'+t('Delivery area','منطقة التوصيل')+'<select name="area" required><option value="">'+t('Select area','اختر المنطقة')+'</option>'+options+'<option value="other" '+(estimateArea==='other'?'selected':'')+'>'+t('Other / not listed','أخرى / غير مدرجة')+'</option></select></label><button class="btn primary">'+t('Estimate delivery','احسب التوصيل')+'</button><button type="button" class="btn" id="refresh-bag" '+(deliveryEstimateProblem==='product_unavailable'?'':'hidden')+'>'+t('Refresh bag','حدّث السلة')+'</button></form>':signInPanel(withLang('/bag'),t('Sign in to estimate your bag','سجّل الدخول لحساب رسوم سلتك')))+problemMarkup+resultMarkup+
+  const selector='<label class="field" '+(hasSaved?'hidden':'')+'>'+t('Delivery area','منطقة التوصيل')+'<select name="area" required><option value="">'+t('Select area','اختر المنطقة')+'</option>'+options+'<option value="other" '+(estimateArea==='other'?'selected':'')+'>'+t('Other / not listed','أخرى / غير مدرجة')+'</option></select></label>';
+  const estimateForm='<form data-form="estimate-delivery">'+selector+'<button class="btn primary" '+(hasSaved&&!deliveryEstimateProblem?'hidden':'')+' '+(hasSaved&&!defaultEstimateArea?'disabled':'')+'>'+t(hasSaved?'Retry estimate':'Estimate delivery',hasSaved?'أعد تقدير التوصيل':'احسب التوصيل')+'</button><button type="button" class="btn" id="refresh-bag" '+(deliveryEstimateProblem==='product_unavailable'?'':'hidden')+'>'+t('Refresh bag','حدّث السلة')+'</button></form>';
+  return '<section class="panel delivery-estimate-panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
+    (me.signedIn?defaultAddressMarkup+estimateForm:signInPanel(withLang('/bag'),t('Sign in to estimate your bag','سجّل الدخول لحساب رسوم سلتك')))+problemMarkup+resultMarkup+
     '<details><summary>'+t('Delivery price list','قائمة أسعار التوصيل')+'</summary>'+joudPriceList()+'</details></section>';
+
 }
 
 function bagPage() {
@@ -1257,9 +1290,10 @@ function bagPage() {
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||savedProfileAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const zones=me.cashOnDelivery ? syria.filter(([key])=>['Damascus','Rif Dimashq'].includes(key)) : syria;
+  const useSavedCheckout=Boolean(savedProfileAddress&&zones.some(([key])=>key===savedProfileAddress.governorate)&&['name','city','address','phone'].every(key=>String(savedProfileAddress[key]||'').trim())&&JSON.stringify(address)===JSON.stringify(savedProfileAddress));
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
   const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>'+deliveryEstimatePanel() : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery ? '<p class="notice">'+t('Damascus and Rif Dimashq only. Delivery is charged separately for each shop.','التوصيل ضمن دمشق وريف دمشق فقط. تُحسب أجرة توصيل مستقلة لكل متجر.')+'</p>' : ''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
-    <div class="fields">
+    ${useSavedCheckout?savedAddressSummary():''}<div class="fields" ${useSavedCheckout?'hidden':''}>
       ${me.cashOnDelivery?`<label>${t('Recipient name','اسم المستلم')}<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="${html(address.name)}" required></label>`:''}
       <label>${t('Governorate','المحافظة')}<select name="governorate" required><option value="">${t('Select','اختر')}</option>${governorates}</select></label>
       <label>${t('City or town','المدينة أو البلدة')}<input name="city" maxlength="100" value="${html(address.city)}" required></label>
@@ -1282,8 +1316,7 @@ function bagPage() {
     <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
-    '<div class="panel">'+helpLink()+lines+(bag.length?`<p><b>${t('Items','المنتجات')} · ${money(total)}</b></p>${checkout}${confirmation}`
-      :button(t('Browse products','تصفّح المنتجات'),'/shop',true))+'</div>');
+    bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+lines+'</div><aside class="bag-summary"><div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout+confirmation+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
 }
 
 function optionName(label){
@@ -1701,7 +1734,7 @@ async function sellerPage() {
   const summary='<div class="seller-workspace-summary"><strong>'+html(me.seller.name)+'</strong><span class="status">'+approvalText+'</span><span class="status">'+agreementText+'</span>'+
     (me.seller.delivery_account&&!tour&&!deliveryDemo?'<span class="status">'+t('Delivery account','حساب التوصيل')+' · '+deliveryAccountLabel(me.seller.delivery_account.state)+' · '+t('Live delivery paused','التوصيل الفعلي متوقف')+'</span>':'')+'</div>';
   const locked=sellingReady?'':'<div class="notice seller-locked"><strong>'+t('Selling tools are not available yet','أدوات البيع غير متاحة بعد')+'</strong><p>'+t('Your shop must be approved and its agreement signed before you can manage products, prices, the currency calculator, campaigns, orders and finance.','يجب اعتماد المتجر وتوقيع اتفاقيته لتتمكن من إدارة المنتجات والأسعار وحاسبة سعر الصرف والحملات والطلبات والمالية.')+'</p>'+button(t('Check the agreement','تحقّق من الاتفاقية'),tabLink('/seller','agreements'))+'</div>';
-  return workspace(title,html(me.email||t('Your seller account','حساب البائع')),summary+sellerNavigation(labels,selected)+locked + content + (selected==='overview'&&approved&&me.seller.agreement_signed?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+'</div>':''));
+  return workspace(title,html(me.email||t('Your seller account','حساب البائع')),summary+'<div class="workspace-layout"><aside class="workspace-side">'+sellerNavigation(labels,selected)+'</aside><div class="workspace-content">'+locked + content + (selected==='overview'&&approved&&me.seller.agreement_signed?'<div class="actions">'+button(t('Create product','أنشئ منتجًا'),tabLink('/seller','new'),true)+button(t('Manage orders','أدر الطلبات'),tabLink('/seller','orders'))+button(t('View my shop','عرض متجري'),storePath(me.seller.shop_slug))+(!tour&&!deliveryDemo?button(t('Add event service','أضف خدمة مناسبات'),tabLink('/seller','event-services')+'#event-service-editor'):'')+'</div>':'')+'</div></div>');
 }
 
 const shipmentLabels={
@@ -2338,7 +2371,7 @@ async function adminPage() {
       [t('Listings awaiting review','منتجات بانتظار المراجعة'),totals.pending_products],
       [t('Orders placed','الطلبات المسجّلة'),totals.orders],[t('Signatures outstanding','توقيعات مطلوبة'),totals.pending_agreements]])+'<div class="actions">'+button(t('Review applications','راجع الطلبات'),tabLink('/admin','sellers'),true)+button(t('Review products','راجع المنتجات'),tabLink('/admin','products'))+button(t('Open orders','افتح الطلبات'),tabLink('/admin','orders'))+'</div>';
   }
-  return workspace(title,html(me.email||t('Manage the Momty marketplace.','أدر سوق مومتي.')),'<div class="workspace-actions actions">'+button(t('← My account','→ حسابي'),withLang('/account'))+button(t('Browse marketplace','تصفّح السوق'),withLang('/shop'))+'</div>'+tabs('/admin',labels,selected)+content);
+  return workspace(title,html(me.email||t('Manage the Momty marketplace.','أدر سوق مومتي.')),'<div class="workspace-layout"><aside class="workspace-side"><div class="workspace-actions actions">'+button(t('← My account','→ حسابي'),withLang('/account'))+button(t('Browse marketplace','تصفّح السوق'),withLang('/shop'))+'</div>'+tabs('/admin',labels,selected)+'</aside><div class="workspace-content">'+content+'</div></div>');
 }
 
 async function favoritesPage() {
@@ -2818,6 +2851,7 @@ main.addEventListener('submit', event => {
         savedProfileAddress=(await api('account/address','PATCH',{address:fields})).address;
         await render();
         toast(t('Default delivery address saved.','تم حفظ عنوان التوصيل الافتراضي.'));
+        if(addressBack)location.assign(withLang(addressBack));
         return;
       }
       case 'remove-profile-address': {
@@ -3283,7 +3317,7 @@ async function start() {
     if (location.hash === '#baby-categories') $('#baby-categories')?.scrollIntoView({block:'start'});
     if (location.hash === '#search') $('.header-search input[type=search]')?.focus();
     if (['#reviews','#buy'].includes(location.hash)) $(location.hash)?.scrollIntoView();
-    if (location.hash === '#product-editor' || location.hash.startsWith('#inventory-')) {
+    if (['#product-editor','#delivery-address','#event-service-editor'].includes(location.hash) || location.hash.startsWith('#inventory-')) {
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
     }
   } catch (error) {
