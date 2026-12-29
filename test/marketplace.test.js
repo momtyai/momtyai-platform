@@ -1408,6 +1408,15 @@ test('shop privacy, signature notices, campaign inventory and historical order p
   const offer=price=>request('seller/campaigns','POST',seller,{id:campaign.id,product:id,revision:1,prices:[{option:'',price}]});
   assert.equal((await offer(19499))[0],400);
   assert.equal((await offer(15000))[0],200);
+  await request('seller/register','POST',other,{name:'No access to fixture campaign products'});
+  await approveSeller(request,other);
+  for(const [role,endpoint] of [[seller,'seller/campaigns'],[admin,'admin/campaigns']]){
+    const entries=(await request(endpoint,'GET',role))[1].prices;
+    assert.equal(entries.find(row=>row.product_id===id).photo,product.photo);
+    assert.equal(Object.hasOwn(entries.find(row=>row.product_id===id),'facts'),false);
+  }
+  assert.equal((await request('seller/campaigns','GET',other))[1].prices.length,0);
+  assert.equal((await request('admin/campaigns','GET',other))[0],403);
   assert.equal((await request('products/'+id))[1].price,15000);
   const order=price=>request('orders','POST',buyer,checkoutData([{id,quantity:1,price}]));
   assert.equal((await order(19500))[0],409);

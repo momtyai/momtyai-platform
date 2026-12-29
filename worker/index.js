@@ -1210,9 +1210,10 @@ async function campaignRoute(db,method,data,user,staff) {
   const rate=settings?.updated_by?settings.commission_bps:null;
   if(method==='GET'){
     const campaigns=await rows(db,'SELECT id,title,starts_at,ends_at,commission_bps,discount_bps,cancelled FROM campaigns ORDER BY starts_at DESC LIMIT 50');
-    const prices=await rows(db,`SELECT cp.*,p.name_en,p.name_ar,s.name AS shop,v.label,p.review_revision FROM campaign_prices cp
-      JOIN products p ON p.id=cp.product_id JOIN sellers s ON s.id=p.seller_id LEFT JOIN product_variants v ON v.id=cp.option_key
+    const entries=await rows(db,`SELECT cp.*,p.name_en,p.name_ar,p.photo AS cover,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS facts,v.photo_key,s.name AS shop,v.label,p.review_revision FROM campaign_prices cp
+      JOIN products p ON p.id=cp.product_id JOIN sellers s ON s.id=p.seller_id LEFT JOIN product_variants v ON v.id=cp.option_key AND v.product_id=p.id
       WHERE cp.campaign_id IN (SELECT id FROM campaigns ORDER BY starts_at DESC LIMIT 50) ${staff?'':'AND p.seller_id=?'}`,...(staff?[]:[user.id]));
+    const prices=await Promise.all(entries.map(async ({cover,facts,photo_key,...entry})=>({...entry,photo:await selectedListingPhoto(cover,facts,photo_key)})));
     return json({campaigns,prices,rate});
   }
   if(staff&&method==='POST'){
@@ -2015,7 +2016,7 @@ async function api(request, env, path) {
     if (path.endsWith('/ledger')) return settlementLedger(db,env,request,user.id);
     const [items,shipments]=await Promise.all([
       rows(db,`SELECT i.id,i.order_id,i.seller_id,i.name_en,i.name_ar,i.variant_label,i.quantity,i.state,i.unit_price,
-        i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},o.payment_mode,o.currency,o.created_at
+        i.commission_bps,i.return_state,i.refund_amount,i.delivery_fee,${returnDetails},${purchasedPhotoColumns},o.payment_mode,o.currency,o.created_at
         FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=?${financeScope(env)} ORDER BY o.created_at DESC`,user.id),
       rows(db,`SELECT sh.id,sh.order_id,sh.seller_id,sh.status,sh.subtotal,sh.delivery,sh.collected,sh.updated_at,CAST(${remittedCash} AS BIGINT) AS remitted,CAST(${recordedPayouts} AS BIGINT) AS paid_out
         FROM shipments sh JOIN orders o ON o.id=sh.order_id WHERE sh.seller_id=?${financeScope(env)} ORDER BY sh.updated_at DESC`,user.id)

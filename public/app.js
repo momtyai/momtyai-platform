@@ -911,9 +911,20 @@ function readFacts(item) {
 const orderLabel = item => localized(item) + ' × ' + item.quantity;
 const list = items => items.length ? '<ul class="items">' + items.join('') + '</ul>' : empty(t('Nothing here yet.','لا توجد بيانات بعد.'));
 
+// Private workspaces use the already-authorized cover or the purchased snapshot.
+function workspaceProductThumb(photo, label=t('Product photo','صورة المنتج')) {
+  return `<img class="order-thumb" data-product-photo src="${productPhotoSrc(photo)}" alt="${html(photo ? label : missingProductPhotoLabel)}" width="64" height="64" loading="lazy">`;
+}
+function listingThumb(item,variant) {
+  return workspaceProductThumb(selectedProductPhoto(item,variant));
+}
+function orderSnapshotThumb(item) {
+  const photo=item.has_inline_photo ? '/api/order-items/'+encodeURIComponent(item.id)+'/photo' : item.photo;
+  return workspaceProductThumb(photo,t('Product photo at purchase','صورة المنتج وقت الشراء'));
+}
 function orderItemHeading(item,details='') {
   const photo = item.has_inline_photo ? '/api/order-items/'+encodeURIComponent(item.id)+'/photo' : item.photo;
-  const image = photo ? `<img class="order-thumb" data-product-photo src="${html(photo)}" alt="${t('Product photo at purchase','صورة المنتج وقت الشراء')}" loading="lazy">` : '';
+  const image = orderSnapshotThumb(item);
   return `<div class="order-line">${image}<div>
     <strong>${orderLabel(item)}${item.variant_label?' · '+optionName(item.variant_label):''}</strong>
     ${!photo && !tour && !deliveryDemo ? `<small>${t('Order photo unavailable','صورة الطلب غير متاحة')}</small>` : ''}
@@ -1303,7 +1314,7 @@ function sellerPriceField(name,value,{base=false,currency='SYP'}={}) {
     return `<div ${base?'data-base-field':''}>${input}</div>`;
   const record=currentSellerPriceRate();
   return `<div class="seller-price-field" ${base?'data-base-field':''}>${input}
-    <details class="seller-price-calculator" data-cost-calculator><summary>${t('Private cost calculator (optional)','حاسبة التكاليف الخاصة (اختياري)')}</summary>
+    <details class="seller-price-calculator" data-cost-calculator ${base?'open':''}><summary>${t('USD → new SYP · Private calculator','حاسبة خاصة: الدولار إلى الليرة السورية الجديدة')}</summary>
       <p class="muted">${t('For internal cost reference only. Buyers see and pay only your confirmed SYP price. This does not change existing prices or orders.','مرجع داخلي للتكلفة فقط. يرى المشتري السعر الذي تؤكّده بالليرة السورية ويدفع بها فقط. لا تغيّر الحاسبة الأسعار أو الطلبات الحالية.')}</p>
       <label>${t('Reference amount (USD)','المبلغ المرجعي (دولار أمريكي)')}<input data-cost-usd type="text" inputmode="decimal" maxlength="15" autocomplete="off"></label>
       <label>${t('Your exchange rate (new SYP per 1 USD)','سعر الصرف لديك (ليرة سورية جديدة لكل دولار أمريكي واحد)')}<input data-cost-rate type="text" inputmode="decimal" maxlength="15" autocomplete="off" value="${html(record?.rate||'')}"></label>
@@ -1610,7 +1621,7 @@ async function sellerPage() {
           button(t('Edit product','تعديل المنتج'),tabLink('/seller','listings') + '&edit='+item.id+'#product-editor') +
           (item.state === 'active' || item.review_state === 'pending' ? action(item.state==='active'?t('Move to draft','إعادة للمسودة'):t('Withdraw to draft','اسحب للمسودة'),path,'draft',item.review_revision)
             : action(t('Submit for approval','أرسل للمراجعة'),path,'submit',item.review_revision))+action(t('Archive','أرشفة'),path,'archive',item.review_revision);
-        return `<li data-listing-name="${html(item.name_ar+' '+item.name_en)}" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div>
+        return `<li data-listing-name="${html(item.name_ar+' '+item.name_en)}" id="notice-product-${html(item.id)}"><div class="order-line">${listingThumb(item)}<div><strong>${localized(item)}</strong><small>${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}${item.review_note ? '<small>'+html(item.review_note)+'</small>' : ''}</div></div>
           <div class="actions">${listingStatus(item)}${buttons}</div></li>`;
       })));
     } else if (selected === 'inventory') {
@@ -1628,7 +1639,7 @@ async function sellerPage() {
           <form class="inventory-form" data-form="variant" data-id="${item.id}" data-revision="${item.review_revision}">
             ${colorFields()+variantPhotoField(photos)}<button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form></details>`:'';
         const ready=productPhotos(item).length>=MIN_LISTING_PHOTOS || Boolean(tour);
-        return `<li id="inventory-${item.id}"><div><strong>${localized(item)}</strong> ${listingStatus(item)}
+        return `<li id="inventory-${item.id}"><div class="inventory-item"><div class="order-line">${listingThumb(item)}<div><strong>${localized(item)}</strong> ${listingStatus(item)}</div></div>
           ${ready?optionsList+add:`<p>${t('Add two different photos before updating this listing.','أضف صورتين مختلفتين قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
       })));
     } else if (selected === 'orders') {
@@ -1657,10 +1668,10 @@ async function sellerPage() {
       ],'finance-metrics')+panel(t('Completed order items','عناصر الطلبات المكتملة'),statement.items.length?list(statement.items.map(item=>{
         const gross=item.quantity*item.unit_price;
         const commission=item.commission_amount;
-        return `<li><div><strong>${localized(item)}</strong><small>#${html(item.order_id.slice(0,8))} · ${html(orderDate(item.created_at))} · ${item.payment_mode==='test'?t('Simulated','تجريبي'):t('Cash on delivery','الدفع عند الاستلام')}</small>
+        return `<li><div class="order-line">${orderSnapshotThumb(item)}<div><strong>${localized(item)}</strong><small>#${html(item.order_id.slice(0,8))} · ${html(orderDate(item.created_at))} · ${item.payment_mode==='test'?t('Simulated','تجريبي'):t('Cash on delivery','الدفع عند الاستلام')}</small>
           <small>${t('Gross','الإجمالي')} · ${money(gross,item.currency)} · ${t('Returned product value','قيمة المنتجات المرتجعة')} · ${money(item.refund_amount||0,item.currency)}</small>
           <small>${t('Commission','العمولة')} · ${money(commission,item.currency)} · ${t('Estimated net','الصافي التقديري')} · ${money(gross-(item.refund_amount||0)-commission-(item.return_delivery_fee||0),item.currency)}</small>
-          ${item.return_state?'<small>'+t('Return status','حالة الإرجاع')+' · '+html(item.return_state)+'</small>':''}</div></li>`;
+          ${item.return_state?'<small>'+t('Return status','حالة الإرجاع')+' · '+html(item.return_state)+'</small>':''}</div></div></li>`;
       })):empty(t('No completed cash-on-delivery or simulated sales yet.','لا توجد مبيعات مكتملة بالدفع عند الاستلام أو مبيعات تجريبية بعد.')))+
       panel(t('Carrier collections','تحصيلات شركة التوصيل'),statement.shipments.length?list(statement.shipments.map(shipment=>`<li><div><strong>#${html(shipment.order_id.slice(0,8))}</strong>
         <small>${t('Amount due','المبلغ المطلوب')} · ${money(shipment.subtotal+shipment.delivery,'SYP')}</small>
@@ -2059,18 +2070,18 @@ function campaignPage(data, dashboard) {
     const state=c.cancelled?t('Cancelled','ملغاة'):!active?t('Ended','منتهية'):c.starts_at>Date.now()?t('Upcoming','قادمة'):t('Running','جارية');
     const entries=prices.filter(x=>x.campaign_id===c.id);
     const summary='<p><span class="status">'+state+'</span> '+campaignDate(c.starts_at)+' – '+campaignDate(c.ends_at)+'</p><p>'+t('Commission','العمولة')+' '+c.commission_bps/100+'% · '+t('Minimum discount','أقل خصم')+' '+c.discount_bps/100+'%</p>';
-    let content=entries.map(x=>'<p>'+html(x.shop)+' · '+localized(x)+' '+html(x.label)+' · '+money(x.offer_price)+(x.revision!==x.review_revision?' · '+t('Resubmit after edit','يلزم إعادة المشاركة بعد التعديل'):'')+'</p>').join('');
+    let content=entries.map(x=>'<div class="order-line campaign-product">'+workspaceProductThumb(x.photo)+'<p>'+html(x.shop)+' · '+localized(x)+' '+html(x.label)+' · '+money(x.offer_price)+(x.revision!==x.review_revision?' · '+t('Resubmit after edit','يلزم إعادة المشاركة بعد التعديل'):'')+'</p></div>').join('');
     if(staff&&active) content+='<form data-form="cancel-campaign" data-id="'+html(c.id)+'"><button class="btn">'+t('End campaign','إنهاء الحملة')+'</button></form>';
     if(!staff&&active&&rate>c.commission_bps){
       const items=dashboard.products.filter(p=>p.state==='active'&&!p.archived&&!p.paused&&p.review_state==='approved'&&p.currency==='SYP');
       content+=items.length?items.map(p=>{
         const options=dashboard.variants.filter(v=>v.product_id===p.id);
         if(!options.length)options.push({id:'',price:p.price,stock:p.stock});
-        return '<details><summary>'+localized(p)+'</summary><form data-form="offer" data-id="'+c.id+'" data-product="'+p.id+'" data-revision="'+p.review_revision+'">'+
+        return '<details><summary><span class="campaign-summary">'+listingThumb(p)+localized(p)+'</span></summary><form data-form="offer" data-id="'+c.id+'" data-product="'+p.id+'" data-revision="'+p.review_revision+'">'+
           options.map(v=>{
             const current=entries.find(r=>r.product_id===p.id&&r.option_key===v.id&&r.revision===p.review_revision);
             const max=Math.floor(v.price*(10000-c.discount_bps)/10000)/100;
-            return '<label class="field">'+html(v.label)+' · '+money(v.price)+' · '+t('Stock','المخزون')+' '+v.stock+' · '+t('Maximum offer price','أعلى سعر للعرض')+' '+money(max*100)+
+            return '<label class="field"><span class="order-line">'+(v.id?listingThumb(p,v):'')+'<span>'+html(v.label)+' · '+money(v.price)+' · '+t('Stock','المخزون')+' '+v.stock+' · '+t('Maximum offer price','أعلى سعر للعرض')+' '+money(max*100)+'</span></span>'+
               '<input data-offer="'+html(v.id)+'" data-bps="'+c.commission_bps+'" required type="number" min=".01" max="'+max+'" step=".01" value="'+(current?current.offer_price/100:'')+'"><small></small></label>';
           }).join('')+'<button class="btn primary">'+t('Confirm offer for this product','تأكيد العرض لهذا المنتج')+'</button></form></details>';
       }).join(''):empty(t('No eligible published products.','لا توجد منتجات منشورة مؤهلة.'));
@@ -2237,13 +2248,13 @@ async function adminPage() {
       const options=(variants||[]).filter(option=>option.product_id===item.id);
       const warning=listingReview(readFacts(item),item.description_en+' '+item.description_ar);
       const fieldLabels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care','العناية'),age_months:t('age','العمر')};
-      return `<li class="moderation-item" id="notice-product-${html(item.id)}"><div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}
+      return `<li class="moderation-item" id="notice-product-${html(item.id)}"><div><div class="order-line">${listingThumb(item)}<div><strong>${localized(item)}</strong><small>${html(item.seller)} · ${money(item.available_price ?? item.price,item.currency)} · ${item.available_stock ?? item.stock} ${t('in stock','في المخزون')}</small>${listingNotice(item)}</div></div>
         ${!tour && !item.signed ? button(t('Review shop agreement','راجع اتفاقية المتجر'),tabLink('/admin','sellers')+'&focus='+encodeURIComponent(item.seller_id)) : ''}
         <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
           ${photos.length<MIN_LISTING_PHOTOS&&!tour?`<p class="notice">${t('Two different, usable photos are required before approval.','الموافقة تتطلب صورتين مختلفتين وصالحتين للمنتج.')}</p>`:''}
           ${options.length?`<ul class="items">${options.map(option=>`<li><div class="order-line">
-            ${photos[option.photo_index]?`<img class="order-thumb" data-product-photo src="${productPhotoSrc(photos[option.photo_index])}" alt="${t('Option photo','صورة الخيار')}">`:''}
+            ${listingThumb(item,option)}
             <span>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</span></div></li>`).join('')}</ul>`:''}
           ${warning.missing.length?'<p class="notice">'+t('Missing facts','مواصفات ناقصة')+' · '+warning.missing.map(key=>fieldLabels[key]).join(', ')+'</p>':''}
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}

@@ -25,7 +25,7 @@ img { width: 100%; display: block; }
 [hidden] { display: none !important; }
 .order-record { margin-block-start: 1rem; }
 .order-line { display: flex; align-items: flex-start; gap: .75rem; min-inline-size: 0; overflow-wrap: anywhere; }
-.order-thumb { flex: none; inline-size: 56px; block-size: 56px; border-radius: 8px; object-fit: cover; }
+.order-thumb { flex: none; inline-size: 64px; block-size: 64px; border-radius: 8px; object-fit: cover; background: var(--soft); }
 .order-events { padding-inline-start: 1.25rem; }
 .wrap { width: min(1260px, calc(100% - 88px)); margin-inline: auto; }
 .skip { position: fixed; inset-inline-start: 15px; top: 0; padding: 10px 14px; background: var(--paper); translate: 0 -110%; z-index: 5; }
@@ -394,3 +394,9 @@ body:has(.workspace-bar) .workspace h1 { font-size:clamp(1.85rem,3.5vw,2.8rem); 
 .seller-overview-cards { grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); }
 .seller-overview-card { display:grid; gap:3px; }
 .seller-overview-card small { font-size:.8rem; color:var(--muted); }
+
+.inventory-item { width:100%; }
+.inventory-item > .order-line { margin-block-end:12px; }
+.campaign-product { align-items:center; margin-block:10px; }
+.campaign-product p { margin:0; }
+.campaign-summary { display:inline-flex; align-items:center; gap:.75rem; max-width:calc(100% - 1.5rem); vertical-align:middle; overflow-wrap:anywhere; }
