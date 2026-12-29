@@ -342,12 +342,13 @@ test('listing photos and color changes require approval for the exact revision',
   const request = await setup();
   await request('seller/register','POST',seller,{name:'Color store'});
   assert.equal((await approveSeller(request,seller))[0],200);
-  for (const photos of [product.photos.slice(0,2),[product.photos[0],product.photos[0],product.photos[2]]]) {
-    assert.deepEqual(await request('seller/products','POST',seller,{...product,photos}),[400,{error:'three_photos_required'}]);
+  for (const photos of [[],product.photos.slice(0,1),[product.photos[0],product.photos[0]],Array.from({length:6},(_,i)=>'https://example.com/photo-'+i+'.webp')]) {
+    assert.deepEqual(await request('seller/products','POST',seller,{...product,photos}),[400,{error:'listing_photo_count'}]);
   }
   assert.equal((await request('seller/products','POST',seller,{...product,photos:[...product.photos.slice(0,2),'http://example.com/not-https.webp']}))[0],400);
   const color={label:'Blue',price:20000,stock:3};
-  const [created,{id}]=await request('seller/products','POST',seller,{...product,variants:[color]});
+  const twoPhotos=product.photos.slice(0,2);
+  const [created,{id}]=await request('seller/products','POST',seller,{...product,photos:twoPhotos,variants:[color]});
   assert.equal(created,201);
   const review=await request('admin','GET',admin);
   assert.equal(review[1].products[0].review_state,'pending');
@@ -359,7 +360,7 @@ test('listing photos and color changes require approval for the exact revision',
   const variant=review[1].variants[0].id;
   assert.equal((await request('products/'+id))[0],404);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
-  assert.deepEqual(JSON.parse((await request('products/'+id))[1].facts).photos,product.photos);
+  assert.deepEqual(JSON.parse((await request('products/'+id))[1].facts).photos,twoPhotos);
   assert.equal(JSON.parse((await request('products/'+id))[1].facts).material_en,'Cotton');
   const [card]=(await request('products?view=cards&stock=1'))[1];
   assert.equal(card.photo,product.photos[0]);
@@ -373,10 +374,13 @@ test('listing photos and color changes require approval for the exact revision',
   assert.equal((await request('seller/products/'+id+'/variants/'+variant,'PATCH',seller,{...color,...revision1,label:'Navy',stock:4}))[0],200);
   assert.equal((await request('products/'+id))[0],404);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
-  const edited={...product,revision:2,expected_stock:2,expected_price:19500,name_en:'Updated baby bib'};
+  const edited={...product,photos:twoPhotos,revision:2,expected_stock:2,expected_price:19500,name_en:'Updated baby bib'};
   assert.equal((await request('seller/products/'+id,'PATCH',seller,edited))[0],200);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],409);
-  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:3}))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'reject',note:'Blurred detail photo',revision:3}))[0],200);
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,{state:'submit',revision:3}))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:4}))[0],200);
   const [,published]=await request('products/'+id);
   assert.equal(published.name_en,'Updated baby bib');
   assert.deepEqual(published.variants,[{id:variant,label:'Navy',stock:4,price:20000}]);
@@ -1722,4 +1726,56 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   assert.deepEqual(await request('orders','POST',buyer,{...fresh,quoteId:requote.quoteId}),[409,{error:'delivery_quote_unavailable'}]);
   assert.equal((await request('orders','POST',buyer,order))[0],200);
   const count=await db.prepare('SELECT COUNT(*) AS n FROM orders').first();assert.equal(count.n,1);
+});
+
+test('cosmetics is a real moderated physical-goods category while services are never sold as products',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+  const details={name:'Cosmetic fixture shop',description:'Synthetic test shop',contact:address,categories:['cosmetics']};
+  assert.equal((await request('seller/register','POST',seller,details))[0],201);
+  assert.equal((await approveSeller(request,seller))[0],200);
+  assert.equal((await request('me','GET',seller))[1].seller.shop_categories,'cosmetics');
+  const [created,listing]=await request('seller/products','POST',seller,{...product,category:'cosmetics',name_en:'Sample cream',name_ar:'كريم اختباري'});
+  assert.equal(created,201);
+  assert.deepEqual((await request('products?category=cosmetics'))[1],[]);
+  assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('products?category=cosmetics&view=cards'))[1][0].category,'cosmetics');
+  for (const q of ['cosmetics','مستحضرات التجميل']) {
+    assert.deepEqual((await request('products?q='+encodeURIComponent(q)))[1].map(x=>x.id),[listing.id]);
+  }
+  assert.deepEqual((await request('products?category=feeding'))[1],[]);
+  assert.equal((await request('seller/products','POST',seller,{...product,category:'gender-reveal'}))[0],400);
+  assert.equal((await request('seller/products','POST',seller,{...product,category:'other'}))[0],400);
+  assert.equal((await request('orders','POST',buyer,checkoutData([{id:listing.id,quantity:1,price:product.price}])))[0],409);
+});
+
+test('Dormant email OTP only issues verified and scoped native sessions', async()=>{
+  const previous=globalThis.fetch; let calls=[],used=false,confirmed=true,anonymous=false,autoConfirm=false,returnedEmail=buyer[1],providerDown=false,runtime;
+  globalThis.fetch=async(input,opts)=>{
+    const url=new URL(input); assert.equal(url.origin,'https://auth.example.test'); calls.push(url.pathname); const body=opts.body?JSON.parse(opts.body):{};
+    if(url.pathname.endsWith('/settings'))return Response.json({external:{email:true},mailer_autoconfirm:autoConfirm});
+    if(url.pathname.endsWith('/otp')){assert.equal(body.create_user,true);return providerDown?Response.json({}, {status:503}):Response.json({});}
+    if(url.pathname.endsWith('/verify')){assert.equal(body.type,'email');if(body.token!=='123456'||used)return Response.json({error_code:'otp_expired'},{status:400});used=true;return Response.json({access_token:'opaque-test-token'});}
+    if(url.pathname.endsWith('/user')){assert.equal(opts.headers.Authorization,'Bearer opaque-test-token');return Response.json({email:returnedEmail,email_confirmed_at:confirmed?'2026-12-29T00:00:00Z':null,is_anonymous:anonymous});}
+    throw new Error('Unexpected provider call');
+  };
+  try {
+    const request=await setup({headers:true,captureEnv:env=>runtime=env,env:{MOMTY_REQUIRE_NATIVE_AUTH:'1',SUPABASE_URL:'https://auth.example.test',SUPABASE_PUBLISHABLE_KEY:'test'}});
+    const data={email:buyer[1],code:'123456',next:'/orders'};
+    const send=(dataArg=data,requestOrigin=origin)=>request('auth/otp/email/send','POST',null,dataArg,requestOrigin);
+    const verify=(dataArg=data)=>request('auth/otp/email/verify','POST',null,dataArg);
+    assert.equal((await request('auth/options'))[1].emailOtp,undefined); assert.equal((await send())[0],503); assert.equal(calls.length,0);
+    runtime.MOMTY_EMAIL_OTP_ENABLED='1';runtime.MOMTY_HOSTED_PILOT='1';assert.equal((await send())[0],503);assert.equal(calls.length,0);delete runtime.MOMTY_HOSTED_PILOT;
+    assert.equal((await request('auth/options'))[1].emailOtp,true); assert.equal((await send(data,'https://foreign.test'))[0],403);assert.equal(calls.length,0);
+    assert.equal((await verify({...data,code:'abc'}))[0],400);assert.equal(calls.length,0);
+    const [sent,,sentHeaders]=await send();assert.equal(sent,200);assert.equal(sentHeaders.has('set-cookie'),false);
+    assert.equal((await verify({...data,code:'999999'}))[0],400);
+    const [status,result,headers]=await verify();assert.equal(status,200);assert.equal(result.next,'/orders');assert.match(headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);
+    const session=headers.get('set-cookie').split(';')[0];assert.equal((await request('me','GET',null,null,origin,session))[1].email,buyer[1]);assert.equal((await request('admin','GET',null,null,origin,session))[0],403);
+    assert.equal((await verify())[0],400);used=false;returnedEmail='other@momty.test';assert.equal((await verify())[0],403);
+    used=false;returnedEmail=buyer[1];confirmed=false;assert.equal((await verify())[0],403);used=false;confirmed=true;anonymous=true;assert.equal((await verify())[0],403);
+    used=false;anonymous=false;assert.equal((await verify({...data,next:'https://evil.test'}))[1].next,'/account');
+    autoConfirm=true;assert.equal((await send({email:'other@momty.test'}))[0],503);autoConfirm=false;
+    providerDown=true;assert.equal((await send({email:'test@momty.test'}))[0],503);providerDown=false;
+    for(let i=0;i<3;i++)assert.equal((await send())[0],200);const n=calls.length;assert.equal((await send())[0],429);assert.equal(calls.length,n);
+  } finally {globalThis.fetch=previous;}
 });

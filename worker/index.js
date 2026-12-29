@@ -1,9 +1,9 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { syria, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
-const categories = ["newborn","feeding","bath","clothing","diapering","nursery","travel","car_seats","toys","safety","maternity"];
+const categories = Object.keys(categoryNames);
 const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
@@ -53,14 +53,14 @@ const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id
 const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
   WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
 const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_ar','s.name',
-  "CASE p.category WHEN 'newborn' THEN 'newborn حديثو الولادة' WHEN 'feeding' THEN 'feeding الاطعام' ELSE 'bath time الاستحمام' END"];
+  "CASE p.category "+Object.entries(categoryNames).map(([key,labels])=>"WHEN '"+key+"' THEN '"+labels.join(' ').replace(/'/g,"''")+"'").join(' ')+" ELSE '' END"];
 const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
   `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
 function visible(db) {
   const ready = db.dialect === 'postgres'
     ? `CASE WHEN p.facts IS JSON OBJECT THEN
         CASE WHEN jsonb_typeof((p.facts::jsonb)->'photos')='array'
-          THEN jsonb_array_length((p.facts::jsonb)->'photos')>=3 ELSE false END
+          THEN jsonb_array_length((p.facts::jsonb)->'photos') BETWEEN ${MIN_LISTING_PHOTOS} AND ${MAX_LISTING_PHOTOS} ELSE false END
         AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'material'),''),'')<>''
         AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'size'),''),'')<>''
         AND COALESCE(NULLIF(BTRIM((p.facts::jsonb)->>'care'),''),'')<>''
@@ -68,7 +68,7 @@ function visible(db) {
           THEN ((p.facts::jsonb)->>'age_months')::integer BETWEEN 0 AND 144 ELSE false END
       ELSE false END`
     : `CASE WHEN json_valid(p.facts) THEN
-        COALESCE(json_array_length(json_extract(p.facts,'$.photos')),0)>=3
+        COALESCE(json_array_length(json_extract(p.facts,'$.photos')),0) BETWEEN ${MIN_LISTING_PHOTOS} AND ${MAX_LISTING_PHOTOS}
         AND length(trim(COALESCE(json_extract(p.facts,'$.material'),'')))>0
         AND length(trim(COALESCE(json_extract(p.facts,'$.size'),'')))>0
         AND length(trim(COALESCE(json_extract(p.facts,'$.care'),'')))>0
@@ -132,10 +132,10 @@ function imageUrl(value) {
   return url.href;
 }
 
-async function listingPhotos(values, minimum=3) {
-  if (!Array.isArray(values) || values.length < minimum || values.length > 5) fail(400,'three_photos_required');
+async function listingPhotos(values, minimum=MIN_LISTING_PHOTOS) {
+  if (!Array.isArray(values) || values.length < minimum || values.length > MAX_LISTING_PHOTOS) fail(400,'listing_photo_count');
   const photos = values.map(imageUrl);
-  if (new Set(photos).size !== photos.length) fail(400,'three_photos_required');
+  if (new Set(photos).size !== photos.length) fail(400,'listing_photo_count');
   for (const photo of photos) {
     if (!photo.startsWith('data:')) continue;
     const { default: sharp } = await import('sharp');
@@ -574,6 +574,7 @@ function accountPassword(value) {
   return value;
 }
 const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOOGLE_CLIENT_SECRET);
+const emailOtpEnabled = env => env.MOMTY_EMAIL_OTP_ENABLED === '1' && env.MOMTY_HOSTED_PILOT !== '1' && supabaseEnabled(env);
 
 function authDestination(value) {
   if (typeof value !== 'string' || !/^\/(account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
@@ -638,7 +639,7 @@ async function authentication(request,env,path) {
   const url = new URL(request.url);
   const base = '/api/auth/';
   if (request.method === 'GET' && path === base+'options') {
-    return json({email:emailEnabled(env),password:supabaseEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1'});
+    return json({email:emailEnabled(env),password:supabaseEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1',...(emailOtpEnabled(env)?{emailOtp:true}:{})});
   }
   if (request.method === 'GET' && path === base+'google' && googleEnabled(env)) {
     const state = randomToken(), verifier = randomToken();
@@ -705,6 +706,30 @@ async function authentication(request,env,path) {
       return json({ok:true});
     }
     const session=await supabaseAuth(env,'token?grant_type=password',{email,password});
+    if (!session.access_token) fail(403,'email_not_confirmed');
+    const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
+    if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
+    const response=json({next:authDestination(data.next)});
+    response.headers.append('Set-Cookie',await startSession(db,email));
+    return response;
+  }
+  if (emailOtpEnabled(env) && (path===base+'otp/email/send' || path===base+'otp/email/verify')) {
+    const email=emailAddress(data.email);
+    const sending=path===base+'otp/email/send';
+    if (!sending && (typeof data.code!=='string' || !/^[0-9]{6}$/.test(data.code))) fail(400,'invalid_otp');
+    await rateLimit(db,'otp-email-global:'+(sending?'send':'verify'),sending?100:300);
+    await rateLimit(db,'otp-email:'+email+':'+(sending?'send':'verify'),sending?4:10);
+    await requireConfirmedEmailProvider(env);
+    if (sending) {
+      await supabaseAuth(env,'otp',{email,create_user:true});
+      return json({ok:true});
+    }
+    let session;
+    try { session=await supabaseAuth(env,'verify',{email,token:data.code,type:'email'}); }
+    catch (error) {
+      if (error instanceof RequestError && error.status===400) fail(400,'invalid_otp');
+      throw error;
+    }
     if (!session.access_token) fail(403,'email_not_confirmed');
     const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
     if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
@@ -2029,7 +2054,7 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const route = /^\/(tour|shop|stores|services\/gender-reveal|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;

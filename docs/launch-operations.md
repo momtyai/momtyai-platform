@@ -7,7 +7,7 @@ Keep production checkout paused until the founder authorizes opening and all evi
 - Operations records the daily order cap, invitation list, named support and finance owners, escalation contact and cover during holidays. Seller acceptance and preparation hours remain drafts. Ready means packed, not collected.
 - Configure MOMTY_SUPPORT_EMAIL or MOMTY_SUPPORT_WHATSAPP (international format starting with +). Verify /help in Arabic and English, then test an inbound enquiry and response. Use only a dedicated public channel.
 - Confirm commission, return window, refusal costs, payout method and weekday, negative balances and dispute period. Payouts are weekly on Thursdays after confirmed collection and return reconciliation. Do not issue a draft.
-- Verify staff access and two real shops with signed copies and pickup details. Confirm each has a visible, reviewed, in-stock listing with accurate photos, variant prices, care and material.
+- Verify staff access and two real shops with signed copies and pickup details. Confirm each has a visible, reviewed, in-stock listing with at least two different, clear product photos (3–5 recommended; square 1200 × 1200 px recommended), variant prices, care and material. Staff review/approval is required; reject blurry, misleading or broken photos with a reason.
 - With a consenting tester, add a product as guest, sign up, confirm email, sign in, reset password and verify the original bag. Check Arabic mobile navigation and session isolation.
 - Require Joud rates, units, pickup cutoff, coverage, rejection of excluded addresses, booking, tracking and COD evidence. Keep simulation separate.
 

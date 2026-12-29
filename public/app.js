@@ -1,5 +1,5 @@
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
-import { syria, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState, joudDestination } from './market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, normalizeSearch, catalogFilters, listingReview, listingDraft, joudTariff, joudTariffState, joudDestination } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
@@ -70,74 +70,7 @@ main.addEventListener('error', event => {
   image.src = missingProductPhoto;
 }, true);
 const money = (price, currency = 'SYP') => new Intl.NumberFormat(t('en-TR', 'ar'), { style: 'currency', currency }).format(price / 100);
-const categoryNames = {
- "newborn": [
-  "Newborn",
-  "حديثو الولادة",
-  "Swaddles & newborn sets",
-  "لفّات وأطقم المواليد"
- ],
- "feeding": [
-  "Feeding",
-  "الرضاعة والإطعام",
-  "Bottles & tableware",
-  "رضّاعات وأدوات طعام"
- ],
- "bath": [
-  "Bath time",
-  "الاستحمام والعناية",
-  "Tubs & towels",
-  "أحواض ومناشف"
- ],
- "clothing": [
-  "Clothing",
-  "الملابس والإكسسوارات",
-  "Clothes, hats & shoes",
-  "ملابس وقبعات وأحذية"
- ],
- "diapering": [
-  "Diapering",
-  "الحفاضات والتغيير",
-  "Diapers & changing mats",
-  "حفاضات وفرش تغيير"
- ],
- "nursery": [
-  "Nursery",
-  "النوم وغرفة الطفل",
-  "Beds & furniture",
-  "أسرّة وأثاث"
- ],
- "travel": [
-  "Travel",
-  "العربات والتنقل",
-  "Strollers & carriers",
-  "عربات وحمّالات"
- ],
- "car_seats": [
-  "Car seats",
-  "مقاعد السيارة",
-  "Seats & accessories",
-  "مقاعد وإكسسواراتها"
- ],
- "toys": [
-  "Toys",
-  "الألعاب والتعلّم",
-  "Toys & books",
-  "ألعاب وكتب"
- ],
- "safety": [
-  "Health & safety",
-  "الصحة والسلامة",
-  "Monitors & safety gates",
-  "أجهزة مراقبة وبوابات حماية"
- ],
- "maternity": [
-  "Maternity",
-  "مستلزمات الأم",
-  "Maternity wear & nursing",
-  "ملابس الحمل ومستلزمات الأم المرضعة"
- ]
-};
+
 const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
 const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
@@ -176,6 +109,9 @@ let bag = read('momty-market-bag', deliveryDemo?[{...deliveryDemoProducts[0],qua
 if (!Array.isArray(bag)) bag = [];
 let toastTimer;
 let catalog = [];
+let catalogPending = route==='/' || route==='/shop';
+let catalogUnavailable = false;
+let initialProductRequest;
 const currentPath = pageUrl.pathname + pageUrl.search;
 const withLang = path => path + '?lang=' + lang;
 const signin = (returnTo = currentPath) => '/signin-with-chatgpt?return_to=' + encodeURIComponent(returnTo);
@@ -235,7 +171,9 @@ function errorText(code) {
     payout_reference_conflict:['This payout reference already has a different amount or date for this shipment.','مرجع الدفعة هذا مسجّل بمبلغ أو تاريخ مختلف لهذه الشحنة.'],
     delivery_quote_unavailable:['Delivery pricing is unavailable for this address and bag.','أجرة التوصيل غير متاحة لهذا العنوان والمنتجات الموجودة بالسلة.'],
     quote_changed:['Delivery terms changed. Review the total again.','تغيّرت تفاصيل التوصيل. راجع الإجمالي مرة ثانية.'],
-    three_photos_required:['Add at least three different product photos.','أضف ثلاث صور مختلفة للمنتج على الأقل.'],
+    invalid_otp:['This code is invalid or expired. Request a new one.','الرمز غير صالح أو انتهت صلاحيته. اطلب رمزاً جديداً.'],
+    listing_photo_count:['Add 2–5 different, usable product photos.','أضف من صورتين إلى خمس صور مختلفة وصالحة للمنتج.'],
+    three_photos_required:['Add 2–5 different, usable product photos.','أضف من صورتين إلى خمس صور مختلفة وصالحة للمنتج.'],
     review_purchase_required:['You can review this product after receiving it.','يمكنك تقييم هذا المنتج بعد استلامه.'],
     option_length:['Use up to 77 characters across both option labels.','اختصر اسمي الخيار إلى ٧٧ حرفاً للغتين معاً.'],
     campaign_terms:['Check commission, campaign dates and prices.','راجع العمولة ومواعيد الحملة والأسعار.'],
@@ -350,6 +288,7 @@ function shell() {
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
   const header = $('#header');
+  const typedSearch = header.querySelector('.header-search input[type=search]')?.value;
   const footer = $('#footer');
   const top = $('#top');
   const languageLink = `<a class="plain" href="${html(languageUrl.pathname + languageUrl.search)}" lang="${t('ar','en')}">${t('العربية','English')}</a>`;
@@ -368,7 +307,8 @@ function shell() {
   }
   header.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
     <a href="/shop">${t('Shop all','تسوّق الكل')}</a>
-    ${Object.keys(categoryNames).filter(key=>catalog.some(item=>item.category===key)).slice(0,3).map(key => `<a href="/shop?category=${key}">${category(key)}</a>`).join('')}
+    <a href="/shop?category=cosmetics">${category('cosmetics')}</a>
+    <a href="/services/gender-reveal">${t('Gender reveal','كشف جنس المولود')}</a>
     <a href="/stores">${t('Shops','المتاجر')}</a>
   </nav><div class="tools">
     ${languageLink}
@@ -381,7 +321,7 @@ function shell() {
   <form class="header-search" action="/shop" method="get" role="search">
     <input type="hidden" name="lang" value="${lang}">
     <input type="search" name="q" maxlength="100" aria-label="${t('Search products','ابحث عن المنتجات')}" placeholder="${t('Search products or shops','ابحث عن منتج أو متجر')}"
-      value="${route==='/shop'?html(pageUrl.searchParams.get('q')||''):''}">
+      value="${html(typedSearch ?? (route==='/shop'?pageUrl.searchParams.get('q')||'':''))}">
     <button class="icon-btn" aria-label="${t('Search','بحث')}">${icon('search')}</button>
   </form>`;
   footer.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
@@ -525,6 +465,18 @@ async function loadCatalog() {
   catalog = await api('products'+(search.size?'?'+search:''));
 }
 
+function catalogStatus() {
+  if (catalogPending) return '<p class="notice" role="status">'+t('Loading products…','جارٍ تحميل المنتجات…')+'</p>';
+  if (catalogUnavailable) return '<div class="notice" role="status">'+errorText('catalog_unavailable')+' '+button(t('Try again','حاول مجددًا'),currentPath)+'</div>';
+  return '';
+}
+
+function genderRevealPage() {
+  return workspace(t('Gender reveal services','خدمات كشف جنس المولود'),
+    t('Find services for celebrating your baby’s gender reveal.','تعرّفوا على خدمات الاحتفال بكشف جنس مولودكم.'),
+    '<div class="panel"><h2>'+t('No services listed yet','لا توجد خدمات معروضة بعد')+'</h2><p>'+t('This service directory will display approved offers when available. Bookings and payments are not open yet.','سيعرض هذا القسم الخدمات المعتمدة عند توفرها. الحجز والدفع غير متاحين حالياً.')+'</p>'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
+}
+
 function home() {
   return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${t('Baby essentials from Syrian sellers','مستلزمات الأطفال من بائعين سوريين')}</div>
     <h1>${t('Little things.','أشياء صغيرة.') }<br><em>${t('Big love.','حبّ كبير.')}</em></h1>
@@ -533,11 +485,12 @@ function home() {
       ${button(t('Open a shop','افتح متجرك'), '/seller/signup')}</div></div>
     <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
   </section><nav class="categories" aria-label="${t('Shop by category','تسوّق حسب القسم')}">
-    ${Object.keys(categoryNames).filter(key=>catalog.some(item=>item.category===key)).map(key => `<a class="category" href="/shop?category=${key}">${category(key)}</a>`).join('')}
+    ${Object.keys(categoryNames).map(key => `<a class="category" href="/shop?category=${key}">${category(key)}</a>`).join('')}
+    <a class="category" href="/services/gender-reveal">${t('Gender reveal services','خدمات كشف جنس المولود')}</a>
   </nav><section class="section">
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
-    ${catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace()}
+    <div data-catalog-results>${catalogStatus() || (catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace())}</div>
     ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>`;
 }
 
@@ -555,7 +508,7 @@ function shop() {
   };
   const matches = tour || deliveryDemo ? catalog.filter(matchesSearch) : catalog;
   const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
-  return `<section class="section"><div class="heading-row"><h2>${t('Shop baby essentials','تسوّق مستلزمات الأطفال')}</h2></div>
+  return `<section class="section"><div class="heading-row"><h2>${selected ? category(selected) : t('Shop baby essentials','تسوّق مستلزمات الأطفال')}</h2></div>
     <form class="filter" action="/shop" method="get" id="search">
       <input type="hidden" name="lang" value="${lang}">
       <input type="hidden" name="q" value="${html(q)}">
@@ -565,7 +518,7 @@ function shop() {
       <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
       <button class="btn primary">${t('Apply filters','طبّق الفلاتر')}</button>
-    </form>${interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}${catalog.length || filtered ? cards(matches) : emptyMarketplace()}
+    </form>${interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}<div data-catalog-results>${catalogStatus() || (catalog.length || filtered ? cards(matches) : emptyMarketplace())}</div>
     ${sampleCatalog(samples)}
     </section>`;
 }
@@ -723,6 +676,20 @@ function workspace(title, copy, content) {
 const signInPanel = (returnTo = withLang('/account'), label = t('Sign in','سجّل الدخول')) =>
   button(label, '/login?lang=' + lang + '&next=' + encodeURIComponent(returnTo), true);
 
+function emailOtpForm(destination, address='') {
+  const next=html(destination);
+  if(address) return `<form data-form="email-otp-verify" data-next="${next}">
+    <p class="notice">${t('If available, we sent a code to','إذا كان متاحًا، أرسلنا رمزًا إلى')} <span dir="ltr">${html(address)}</span></p>
+    <input type="hidden" name="email" value="${html(address)}">
+    <label class="field">${t('Six-digit email code','رمز البريد من ستة أرقام')}<input name="code" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" minlength="6" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button class="btn primary auth-submit">${t('Verify code','تحقّق من الرمز')}</button>
+    <a class="link" href="/login?lang=${lang}&amp;next=${encodeURIComponent(destination)}">${t('Request another code','اطلب رمزًا جديدًا')}</a></form>`;
+  return `<form data-form="email-otp-send" data-next="${next}">
+    <label class="field">${t('Email address','البريد الإلكتروني')}<input name="email" type="email" dir="ltr" autocomplete="email" maxlength="254" required></label>
+    <p class="muted">${t('Continue with a code. If you are new, we will create an account.','تابع باستخدام رمز. إذا كنت جديدًا، سننشئ لك حسابًا.')}</p>
+    <button class="btn">${t('Send email code','أرسل رمز البريد')}</button></form>`;
+}
+
 async function loginPage(signup = false) {
   const opts = await api('auth/options');
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
@@ -763,7 +730,7 @@ async function loginPage(signup = false) {
   return `<section class="auth-layout"><div class="auth-image"><img src="/assets/hero.webp" alt=""><div><h2>${intro}</h2></div></div><div class="auth-card">
     <h1>${recoveryToken?t('Choose a new password','اختر كلمة مرور جديدة'):recovery?t('Recover your account','استعد حسابك'):title}</h1>
     ${error}${verification}${opts.password?form:'<p class="notice">'+t('Email and password registration is not available in this deployment yet.','التسجيل بالبريد وكلمة المرور غير متاح في هذه النسخة بعد.')+'</p>'}
-    <div class="actions auth-actions">${!recovery&&!recoveryToken?google+legacy:''}</div>${!recovery&&!recoveryToken?email:''}
+    <div class="actions auth-actions">${!recovery&&!recoveryToken?google+legacy:''}</div>${!recovery&&!recoveryToken?email:''}${!recovery&&!recoveryToken&&opts.emailOtp?emailOtpForm(destination):''}
     ${recovery||recoveryToken?`<p>${signInPanel(destination,t('Back to sign in','العودة لتسجيل الدخول'))}</p>`:workspacePath==='/admin'?'':`<p>${accountLinks}</p>`}
     ${workspacePath?'':`<a class="link" href="/seller/signup">${t('Interested in selling?','هل تريد البيع؟')}</a>`}
   </div></section>`;
@@ -1236,18 +1203,19 @@ async function uploadedProductPhoto(file) {
 function photoFields(item) {
   const photos=productPhotos(item);
   return `<fieldset class="listing-options"><legend>${t('Product photos','صور المنتج')}</legend>
-    <p>${t('Add 3–5 different photos. The first is the cover.','أضف من ٣ إلى ٥ صور مختلفة. الصورة الأولى هي الغلاف.')}</p>
+    <p>${t('Two different, clear photos are enough. Three or more are recommended (up to five). The first is the cover.','صورتان واضحتان ومختلفتان تكفيان. ننصح بثلاث صور أو أكثر (حتى خمس صور). الصورة الأولى هي الغلاف.')}</p>
+    <p class="muted">${t('Recommended: square 1200 × 1200 px, JPG or WebP (PNG also accepted). Show the full product and details in good light. We compress larger uploads where possible. Blurry or misleading photos may be rejected.','ننصح بصورة مربعة بحجم ١٢٠٠ × ١٢٠٠ بكسل بصيغة JPG أو WebP (تُقبل PNG أيضاً). صوّر المنتج كاملاً وتفاصيله بإضاءة جيدة. نضغط الصور الكبيرة عند الإمكان. قد تُرفض الصور غير الواضحة أو المضللة.')}</p>
     <label class="field">${t('Select several photos at once','اختيار عدة صور دفعة واحدة')}<input type="file" data-multi-photo multiple accept="image/jpeg,image/png,image/webp"></label>
-    <p data-photo-status role="status" tabindex="-1">${photos.length} / 3 ${t('minimum','كحد أدنى')}</p>
-    <div class="listing-photo-fields">${Array.from({length:5},(_,i)=>{
+    <p data-photo-status role="status" tabindex="-1">${photos.length} / ${MIN_LISTING_PHOTOS} ${t('minimum','كحد أدنى')}</p>
+    <div class="listing-photo-fields">${Array.from({length:MAX_LISTING_PHOTOS},(_,i)=>{
       const photo=photos[i] || '';
-      return `<div data-photo-slot="${i}"><strong>${i===0?t('Cover photo','صورة الغلاف'):t('Photo','صورة')+' '+(i+1)}${i>=3?' · '+t('Optional','اختيارية'):''}</strong>
+      return `<div data-photo-slot="${i}"><strong>${i===0?t('Cover photo','صورة الغلاف'):t('Photo','صورة')+' '+(i+1)}${i>=MIN_LISTING_PHOTOS?' · '+t('Optional','اختيارية'):''}</strong>
         <div class="actions"><button type="button" class="btn small" data-position="cover">${t("Make cover","اجعلها الغلاف")}</button><button type="button" class="btn small" data-position="previous">${t("Move earlier","تقديم")}</button></div><img data-preview ${photo ? 'src="'+html(photo)+'"' : 'hidden'} alt="${t('Preview','معاينة')} ${i+1}">
         <small role="status" data-photo-error></small>
         <label class="field">${t('Upload image','ارفع صورة')}<input name="upload-${i}" type="file" accept="image/jpeg,image/png,image/webp"></label>
         <label class="field">${t('Or enter an HTTPS image URL','أو أدخل رابط صورة HTTPS')}<input name="photo-${i}" type="url" maxlength="900" value="${photo.startsWith('https:')?html(photo):''}"></label>
         ${photo && !photo.startsWith('https:')?`<input name="existing-photo-${i}" type="hidden" value="${html(photo)}">`:''}
-        ${photo&&i>=3?`<label><input name="remove-photo-${i}" type="checkbox"> ${t('Remove this photo','احذف هذه الصورة')}</label>`:''}</div>`;
+        ${photo&&i>=MIN_LISTING_PHOTOS?`<label><input name="remove-photo-${i}" type="checkbox"> ${t('Remove this photo','احذف هذه الصورة')}</label>`:''}</div>`;
     }).join('')}</div></fieldset>`;
 }
 
@@ -1330,7 +1298,7 @@ function listingIssues(item) {
   const facts=readFacts(item);
   const labels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care instructions','تعليمات العناية'),age_months:t('age in months','العمر بالأشهر')};
   const issues=listingReview(facts,'').missing.map(key=>labels[key]);
-  if (!Array.isArray(facts.photos) || facts.photos.length<3) issues.push(t('three photos','ثلاث صور'));
+  if (!Array.isArray(facts.photos) || facts.photos.length<MIN_LISTING_PHOTOS) issues.push(t('two photos','صورتان'));
   if (item.currency!=='SYP') issues.push(t('SYP price','سعر بالليرة السورية'));
   if ((item.available_stock ?? item.stock)===0) issues.push(t('stock','المخزون'));
   if (item.shop_state && item.shop_state!=='approved') issues.push(t('shop approval','اعتماد المتجر'));
@@ -1464,9 +1432,9 @@ async function sellerPage() {
         const add=item.currency==='SYP'&&options.length<12?`<details><summary>${t('Add size or color','أضف مقاساً أو لوناً')}</summary>
           <form class="inventory-form" data-form="variant" data-id="${item.id}" data-revision="${item.review_revision}">
             ${colorFields()+variantPhotoField(photos)}<button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form></details>`:'';
-        const ready=productPhotos(item).length>=3 || Boolean(tour);
+        const ready=productPhotos(item).length>=MIN_LISTING_PHOTOS || Boolean(tour);
         return `<li id="inventory-${item.id}"><div><strong>${localized(item)}</strong> ${listingStatus(item)}
-          ${ready?optionsList+add:`<p>${t('Add three photos before updating this listing.','أضف ثلاث صور قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
+          ${ready?optionsList+add:`<p>${t('Add two different photos before updating this listing.','أضف صورتين مختلفتين قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
       })));
     } else if (selected === 'orders') {
       const ref=pageUrl.searchParams.get('ref');
@@ -2035,7 +2003,7 @@ async function adminPage() {
         ${!tour && !item.signed ? button(t('Review shop agreement','راجع اتفاقية المتجر'),tabLink('/admin','sellers')+'&focus='+encodeURIComponent(item.seller_id)) : ''}
         <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
-          ${photos.length<3&&!tour?`<p class="notice">${t('Three photos are required before approval.','الموافقة تتطلب ثلاث صور للمنتج.')}</p>`:''}
+          ${photos.length<MIN_LISTING_PHOTOS&&!tour?`<p class="notice">${t('Two different, usable photos are required before approval.','الموافقة تتطلب صورتين مختلفتين وصالحتين للمنتج.')}</p>`:''}
           ${options.length?`<ul class="items">${options.map(option=>`<li><div class="order-line">
             ${photos[option.photo_index]?`<img class="order-thumb" data-product-photo src="${productPhotoSrc(photos[option.photo_index])}" alt="${t('Option photo','صورة الخيار')}">`:''}
             <span>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</span></div></li>`).join('')}</ul>`:''}
@@ -2044,7 +2012,7 @@ async function adminPage() {
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
         ${pending ? '<small role="status" data-review-status>'+t('Open details to check the photos before approval.','افتح التفاصيل للتحقق من الصور قبل الموافقة.')+'</small>' : ''}
-        ${pending && (tour || (photos.length>=3 && warning.missing.length===0)) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
+        ${pending && (tour || (photos.length>=MIN_LISTING_PHOTOS && warning.missing.length===0)) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
         ${item.state === 'hidden' ? action(t('Restore to draft','أعد إلى المسودة'),path,'draft') : action(t('Hide','أخفِ'),path,'hidden')}</div>
         ${pending ? `<form data-form="reject" data-id="${item.id}" data-revision="${item.review_revision}"><label class="field">${t('Reason for rejection','سبب الرفض')}<input required name="note" minlength="3" maxlength="500"></label>
           <button class="btn small">${t('Reject listing','ارفض المنتج')}</button></form>` : ''}</li>`;
@@ -2278,6 +2246,7 @@ async function render() {
   ].map(([role,path,title,copy])=>`<a class="panel account-tile" href="${path}?tour=${role}&lang=${lang}" data-exit-tour><h2>${title}</h2><p>${copy}</p><span class="link">${t('Explore','استكشف')} →</span></a>`).join('')+'</div>');
   else if (route === '/') content = home();
   else if (route === '/shop') content = shop();
+  else if (route === '/services/gender-reveal') content = genderRevealPage();
   else if (route === '/help') content = await helpPage();
   else if (route === '/bag') content = bagPage();
   else if (route === '/stores') content = await storesPage();
@@ -2297,21 +2266,38 @@ async function render() {
     const id = route.split('/')[2];
     currentProduct = publicDemos && demoProducts.find(product => product.id === id);
     if (!currentProduct) {
-      try { currentProduct = await api('products/' + encodeURIComponent(id)); }
+      try {
+        if (initialProductRequest) {
+          const result = await initialProductRequest;
+          initialProductRequest = undefined;
+          if (result.error) throw result.error;
+          currentProduct = result.product;
+        } else currentProduct = await api('products/' + encodeURIComponent(id));
+      }
       catch (error) {
         if (error.message !== 'not_found') throw error;
         currentProduct = null;
       }
     }
     if (currentProduct) {
-      if (!currentProduct.demo && !tour) reviewData=await api('products/'+id+'/reviews?page='+reviewPage).catch(()=>null);
-      const related = currentProduct.demo ? demoProducts : await api(tour || deliveryDemo ? 'products' : 'products?view=cards');
+      const [reviews, related] = await Promise.all([
+        !currentProduct.demo && !tour ? api('products/'+encodeURIComponent(id)+'/reviews?page='+reviewPage).catch(()=>null) : Promise.resolve(reviewData),
+        currentProduct.demo ? Promise.resolve(demoProducts) : api(tour || deliveryDemo ? 'products' : 'products?view=cards').catch(()=>[])
+      ]);
+      reviewData=reviews;
       const similar=related.filter(p=>p.id!==id).sort((a,b)=>Number(b.category===currentProduct.category)-Number(a.category===currentProduct.category)).slice(0,4);
       content = details(currentProduct)+productReviews(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
       document.title = currentProduct['name_' + lang] + ' | Momty';
     }
   }
-  main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  const existingResults=main.querySelector('[data-catalog-results]');
+  if (existingResults && !tour && !deliveryDemo && (route==='/' || route==='/shop')) {
+    const template=document.createElement('template');
+    template.innerHTML=content;
+    existingResults.innerHTML=template.content.querySelector('[data-catalog-results]').innerHTML;
+  } else if (!tour && !deliveryDemo && route==='/services/gender-reveal' && main.querySelector('.workspace')) {
+    // The static directory was rendered before account lookup. Nothing to refresh.
+  } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
   // Keep the selected district in sync with the quote after each render.
   const districtSelect=main.querySelector('[data-form="estimate-delivery"] select[name="area"]');
   if(districtSelect) districtSelect.value=estimateArea;
@@ -2390,7 +2376,7 @@ async function update(control, task) {
   try { await task(); }
   catch (error) {
     const feedback=control?.closest('form')?.querySelector('[data-photo-status]');
-    if (feedback && ['photo_invalid','three_photos_required'].includes(error.message)) {
+    if (feedback && ['photo_invalid','listing_photo_count','three_photos_required'].includes(error.message)) {
       feedback.textContent=errorText(error.message);
       feedback.focus();
     }
@@ -2409,7 +2395,7 @@ async function update(control, task) {
 
 attachListingPhotoFeedback(main,{
   readUpload:uploadedProductPhoto,
-  formatCount:count=>count+' / 3 '+t('minimum','كحد أدنى'),
+  formatCount:count=>count+' / '+MIN_LISTING_PHOTOS+' '+t('minimum','كحد أدنى'),
   invalidPhoto:t('Enter a valid HTTPS image URL or upload a valid JPG, PNG or WebP image.','أدخل رابط صورة HTTPS صالحًا أو ارفع صورة JPG أو PNG أو WebP صالحة.'),
   duplicatePhoto:t('Choose a different photo.','اختر صورة مختلفة.')
 });
@@ -2623,7 +2609,7 @@ main.addEventListener('submit', event => {
           if(!source) throw new Error('photo_invalid');
           return source;
         });
-        if (fields.photos.length<3 || new Set(fields.photos).size!==fields.photos.length) throw new Error('three_photos_required');
+        if (fields.photos.length<MIN_LISTING_PHOTOS || fields.photos.length>MAX_LISTING_PHOTOS || new Set(fields.photos).size!==fields.photos.length) throw new Error('listing_photo_count');
         for (const key of Object.keys(fields)) {
           if (/^(?:upload|photo|existing-photo|remove-photo)-[0-4]$/.test(key)) delete fields[key];
         }
@@ -2725,6 +2711,14 @@ main.addEventListener('submit', event => {
         const message=kind==='signup'?t('Check your inbox to confirm your address. Then return to Momty and sign in with your password.','تحقّق من بريدك لتأكيد عنوانك ثم عد إلى مومتي وسجّل الدخول بكلمة المرور.'):t('If your account exists, check your inbox for recovery instructions.','إذا كان حسابك موجودًا، تحقّق من بريدك لتعليمات الاستعادة.');
         form.replaceWith(Object.assign(document.createElement('p'),{className:'notice',textContent:message}));return;
       }
+      case 'email-otp-send':
+        await api('auth/otp/email/send','POST',{email:fields.email});
+        if(form.isConnected) form.outerHTML=emailOtpForm(form.dataset.next,fields.email.trim());
+        return;
+      case 'email-otp-verify': {
+        const result=await api('auth/otp/email/verify','POST',{email:fields.email,code:fields.code,next:form.dataset.next});
+        location.replace(result.next);return;
+      }
       case 'email-auth':
         await api('auth/email','POST',{email:fields.email,next:form.dataset.next});
         form.replaceWith(Object.assign(document.createElement('p'),{textContent:t('Check your inbox for your Momty sign-in link.','تحقّق من بريدك الإلكتروني للحصول على رابط الدخول إلى مومتي.')}));
@@ -2760,7 +2754,7 @@ document.addEventListener('click', event => {
     const slot=move.closest('[data-photo-slot]');
     const parent=slot.parentElement;
     if(slot.previousElementSibling)parent.insertBefore(slot,move.dataset.position==='cover'?parent.firstElementChild:slot.previousElementSibling);
-    [...parent.querySelectorAll('[data-photo-slot]')].forEach((el,i)=>el.querySelector('strong').textContent=i?t('Photo','صورة')+' '+(i+1):t('Cover photo','صورة الغلاف'));
+    [...parent.querySelectorAll('[data-photo-slot]')].forEach((el,i)=>el.querySelector('strong').textContent=(i?t('Photo','صورة')+' '+(i+1):t('Cover photo','صورة الغلاف'))+(i>=MIN_LISTING_PHOTOS?' · '+t('Optional','اختيارية'):''));
     move.focus();return;
   }
   const printControl=event.target.closest('[data-print-document]');
@@ -2920,17 +2914,25 @@ document.addEventListener('click', event => {
 
 async function start() {
   shell();
-  main.innerHTML = `<p class="notice">${t('Loading…','جارٍ التحميل…')}</p>`;
+  // Show the stable public navigation, hero, category links and filters immediately;
+  // only the data-dependent catalog uses a loading state. Never show a false empty list.
+  main.innerHTML = !tour&&!deliveryDemo&&route==='/' ? home() : !tour&&!deliveryDemo&&route==='/shop' ? shop() : !tour&&!deliveryDemo&&route==='/services/gender-reveal' ? genderRevealPage()
+    : `<p class="notice">${t('Loading…','جارٍ التحميل…')}</p>`;
+  if (!tour && !deliveryDemo && /^\/product\/[a-f0-9-]+$/i.test(route)) {
+    // Product details are public. Start the read independently of account lookup.
+    initialProductRequest=api('products/'+encodeURIComponent(route.split('/')[2]))
+      .then(product=>({product}),error=>({error}));
+  }
   try {
     const tasks = [api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; })];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
-      throw new Error('catalog_unavailable');
-    }));
+      catalogUnavailable = true;
+    }).finally(()=>{catalogPending=false;}));
     await Promise.all(tasks);
-    if (me.signedIn && !workspacePath) {
-      for (const id of await api('favorite-ids').catch(()=>[])) favoriteIds.add(id);
-    }
-    await loadSavedProfileAddress();
+    await Promise.all([
+      me.signedIn && !workspacePath ? api('favorite-ids').catch(()=>[]).then(ids=>{for (const id of ids) favoriteIds.add(id);}) : Promise.resolve(),
+      loadSavedProfileAddress()
+    ]);
     await render();
     if ($('.notification-bell') && !notificationRoute) {
       refreshNotificationCount();

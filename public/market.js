@@ -1,3 +1,82 @@
+// Seller and staff share one gallery rule; single shop branding images are separate.
+export const MIN_LISTING_PHOTOS = 2;
+export const MAX_LISTING_PHOTOS = 5;
+
+export const categoryNames = {
+ "newborn": [
+  "Newborn",
+  "حديثو الولادة",
+  "Swaddles & newborn sets",
+  "لفّات وأطقم المواليد"
+ ],
+ "feeding": [
+  "Feeding",
+  "الرضاعة والإطعام",
+  "Bottles & tableware",
+  "رضّاعات وأدوات طعام"
+ ],
+ "bath": [
+  "Bath time",
+  "الاستحمام والعناية",
+  "Tubs & towels",
+  "أحواض ومناشف"
+ ],
+ "clothing": [
+  "Clothing",
+  "الملابس والإكسسوارات",
+  "Clothes, hats & shoes",
+  "ملابس وقبعات وأحذية"
+ ],
+ "diapering": [
+  "Diapering",
+  "الحفاضات والتغيير",
+  "Diapers & changing mats",
+  "حفاضات وفرش تغيير"
+ ],
+ "nursery": [
+  "Nursery",
+  "النوم وغرفة الطفل",
+  "Beds & furniture",
+  "أسرّة وأثاث"
+ ],
+ "travel": [
+  "Travel",
+  "العربات والتنقل",
+  "Strollers & carriers",
+  "عربات وحمّالات"
+ ],
+ "car_seats": [
+  "Car seats",
+  "مقاعد السيارة",
+  "Seats & accessories",
+  "مقاعد وإكسسواراتها"
+ ],
+ "toys": [
+  "Toys",
+  "الألعاب والتعلّم",
+  "Toys & books",
+  "ألعاب وكتب"
+ ],
+ "safety": [
+  "Health & safety",
+  "الصحة والسلامة",
+  "Monitors & safety gates",
+  "أجهزة مراقبة وبوابات حماية"
+ ],
+ "maternity": [
+  "Maternity",
+  "مستلزمات الأم",
+  "Maternity wear & nursing",
+  "ملابس الحمل ومستلزمات الأم المرضعة"
+ ],
+ "cosmetics": [
+  "Cosmetics",
+  "مستحضرات التجميل",
+  "Beauty & cosmetic care",
+  "مستحضرات التجميل والعناية"
+ ]
+};
+
 export const syria = [
  ['Damascus','دمشق'], ['Rif Dimashq','ريف دمشق'], ['Aleppo','حلب'], ['Homs','حمص'], ['Hama','حماة'],
  ['Latakia','اللاذقية'], ['Tartus','طرطوس'], ['Idlib','إدلب'], ['Daraa','درعا'], ['As-Suwayda','السويداء'],
@@ -51,7 +130,8 @@ export function listingDraft(nameEn,nameAr,category,facts) {
   const labels={
     newborn:['Newborn essentials','مستلزمات حديثي الولادة'],
     feeding:['Feeding essentials','مستلزمات الإطعام'],
-    bath:['Bath essentials','مستلزمات الاستحمام']
+    bath:['Bath essentials','مستلزمات الاستحمام'],
+    cosmetics:['Cosmetics','مستحضرات التجميل']
   };
   const group=labels[category]||['Baby essentials','مستلزمات الأطفال'];
   const size=facts.size?.trim();
