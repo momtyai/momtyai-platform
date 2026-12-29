@@ -574,6 +574,20 @@ function productPhotos(item) {
   const photos=readFacts(item).photos;
   return Array.isArray(photos) ? photos : [item?.photo].filter(Boolean);
 }
+function selectedProductPhoto(product,variant) {
+  const photos=productPhotos(product);
+  return photos[variant?.photo_index] || photos[0] || product.photo;
+}
+
+function showProductPhoto(photo) {
+  const image=$('#product-main-photo');
+  image.alt=image.dataset.productName;
+  image.src=photo||missingProductPhoto;
+  for (const button of main.querySelectorAll('[data-gallery-photo]')) {
+    button.setAttribute('aria-pressed',String(button.dataset.galleryPhoto===photo));
+  }
+}
+
 
 let productEstimateArea='',productEstimateGeneration=0;
 const deliveryAreaOptions=value=>joudTariff.zones.map(zone=>'<optgroup label="'+html(t(zone.en,zone.ar))+'">'+zone.areas.map(([ar,en])=>{
@@ -640,13 +654,14 @@ function details(product) {
   const options=product.variants || [];
   const photos=productPhotos(product);
   const selected=options.find(item=>item.stock>0);
+  const featured=selectedProductPhoto(product,selected);
   const seller = product.shop_slug
     ? `<a class="link" href="${storePath(product.shop_slug)}">${sellerName(product)}</a>`
     : sellerName(product);
   return `<div class="crumb"><a href="/shop">${t('Shop','التسوّق')}</a><span>/</span><a href="/shop?category=${html(product.category)}">${category(product.category)}</a></div>
     <article class="detail"><div class="detail-visual">
-      <img data-product-photo id="product-main-photo" data-product-name="${localized(product)}" src="${productPhotoSrc(photos[0] || product.photo)}" alt="${photos[0] || product.photo ? localized(product) : missingProductPhotoLabel}">
-      ${photos.length>1?'<div class="photo-strip">'+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${index===0}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img data-product-photo src="${productPhotoSrc(photo)}" alt=""></button>`).join('')+'</div>':''}
+      <img data-product-photo id="product-main-photo" data-product-name="${localized(product)}" src="${productPhotoSrc(featured)}" alt="${featured ? localized(product) : missingProductPhotoLabel}">
+      ${photos.length>1?'<div class="photo-strip">'+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${photo===featured}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img data-product-photo src="${productPhotoSrc(photo)}" alt=""></button>`).join('')+'</div>':''}
     </div>
     <div class="detail-copy"><div class="eyebrow">${category(product.category)}</div>
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
@@ -1126,8 +1141,10 @@ function deliveryEstimatePanel() {
 
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
-  const lines=list(bag.map(item=>`<li><div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
-    <small>${item.variant_label?optionName(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div>
+  const lines=list(bag.map(item=>`<li><div class="order-line">
+    ${tour||deliveryDemo?'':`<img class="order-thumb" data-product-photo src="/api/products/${encodeURIComponent(item.id)}/photo${item.variant?'?variant='+encodeURIComponent(item.variant):''}" alt="${t('Product photo','صورة المنتج')}" loading="lazy">`}
+    <div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
+    <small>${item.variant_label?optionName(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||savedProfileAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
@@ -1175,6 +1192,16 @@ function colorFields(entry, prefix='') {
   return `<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')} · عربي<input name="${prefix}label" maxlength="80" value="${html(ar)}" required></label><label>Size / color · English<input name="${prefix}english" dir="ltr" maxlength="80" value="${html(en)}"></label>
     <label>${t('Stock','المخزون')}<input name="${prefix}stock" type="number" min="0" max="100000" value="${entry?.stock ?? ''}" required></label>
     <label>${t('Price (SYP)','السعر بالليرة السورية')}<input name="${prefix}price" type="number" min=".01" max="10000000" step=".01" value="${entry ? entry.price/100 : ''}" required></label>`;
+}
+
+const inventoryPhotoGalleries=new Map();
+function variantPhotoField(photos,entry) {
+  const photoIndex=entry?.photo_index;
+  return `<label>${t('Option photo','صورة الخيار')}<select name="photo_index" data-variant-photo>
+    <option value="">${t('Use listing cover','استخدم صورة الغلاف')}</option>
+    ${photos.map((_,index)=>`<option value="${index}" ${index===photoIndex?'selected':''}>${t('Gallery photo','صورة من المعرض')} ${index+1}</option>`).join('')}
+  </select></label><img class="order-thumb" data-product-photo data-variant-photo-preview
+    src="${productPhotoSrc(photos[photoIndex]||photos[0])}" alt="${t('Option photo preview','معاينة صورة الخيار')}">`;
 }
 
 async function uploadedProductPhoto(file) {
@@ -1424,16 +1451,19 @@ async function sellerPage() {
           <div class="actions">${listingStatus(item)}${buttons}</div></li>`;
       })));
     } else if (selected === 'inventory') {
+      inventoryPhotoGalleries.clear();
       content = panel(labels.inventory,list(products.filter(item=>!item.archived&&item.state!=='hidden').map(item=>{
         const options=variants.filter(option=>option.product_id===item.id);
+        const photos=productPhotos(item);
+        inventoryPhotoGalleries.set(item.id,photos);
         const form=(entry,variant='')=>`<form class="inventory-form" data-form="${variant?'variant':'inventory'}" data-id="${item.id}" data-variant="${variant}" data-stock="${entry.stock}" data-price="${entry.price}" data-revision="${item.review_revision}">
-          ${variant ? colorFields(entry) : `<label>${t('Stock','المخزون')}<input type="number" name="stock" min="0" max="100000" value="${entry.stock}" required></label>
+          ${variant ? colorFields(entry)+variantPhotoField(photos,entry) : `<label>${t('Stock','المخزون')}<input type="number" name="stock" min="0" max="100000" value="${entry.stock}" required></label>
           <label>${t('Price','السعر')} (${item.currency})<input type="number" name="price" min=".01" max="10000000" step=".01" value="${entry.price/100}" required></label>`}
           <button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form>`;
         const optionsList=options.length ? options.map(option=>form(option,option.id)).join('') : form(item);
         const add=item.currency==='SYP'&&options.length<12?`<details><summary>${t('Add size or color','أضف مقاساً أو لوناً')}</summary>
           <form class="inventory-form" data-form="variant" data-id="${item.id}" data-revision="${item.review_revision}">
-            ${colorFields()}<button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form></details>`:'';
+            ${colorFields()+variantPhotoField(photos)}<button class="btn small">${t('Send for review','أرسل للمراجعة')}</button></form></details>`:'';
         const ready=productPhotos(item).length>=3 || Boolean(tour);
         return `<li id="inventory-${item.id}"><div><strong>${localized(item)}</strong> ${listingStatus(item)}
           ${ready?optionsList+add:`<p>${t('Add three photos before updating this listing.','أضف ثلاث صور قبل تعديل المنتج.')}</p>` + button(t('Edit listing','تعديل المنتج'),tabLink('/seller','listings')+'&edit='+item.id+'#product-editor')}</div></li>`;
@@ -2006,7 +2036,9 @@ async function adminPage() {
         <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
           ${photos.length<3&&!tour?`<p class="notice">${t('Three photos are required before approval.','الموافقة تتطلب ثلاث صور للمنتج.')}</p>`:''}
-          ${options.length?`<ul>${options.map(option=>`<li>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</li>`).join('')}</ul>`:''}
+          ${options.length?`<ul class="items">${options.map(option=>`<li><div class="order-line">
+            ${photos[option.photo_index]?`<img class="order-thumb" data-product-photo src="${productPhotoSrc(photos[option.photo_index])}" alt="${t('Option photo','صورة الخيار')}">`:''}
+            <span>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</span></div></li>`).join('')}</ul>`:''}
           ${warning.missing.length?'<p class="notice">'+t('Missing facts','مواصفات ناقصة')+' · '+warning.missing.map(key=>fieldLabels[key]).join(', ')+'</p>':''}
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
@@ -2383,6 +2415,13 @@ attachListingPhotoFeedback(main,{
 });
 
 main.addEventListener('change',async event=>{
+  if(event.target.matches('[data-variant-photo]')){
+    const form=event.target.form;
+    const photos=inventoryPhotoGalleries.get(form.dataset.id)??[];
+    form.querySelector('[data-variant-photo-preview]').src=photos[event.target.value]||photos[0]||missingProductPhoto;
+    return;
+  }
+
   if(event.target.matches('[data-multi-photo]')){
     const inputs=[...event.target.form.querySelectorAll('[data-photo-slot] input[type=file]')].filter(input=>input.closest('[data-photo-slot]').querySelector('[data-preview]').hidden&&!input.files.length);
     if(event.target.files.length>inputs.length){toast(t('Not enough empty photo slots.','عدد الصور أكبر من الأماكن الفارغة.'));event.target.value='';return;}
@@ -2410,6 +2449,7 @@ main.addEventListener('change',async event=>{
   if(event.target.name !== 'variant')return;
   const variant = currentProduct.variants.find(item=>item.id===event.target.value);
   if (!variant?.stock) return;
+  showProductPhoto(selectedProductPhoto(currentProduct,variant));
   const quantity = form.elements.quantity;
   quantity.max = Math.min(variant.stock,20);
   quantity.value = Math.min(Number(quantity.value) || 1,Number(quantity.max));
@@ -2556,6 +2596,7 @@ main.addEventListener('submit', event => {
       case 'variant':
         await api('seller/products/'+form.dataset.id+'/variants'+(form.dataset.variant?'/'+form.dataset.variant:''),
           form.dataset.variant?'PATCH':'POST',{label:optionPair(fields.label,fields.english),price:Math.round(Number(fields.price)*100),stock:Number(fields.stock),
+          photo_index:fields.photo_index===''?null:Number(fields.photo_index),
           expected_stock:Number(form.dataset.stock),expected_price:Number(form.dataset.price),revision:Number(form.dataset.revision)});
         break;
       case 'register':
@@ -2711,10 +2752,7 @@ function toggleBaseInventory(form) {
 document.addEventListener('click', event => {
   const thumbnail=event.target.closest('[data-gallery-photo]');
   if (thumbnail) {
-    const image=document.getElementById('product-main-photo');
-    image.alt=image.dataset.productName;
-    image.src=thumbnail.dataset.galleryPhoto || missingProductPhoto;
-    for (const button of thumbnail.parentElement.children) button.setAttribute('aria-pressed',String(button===thumbnail));
+    showProductPhoto(thumbnail.dataset.galleryPhoto);
     return;
   }
   const move=event.target.closest('[data-position]');

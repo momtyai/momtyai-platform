@@ -31,6 +31,16 @@ deliveries, records one refund and a 2,500 SYP return charge, verifies restocked
 inventory and independent seller balances, then exits. No real carrier is called.
 All records in this runner vanish when it exits.
 
+### Variant photos at checkout
+
+In Seller Center → Inventory, assign any existing gallery photo to an option.
+Assignments go through the same listing review as other option edits. Reordering
+the gallery keeps assignments attached to the same images. Removing an assigned
+image returns that option to the listing cover. The product page and bag show
+the selected photo. Each order saves the image selected at checkout. Uploaded
+images retain their original bytes in order history and linked images retain
+their original HTTPS address.
+
 ## Release
 
 All code remains on main. Never set pilot checkout credentials or test flags on a

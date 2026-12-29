@@ -154,6 +154,28 @@ async function listingPhotos(values, minimum=3) {
 }
 
 const savedPhotos = facts => JSON.parse(facts || '{}').photos;
+const variantPhotoKey = (photos,index) => index==null ? null : digest(photos[integer(index,0,photos.length-1)]);
+async function galleryPhotoIndex(facts,key) {
+  if (!key) return -1;
+  const photos=savedPhotos(facts)??[];
+  return (await Promise.all(photos.map(digest))).indexOf(key);
+}
+async function variantsWithPhotos(products,variants) {
+  const byId=new Map(products.map(product=>[product.id,product.facts]));
+  const keysByProduct=new Map();
+  return Promise.all(variants.map(async ({photo_key,...variant})=>{
+    const id=variant.product_id??products[0]?.id;
+    if (!photo_key || !byId.has(id)) return variant;
+    if (!keysByProduct.has(id)) keysByProduct.set(id,Promise.all((savedPhotos(byId.get(id))??[]).map(digest)));
+    const index=(await keysByProduct.get(id)).indexOf(photo_key);
+    return index>=0?{...variant,photo_index:index}:variant;
+  }));
+}
+async function selectedListingPhoto(cover,facts,key) {
+  const index=await galleryPhotoIndex(facts,key);
+  return index<0 ? cover : savedPhotos(facts)[index];
+}
+
 function requireListingFacts(facts, descriptions) {
   let parsed;
   try { parsed = typeof facts === 'string' ? JSON.parse(facts || '{}') : facts; }
@@ -327,13 +349,13 @@ async function sharedJoudQuote(db,items,destination,at=Date.now()) {
     tariff,quoteId:snapshot,verified,checkoutAvailable:false,routes:vendors,destination};
 }
 
-async function orderQuote(db,env,data) {
+async function orderQuote(db,env,data,capturePhoto=false) {
   if (checkoutPaused(env)) fail(409,'checkout_paused');
   const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
   let address=deliveryAddress(data.address);
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
   const vendors = new Map(), items = [];
-  const products=await quoteProducts(db,data.items);
+  const products=await quoteProducts(db,data.items,capturePhoto);
   let rate=0,joud=null;
   if (mode==='cod') {
     if (!address.name) fail(400,'invalid_fields');
@@ -364,7 +386,7 @@ async function orderQuote(db,env,data) {
   return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees,joud};
 }
 
-async function quoteProducts(db,requested) {
+async function quoteProducts(db,requested,capturePhoto=false) {
   if (!Array.isArray(requested) || !requested.length || requested.length>20) fail(400,'invalid_fields');
   const seen=new Set(), items=[];
   for (const item of requested) {
@@ -376,6 +398,7 @@ async function quoteProducts(db,requested) {
     const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,s.seller_contact,
       COALESCE(a.offer_price,v.price,p.price) AS price,a.commission_bps,a.campaign_id,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
+      ${capturePhoto?',v.photo_key,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS variant_gallery':''}
       FROM products p JOIN sellers s ON s.id=p.seller_id
       LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
       LEFT JOIN active_offers a ON a.product_id=p.id AND a.option_key=COALESCE(v.id,'')
@@ -383,6 +406,7 @@ async function quoteProducts(db,requested) {
         OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
       item.variant||null,item.id,item.variant||null,item.variant||null).first();
     if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
+    if (product.photo_key) product.photo=await selectedListingPhoto(product.photo,product.variant_gallery,product.photo_key);
     items.push({product,id:item.id,variant:item.variant||null,quantity,price});
   }
   return items;
@@ -446,7 +470,7 @@ async function placeOrder(db, env, user, data) {
   if (!uuid.test(data.id)) fail(400,'invalid_fields');
   const address=deliveryAddress(data.address);
   if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
-  const quote=await orderQuote(db,env,data);
+  const quote=await orderQuote(db,env,data,true);
   if ((quote.joud&&data.quoteId!==quote.joud.quoteId)||data.delivery!==quote.delivery || data.mode!==quote.mode ||
       (quote.mode==='cod'&&JSON.stringify(quote.fees)!==JSON.stringify(data.fees))) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
@@ -881,13 +905,30 @@ async function returnTransportTimeline(db,user,id) {
 async function purchasedItemPhoto(db,user,id) {
   const item = await statement(db,`SELECT i.purchased_photo FROM order_items i JOIN orders o ON o.id=i.order_id
     WHERE i.id=? AND (?=1 OR i.seller_id=? OR o.buyer_id=?)`,id,Number(user.admin),user.id,user.id).first();
-  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(item?.purchased_photo || '');
+  return inlinePhoto(item?.purchased_photo);
+}
+
+function inlinePhoto(photo) {
+  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(photo || '');
   if (!match) fail(404,'not_found');
   let bytes;
   try { bytes=Uint8Array.from(atob(match[2]),character=>character.charCodeAt(0)); }
   catch { fail(404,'not_found'); }
   return new Response(bytes,{headers:{'Content-Type':match[1],'Cache-Control':'private, no-store',
     'Content-Security-Policy':"default-src 'none'; sandbox",'X-Content-Type-Options':'nosniff'}});
+}
+
+async function catalogItemPhoto(db,request,id) {
+  const variant=new URL(request.url).searchParams.get('variant');
+  if (!uuid.test(id) || (variant && !uuid.test(variant))) fail(404,'not_found');
+  const row=await statement(db,`SELECT p.photo,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS facts,v.photo_key
+    FROM products p JOIN sellers s ON s.id=p.seller_id LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
+    WHERE p.id=? AND ${visible(db)} AND (CAST(? AS TEXT) IS NULL OR v.id IS NOT NULL)`,variant||null,id,variant||null).first();
+  if (!row) fail(404,'not_found');
+  const photo=await selectedListingPhoto(row.photo,row.facts,row.photo_key);
+  if (photo?.startsWith('data:')) return inlinePhoto(photo);
+  if (!photo?.startsWith('https://')) fail(404,'not_found');
+  return new Response(null,{status:302,headers:{location:photo,'cache-control':'no-store','referrer-policy':'no-referrer'}});
 }
 
 const shipmentMoves = {
@@ -1212,6 +1253,8 @@ async function api(request, env, path) {
     ]);
     return json({reviews:reviews.slice(0,10),has_next:reviews.length>10,own:own?.rating ? {rating:own.rating,comment:own.comment} : null,eligible:Boolean(own?.eligible)});
   }
+  const publicPhotoId=path.match(/^\/api\/products\/([a-f0-9-]+)\/photo$/i)?.[1];
+  if (method==='GET' && publicPhotoId) return catalogItemPhoto(db,request,publicPhotoId);
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
@@ -1238,7 +1281,8 @@ async function api(request, env, path) {
     }
     const product = await statement(db, projection + ' AND p.id=?', productId).first();
     if (!product) return json({error:'not_found'},404);
-    product.variants = await rows(db,`SELECT v.id,v.label,COALESCE(a.offer_price,v.price) AS price,v.stock FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=? ORDER BY v.label`,productId);
+    const variants = await rows(db,`SELECT v.id,v.label,COALESCE(a.offer_price,v.price) AS price,v.stock,v.photo_key FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=? ORDER BY v.label`,productId);
+    product.variants=await variantsWithPhotos([product],variants);
     return json(product);
   }
   if (method === 'GET' && path === '/api/stores') {
@@ -1486,7 +1530,7 @@ async function api(request, env, path) {
           ORDER BY a.created_at DESC,a.id DESC LIMIT 100`) : [],
         include('products') ? rows(db,"SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.review_state='pending' ORDER BY v.label") : []
       ]);
-      return json({sellers,products,orders,agreements,commission,totals,audit,variants});
+      return json({sellers,products,orders,agreements,commission,totals,audit,variants:await variantsWithPhotos(products,variants)});
     }
         if (method === 'PATCH' && path === '/api/admin/commission') {
       await statement(db, 'UPDATE marketplace_settings SET commission_bps=?,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1',
@@ -1816,7 +1860,7 @@ async function api(request, env, path) {
       rows(db, `SELECT ${scopedOrderColumns},o.buyer_email,o.created_at,o.currency,o.shipping_address,o.payment_mode FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.seller_id=? ORDER BY o.created_at DESC LIMIT 150`, user.id),
       rows(db,'SELECT v.* FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.seller_id=? ORDER BY v.label',user.id)
     ]);
-    return json({ products, orders, variants });
+    return json({products,orders,variants:await variantsWithPhotos(products,variants)});
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
   if (!seller.agreement_signed) fail(403,'agreement_required');
@@ -1841,16 +1885,17 @@ async function api(request, env, path) {
     const fields = await productFields(data);
     const options = data.variants ?? [];
     if (!Array.isArray(options) || options.length > 12) fail(400,'invalid_fields');
-    const variants = options.map(option => {
+    const gallery=savedPhotos(fields.at(-1));
+    const variants = await Promise.all(options.map(async option => {
       if (!option || typeof option !== 'object') fail(400,'invalid_fields');
-      return [text(option.label,1,80),integer(option.price,1,1000000000),integer(option.stock,0,100000)];
-    });
+      return [text(option.label,1,80),integer(option.price,1,1000000000),integer(option.stock,0,100000),await variantPhotoKey(gallery,option.photo_index)];
+    }));
     if (new Set(variants.map(([label])=>label.toLowerCase())).size !== variants.length) fail(400,'duplicate_color');
     const results = await db.batch([
       statement(db,`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency,review_state,review_revision)
         SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP','pending',1 FROM sellers WHERE id=? AND state='approved'`,id,...fields,user.id),
-      ...variants.map(option=>statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
-        SELECT ?,id,?,?,? FROM products WHERE id=?`,crypto.randomUUID(),...option,id))
+      ...variants.map(option=>statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock,photo_key)
+        SELECT ?,id,?,?,?,? FROM products WHERE id=?`,crypto.randomUUID(),...option,id))
     ]);
     if (!results[0].meta.changes) fail(403,'store_approval_required');
     return json({ id }, 201);
@@ -1905,7 +1950,9 @@ async function api(request, env, path) {
     const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
     const current=await statement(db,`SELECT facts,review_note,state,review_state FROM products WHERE id=? AND ${enabled} AND currency='SYP' AND review_revision=?`,id,user.id,revision).first();
     if (!current) fail(409,'listing_changed');
-    await listingPhotos(savedPhotos(current.facts));
+    const photos=await listingPhotos(savedPhotos(current.facts));
+    const replacePhoto=data.photo_index!==undefined;
+    const photoKey=await variantPhotoKey(photos,data.photo_index);
     const price=integer(data.price,1,1000000000), stock=integer(data.stock,0,100000);
     const label=text(data.label,1,80);
     const editedId=variantId || crypto.randomUUID();
@@ -1916,8 +1963,8 @@ async function api(request, env, path) {
       : [];
     if(variantId && price===expected[1] && current.state==='active' && current.review_state==='approved'){
       const saved=await statement(db,`UPDATE product_variants SET stock=? WHERE id=? AND product_id=? AND stock=? AND price=? AND label=?
-        AND EXISTS(SELECT 1 FROM products WHERE id=? AND ${enabled} AND state='active' AND review_revision=?)`,
-        stock,variantId,id,...expected,label,id,user.id,revision).run();
+        AND (?=0 OR COALESCE(photo_key,'')=?) AND EXISTS(SELECT 1 FROM products WHERE id=? AND ${enabled} AND state='active' AND review_revision=?)`,
+        stock,variantId,id,...expected,label,Number(replacePhoto),photoKey??'',id,user.id,revision).run();
       if(saved.meta.changes)return json({ok:true});
     }
     const variantGuard=variantId
@@ -1930,12 +1977,12 @@ async function api(request, env, path) {
       statement(db,`UPDATE products SET review_note=? WHERE id=? AND ${enabled} AND review_revision=? AND state=? AND review_state=?${variantGuard}`,
         reserved,id,user.id,revision,current.state,current.review_state,...guardArgs),
       variantId
-        ? statement(db,`UPDATE product_variants SET label=?,price=?,stock=? WHERE id=? AND
+        ? statement(db,`UPDATE product_variants SET label=?,price=?,stock=?,photo_key=CASE WHEN ?=1 THEN CAST(? AS TEXT) ELSE photo_key END WHERE id=? AND
           product_id IN (SELECT id FROM products WHERE id=? AND review_note=?) AND stock=? AND price=? AND ${duplicate}`,
-          label,price,stock,editedId,id,reserved,...expected,id,label,editedId)
-        : statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock)
-           SELECT ?,id,?,?,? FROM products WHERE id=? AND review_note=? AND ${duplicate}
-           AND (SELECT COUNT(*) FROM product_variants WHERE product_id=?)<12`,editedId,label,price,stock,id,reserved,id,label,editedId,id),
+          label,price,stock,Number(replacePhoto),photoKey,editedId,id,reserved,...expected,id,label,editedId)
+        : statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock,photo_key)
+           SELECT ?,id,?,?,?,? FROM products WHERE id=? AND review_note=? AND ${duplicate}
+           AND (SELECT COUNT(*) FROM product_variants WHERE product_id=?)<12`,editedId,label,price,stock,photoKey,id,reserved,id,label,editedId,id),
       statement(db,`UPDATE products SET ${pendingReview} WHERE id=? AND review_note=? AND
         EXISTS (SELECT 1 FROM product_variants WHERE id=? AND product_id=? AND label=? AND price=? AND stock=?)`,id,reserved,editedId,id,label,price,stock),
       statement(db,"UPDATE products SET review_note=? WHERE id=? AND review_note=?",current.review_note,id,reserved)

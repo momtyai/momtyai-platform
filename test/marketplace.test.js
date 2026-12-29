@@ -385,8 +385,10 @@ test('listing photos and color changes require approval for the exact revision',
 test('purchase snapshots survive listing changes and inline photos follow order permissions',async()=>{
   let database;
   const request=await setup({headers:true,seed:db=>{database=db;}});
-  const image=readFileSync('public/assets/mark.png');
-  const cover='data:image/png;base64,'+image.toString('base64');
+  const coverBytes=readFileSync('public/assets/mark.png');
+  const image=readFileSync('public/assets/sample-bibs.webp');
+  const cover='data:image/png;base64,'+coverBytes.toString('base64');
+  const optionPhoto='data:image/webp;base64,'+image.toString('base64');
   await request('seller/register','POST',seller,{name:'Snapshot store'});
   assert.equal((await approveSeller(request,seller))[0],200);
   for (const invalid of [cover.slice(0, 2000), cover.replace('image/png','image/jpeg'), 'data:image/png;base64,YnJva2Vu']) {
@@ -395,11 +397,37 @@ test('purchase snapshots survive listing changes and inline photos follow order 
     assert.equal(body.error,'photo_invalid');
   }
   const variants=[{label:'Blue · 6 months',price:20000,stock:3}];
-  const [created,{id}]=await request('seller/products','POST',seller,{...product,photos:[cover,...product.photos.slice(1)],variants});
+  const [created,{id}]=await request('seller/products','POST',seller,{...product,photos:[cover,optionPhoto,product.photos[2]],variants});
   assert.equal(created,201);
   assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
   const [,listed]=await request('products/'+id);
   const [{id:variant}]=listed.variants;
+  const publicPhotoPath='products/'+id+'/photo?variant='+variant;
+  assert.deepEqual((await request(publicPhotoPath))[1],coverBytes);
+  const optionPath='seller/products/'+id+'/variants/'+variant;
+  const option={...variants[0],revision:1,expected_stock:3,expected_price:20000};
+  assert.equal((await request(optionPath,'PATCH',seller,{...option,photo_index:3}))[0],400);
+  assert.equal((await request(optionPath,'PATCH',other,{...option,photo_index:1}))[0],403);
+  await request('seller/register','POST',other,{name:'Other snapshot store'});
+  assert.equal((await approveSeller(request,other))[0],200);
+  assert.equal((await request(optionPath,'PATCH',other,{...option,photo_index:1}))[0],409);
+  assert.equal((await request(optionPath,'PATCH',seller,{...option,photo_index:1}))[0],200);
+  assert.equal((await request(publicPhotoPath))[0],404);
+  assert.equal((await request('products/'+id))[0],404);
+  const [,pending]=await request('admin?tab=products','GET',admin);
+  assert.equal(pending.variants.find(v=>v.id===variant).photo_index,1);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],409);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:2}))[0],200);
+  assert.deepEqual((await request(publicPhotoPath))[1],image);
+
+  const reordered={...product,photos:[cover,product.photos[2],optionPhoto],revision:2,expected_stock:2,expected_price:19500};
+  assert.equal((await request('seller/products/'+id,'PATCH',seller,reordered))[0],200);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:3}))[0],200);
+  assert.equal((await request('products/'+id))[1].variants[0].photo_index,2);
+  assert.equal((await request(optionPath,'PATCH',seller,{...option,revision:3,stock:3}))[0],200);
+  assert.equal((await request('products/'+id))[1].variants[0].photo_index,2);
+  assert.deepEqual((await request(publicPhotoPath))[1],image);
+
   const order=checkoutData([{id,variant,quantity:1,price:20000}]);
   assert.equal((await request('orders','POST',buyer,order))[0],201);
   const [,purchased]=await request('orders?ref='+order.id,'GET',buyer);
@@ -408,13 +436,15 @@ test('purchase snapshots survive listing changes and inline photos follow order 
   assert.equal(item.photo,null);
   assert.equal(item.has_inline_photo,1);
   assert.equal(Object.hasOwn(item,'purchased_photo'),false);
-  const edit={...product,revision:1,expected_stock:2,expected_price:19500,name_en:'New bib',name_ar:'مريلة جديدة'};
+  const edit={...product,revision:3,expected_stock:2,expected_price:19500,name_en:'New bib',name_ar:'مريلة جديدة'};
   assert.equal((await request('seller/products/'+id,'PATCH',seller,edit))[0],200);
   assert.equal((await request('seller/products/'+id+'/variants/'+variant,'PATCH',seller,{
-    revision:2,expected_stock:2,expected_price:20000,label:'Red',price:25000,stock:2
+    revision:4,expected_stock:2,expected_price:20000,label:'Red',price:25000,stock:2
   }))[0],200);
-  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:3}))[0],200);
-  assert.equal((await request('products/'+id))[1].photo,product.photo);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:5}))[0],200);
+  const [,updatedListing]=await request('products/'+id);
+  assert.equal(updatedListing.photo,product.photo);
+  assert.equal(updatedListing.variants[0].photo_index,undefined);
   for (const [path,role] of [['orders?ref='+order.id,buyer],['seller/order-history?ref='+order.id,seller],['admin/order-history?ref='+order.id,admin]]) {
     const [status,data]=await request(path,'GET',role);
     assert.equal(status,200);
@@ -423,7 +453,7 @@ test('purchase snapshots survive listing changes and inline photos follow order 
       [product.name_en,product.name_ar,variants[0].label,20000,1]);
     const [imageStatus,bytes,headers]=await request(photoPath,'GET',role);
     assert.equal(imageStatus,200);
-    assert.equal(headers.get('content-type'),'image/png');
+    assert.equal(headers.get('content-type'),'image/webp');
     assert.equal(headers.get('cache-control'),'private, no-store');
     assert.deepEqual(bytes,image);
   }
