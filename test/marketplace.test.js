@@ -1728,23 +1728,38 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   const count=await db.prepare('SELECT COUNT(*) AS n FROM orders').first();assert.equal(count.n,1);
 });
 
-test('cosmetics is a real moderated physical-goods category while services are never sold as products',async()=>{
-  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
-  const details={name:'Cosmetic fixture shop',description:'Synthetic test shop',contact:address,categories:['cosmetics']};
+test('retired Cosmetics and event services cannot enter the active product taxonomy; legacy records preserved',async()=>{
+  let db;
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'},captureEnv:env=>{db=env.DB}});
+  const details={name:'Fixture baby shop',description:'Synthetic test shop',contact:address,categories:['newborn','maternity']};
+  assert.equal((await request('seller/register','POST',seller,{...details,categories:['cosmetics']}))[0],400);
+  assert.equal((await request('seller/register','POST',seller,{...details,categories:['gender-reveal']}))[0],400);
   assert.equal((await request('seller/register','POST',seller,details))[0],201);
   assert.equal((await approveSeller(request,seller))[0],200);
-  assert.equal((await request('me','GET',seller))[1].seller.shop_categories,'cosmetics');
-  const [created,listing]=await request('seller/products','POST',seller,{...product,category:'cosmetics',name_en:'Sample cream',name_ar:'كريم اختباري'});
-  assert.equal(created,201);
-  assert.deepEqual((await request('products?category=cosmetics'))[1],[]);
-  assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
-  assert.equal((await request('products?category=cosmetics&view=cards'))[1][0].category,'cosmetics');
-  for (const q of ['cosmetics','مستحضرات التجميل']) {
-    assert.deepEqual((await request('products?q='+encodeURIComponent(q)))[1].map(x=>x.id),[listing.id]);
+  assert.equal((await request('me','GET',seller))[1].seller.shop_categories,'newborn,maternity');
+  for(const category of ['cosmetics','gender-reveal','baby-shower','newborn-welcome','first-birthday','aqiqah','other']){
+    assert.equal((await request('seller/products','POST',seller,{...product,category}))[0],400);
+    assert.deepEqual((await request('products?category='+category))[1],[]);
   }
-  assert.deepEqual((await request('products?category=feeding'))[1],[]);
-  assert.equal((await request('seller/products','POST',seller,{...product,category:'gender-reveal'}))[0],400);
-  assert.equal((await request('seller/products','POST',seller,{...product,category:'other'}))[0],400);
+  const [created,listing]=await request('seller/products','POST',seller,{...product,category:'maternity',name_en:'Fixture maternity product',name_ar:'منتج للأم اختباري'});
+  assert.equal(created,201);
+  assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('products?category=maternity&view=cards'))[1][0].category,'maternity');
+  // Prove historical rows persist unchanged, but cannot re-enter the active product catalog.
+  const legacyId=crypto.randomUUID();
+  await db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts)
+      SELECT ?,seller_id,'Legacy fixture','تاريخي اختباري',description_en,description_ar,'cosmetics',photo,price,stock,'active','approved',currency,facts FROM products WHERE id=?`).bind(legacyId,listing.id).run();
+  assert.equal((await db.prepare('SELECT category,state FROM products WHERE id=?').bind(legacyId).first()).category,'cosmetics');
+  assert.equal((await request('products/'+legacyId))[0],404);
+  assert.deepEqual((await request('products?category=cosmetics'))[1],[]);
+  assert.deepEqual((await request('products'))[1].map(item=>item.id),[listing.id]);
+  assert.equal((await request('seller/dashboard','GET',seller))[1].products.some(item=>item.id===legacyId),true);
+  const pendingId=crypto.randomUUID();
+  await db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,review_revision,currency,facts)
+      SELECT ?,seller_id,'Legacy pending','تاريخي غير منشور',description_en,description_ar,'cosmetics',photo,price,stock,'draft','pending',1,currency,facts FROM products WHERE id=?`).bind(pendingId,listing.id).run();
+  assert.deepEqual(await request('admin/products/'+pendingId,'PATCH',admin,{state:'approve',revision:1}),[409,{error:'listing_category_retired'}]);
+  assert.equal((await db.prepare('SELECT review_state FROM products WHERE id=?').bind(pendingId).first()).review_state,'pending');
+  assert.deepEqual((await request('products?category=gender-reveal'))[1],[]);
   assert.equal((await request('orders','POST',buyer,checkoutData([{id:listing.id,quantity:1,price:product.price}])))[0],409);
 });
 
@@ -1778,4 +1793,66 @@ test('Dormant email OTP only issues verified and scoped native sessions', async(
     providerDown=true;assert.equal((await send({email:'test@momty.test'}))[0],503);providerDown=false;
     for(let i=0;i<3;i++)assert.equal((await send())[0],200);const n=calls.length;assert.equal((await send())[0],429);assert.equal(calls.length,n);
   } finally {globalThis.fetch=previous;}
+});
+
+test('event services are reviewed by exact revision, role isolated, browse-only',async()=>{
+  const request=await setup();
+  const service={event_type:'gender-reveal',title_en:'Event decorations',title_ar:'زينة المناسبة',description_en:'Decorations for family celebrations',description_ar:'زينة للاحتفالات العائلية الجميلة',city:'Damascus',
+    photos:['data:image/png;base64,'+readFileSync('public/assets/mark.png').toString('base64'),'data:image/webp;base64,'+readFileSync('public/assets/sample-bibs.webp').toString('base64')]};
+  assert.equal((await request('seller/event-services','POST',buyer,service))[0],403);
+  await request('seller/register','POST',seller,{name:'Event seller'});
+  await request('seller/register','POST',other,{name:'Other event seller'});
+  assert.equal((await request('seller/event-services','POST',seller,service))[0],403);
+  assert.equal((await approveSeller(request,seller))[0],200);
+  assert.equal((await approveSeller(request,other))[0],200);
+  assert.equal((await request('seller/event-services','POST',seller,{...service,photos:[service.photos[0],service.photos[0]]}))[0],400);
+  assert.equal((await request('seller/event-services','POST',seller,{...service,event_type:'cosmetics'}))[0],400);
+  assert.equal((await request('seller/event-services','POST',seller,{...service,photos:['https://example.com/a.webp','https://example.com/b.webp']}))[0],400);
+  const [created,{id}]=await request('seller/event-services','POST',seller,{...service,seller_id:other[0]});
+  assert.equal(created,201);
+  assert.equal((await request('event-services'))[1].items.length,0);
+  assert.equal((await request('event-services/'+id+'/photo?index=0'))[0],404);
+  assert.equal((await request('seller/event-services','GET',other))[1].length,0);
+  assert.equal((await request('seller/event-services/'+id,'PATCH',other,{...service,revision:1}))[0],404);
+  assert.equal((await request('admin/event-services','GET',buyer))[0],403);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',buyer,{decision:'approve',confirmed:true,revision:1}))[0],403);
+  assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{...service,title_en:'Updated decorations',revision:1}))[0],200);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'approve',confirmed:true,revision:1}))[0],409);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'reject',revision:2,note:''}))[0],400);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'approve',confirmed:true,revision:2}))[0],200);
+  const records=(await request('event-services?type=gender-reveal'))[1].items;
+  assert.equal(records.length,1);assert.equal(records[0].title_en,'Updated decorations');
+  assert.deepEqual(records[0].photos,['/api/event-services/'+id+'/photo?index=0','/api/event-services/'+id+'/photo?index=1']);
+  assert.equal((await request('event-services/'+id+'/photo?index=0'))[0],200);
+  assert.equal((await request('admin/event-services','GET',admin))[1][0].moderation_actor,admin[1]);
+  assert.equal(Object.hasOwn((await request('seller/event-services','GET',seller))[1][0],'moderation_actor'),false);
+  assert.deepEqual(Object.keys(records[0]).sort(),['id','event_type','title_en','title_ar','description_en','description_ar','city','photos','seller'].sort());
+  assert.equal((await request('event-services?type=baby-shower'))[1].items.length,0);
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{...service,revision:3}))[0],200);
+  assert.equal((await request('event-services'))[1].items.length,0);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'reject',revision:4,note:'Review photos'}))[0],200);
+  assert.equal((await request('seller/event-services','GET',seller))[1][0].review_note,'Review photos');
+  assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{...service,revision:5}))[0],200);
+  assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'approve',confirmed:true,revision:6}))[0],200);
+  assert.equal((await request('admin/sellers/'+seller[0],'PATCH',admin,{state:'suspended'}))[0],200);
+  assert.equal((await request('event-services'))[1].items.length,0);
+  assert.equal((await request('event-services/'+id+'/photo?index=0'))[0],404);
+});
+
+test('event service browser markup escapes seller-controlled text and renders separate moderation forms',async()=>{
+  const {sellerEventServices,adminEventServices}=await import('../public/event-services.js');
+  const html=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+  const t=(a,b)=>a;
+  const panel=(title,body)=>'<section class="panel"><h2>'+title+'</h2>'+body+'</section>';
+  const item={id:'123',event_type:'aqiqah',title_en:'<script>evil</script>',title_ar:'خدمة',description_en:'description',description_ar:'وصف',city:'Damascus',seller:'<script>evil</script>',photos:['https://example.com/my.webp','https://example.com/second.webp'],revision:1,state:'pending',review_note:''};
+  const sellerMarkup=sellerEventServices([item],{html,t,panel});
+  const adminMarkup=adminEventServices([item],{html,t,panel});
+  for(const markup of [sellerMarkup,adminMarkup]){
+    assert.ok(!markup.includes('<script>evil</script>'));
+    assert.ok(markup.includes('&lt;script&gt;evil&lt;/script&gt;'));
+  }
+  assert.ok(sellerMarkup.includes('data-form="event-service"'));
+  assert.ok(adminMarkup.includes('data-form="event-review"'));
+  assert.ok(adminMarkup.includes('name="confirmed"'));
 });

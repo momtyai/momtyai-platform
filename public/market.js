@@ -77,6 +77,24 @@ export const categoryNames = {
  ]
 };
 
+// Shop taxonomy is separate from the service directory; this keeps historical
+// category labels readable without offering retired categories to new sellers.
+export const productDepartments = [
+  {key:'essentials',en:'Everyday baby essentials',ar:'مستلزمات الطفل اليومية',categories:['newborn','feeding','bath','diapering','safety']},
+  {key:'clothing-play',en:'Clothing & play',ar:'الملابس واللعب',categories:['clothing','toys']},
+  {key:'home-travel',en:'Home & travel',ar:'المنزل والتنقل',categories:['nursery','travel','car_seats']},
+  {key:'mother',en:'For mum',ar:'للأم',categories:['maternity']}
+];
+export const productCategoryKeys = productDepartments.flatMap(department=>department.categories);
+
+export const eventCategories = {
+  'gender-reveal':['Gender reveal','كشف جنس المولود'],
+  'baby-shower':['Baby shower','حفلة ما قبل الولادة'],
+  'newborn-welcome':['Newborn welcome','استقبال المولود'],
+  'first-birthday':['First birthday','عيد الميلاد الأول'],
+  'aqiqah':['Aqiqah','العقيقة']
+};
+
 export const syria = [
  ['Damascus','دمشق'], ['Rif Dimashq','ريف دمشق'], ['Aleppo','حلب'], ['Homs','حمص'], ['Hama','حماة'],
  ['Latakia','اللاذقية'], ['Tartus','طرطوس'], ['Idlib','إدلب'], ['Daraa','درعا'], ['As-Suwayda','السويداء'],

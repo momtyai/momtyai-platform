@@ -1,9 +1,9 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productCategoryKeys, eventCategories, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
-const categories = Object.keys(categoryNames);
+const categories = productCategoryKeys;
 const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
@@ -75,7 +75,7 @@ function visible(db) {
         AND json_type(p.facts,'$.age_months')='integer'
         AND CAST(json_extract(p.facts,'$.age_months') AS INTEGER) BETWEEN 0 AND 144
       ELSE 0 END`;
-  return `p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
+  return `p.category IN (${categories.map(key=>"'"+key+"'").join(',')}) AND p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
     AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
     AND (${ready})`;
 }
@@ -1254,9 +1254,88 @@ async function campaignRoute(db,method,data,user,staff) {
   fail(405,'invalid_fields');
 }
 
+// Event services are a browse-only directory, deliberately separate from orderable products.
+const eventTypes = new Set(Object.keys(eventCategories));
+const eligibleEventSeller = "s.state='approved' AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)";
+const eventSellerGuard = "EXISTS (SELECT 1 FROM sellers s WHERE s.id=event_services.seller_id AND "+eligibleEventSeller+")";
+const eventView = item => ({...item,photos:JSON.parse(item.photos)});
+const publicEventView = ({photo_count,...item}) => ({...item,photos:Array.from({length:photo_count},(_,index)=>'/api/event-services/'+item.id+'/photo?index='+index)});
+async function eventFields(data) {
+  if (!eventTypes.has(data.event_type)) fail(400,'invalid_fields');
+  const photos=await listingPhotos(data.photos,MIN_LISTING_PHOTOS);
+  if(photos.some(photo=>!photo.startsWith('data:image/')))fail(400,'photo_invalid');
+  return [data.event_type,text(data.title_en,2,100),text(data.title_ar,2,100),
+    text(data.description_en,10,1600),text(data.description_ar,10,1600),
+    text(data.city,2,100),JSON.stringify(photos)];
+}
+async function eventServiceRoute(db,request,path,user,data,scope) {
+  const method=request.method;
+  const base=scope==='public'?'/api/event-services':'/api/'+scope+'/event-services';
+  const photoRoute=scope==='public' && path.match(/^\/api\/event-services\/([a-f0-9-]{36})\/photo$/i);
+  if(photoRoute&&method==='GET'){
+    const raw=new URL(request.url).searchParams.get('index');
+    if(!/^[0-4]$/.test(raw||''))fail(404,'not_found');
+    const item=await statement(db,`SELECT e.photos FROM event_services e JOIN sellers s ON s.id=e.seller_id
+      WHERE e.id=? AND e.state='approved' AND ${eligibleEventSeller}`,photoRoute[1]).first();
+    if(!item)fail(404,'not_found');
+    return inlinePhoto(JSON.parse(item.photos)[Number(raw)]);
+  }
+  const id=path.startsWith(base+'/')?path.slice(base.length+1):null;
+  if (id&&!/^[a-f0-9-]{36}$/i.test(id)) fail(404,'not_found');
+  if(scope==='public'&&method==='GET'&&path===base) {
+    const type=new URL(request.url).searchParams.get('type');
+    const page=integer(Number(new URL(request.url).searchParams.get('page')||1),1,1000);
+    if(type&&!eventTypes.has(type)) fail(400,'invalid_fields');
+    const photoCount=db.dialect==='postgres'?'jsonb_array_length(e.photos::jsonb)':'json_array_length(e.photos)';
+    const records=await rows(db,`SELECT e.id,e.event_type,e.title_en,e.title_ar,e.description_en,e.description_ar,e.city,${photoCount} AS photo_count,s.name AS seller
+      FROM event_services e JOIN sellers s ON s.id=e.seller_id WHERE e.state='approved' AND ${eligibleEventSeller}
+      AND (CAST(? AS TEXT) IS NULL OR e.event_type=?) ORDER BY e.updated_at DESC,e.id LIMIT 9 OFFSET ?`,
+      type||null,type||null,(page-1)*8);
+    return json({items:records.slice(0,8).map(publicEventView),has_next:records.length>8});
+  }
+  if(scope==='seller') {
+    if(method==='GET'&&path===base) return json((await rows(db,"SELECT id,seller_id,event_type,title_en,title_ar,description_en,description_ar,city,photos,state,revision,review_note,created_at,updated_at FROM event_services WHERE seller_id=? ORDER BY updated_at DESC,id",user.id)).map(eventView));
+    if(method==='POST'&&path===base) {
+      const values=await eventFields(data), newId=crypto.randomUUID();
+      const result=await statement(db,`INSERT INTO event_services (id,seller_id,event_type,title_en,title_ar,description_en,description_ar,city,photos)
+        SELECT ?,s.id,?,?,?,?,?,?,? FROM sellers s WHERE s.id=? AND ${eligibleEventSeller}`,newId,...values,user.id).run();
+      if(!result.meta.changes) fail(403,'agreement_required');
+      return json({id:newId,revision:1},201);
+    }
+    if(method==='PATCH'&&id) {
+      const revision=integer(data.revision,1,1000000000);
+      const existing=await statement(db,"SELECT id FROM event_services WHERE id=? AND seller_id=?",id,user.id).first();
+      if(!existing) fail(404,'not_found');
+      const withdraw=data.action==='withdraw';
+      const values=withdraw?[]:await eventFields(data);
+      const edits=withdraw?"state='hidden'":"event_type=?,title_en=?,title_ar=?,description_en=?,description_ar=?,city=?,photos=?,state='pending',review_note=''";
+      const result=await statement(db,`UPDATE event_services SET ${edits},revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND seller_id=? AND revision=? AND ${eventSellerGuard}`,...values,id,user.id,revision).run();
+      if(!result.meta.changes) fail(409,'stale_revision');
+      return json({ok:true,revision:revision+1});
+    }
+  }
+  if(scope==='admin') {
+    if(method==='GET'&&path===base) return json((await rows(db,"SELECT e.*,s.name AS seller FROM event_services e JOIN sellers s ON s.id=e.seller_id ORDER BY e.updated_at DESC,e.id")).map(eventView));
+    if(method==='PATCH'&&id) {
+      const revision=integer(data.revision,1,1000000000);
+      if(!['approve','reject','hide'].includes(data.decision)) fail(400,'invalid_fields');
+      const state={approve:'approved',reject:'rejected',hide:'hidden'}[data.decision];
+      if(state==='approved'&&data.confirmed!==true) fail(400,'invalid_fields');
+      const note=state==='approved'?'':text(data.note,2,800);
+      const guard=state==='hidden'?"state IN ('approved','pending')":state==='approved'?"state='pending' AND "+eventSellerGuard:"state='pending'";
+      const result=await statement(db,`UPDATE event_services SET state=?,review_note=?,moderation_actor=?,moderated_at=CURRENT_TIMESTAMP,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND revision=? AND ${guard}`,state,note,user.email,id,revision).run();
+      if(!result.meta.changes) fail(409,'stale_revision');
+      return json({ok:true,revision:revision+1});
+    }
+  }
+  fail(404,'not_found');
+}
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
+  if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
@@ -1291,6 +1370,7 @@ async function api(request, env, path) {
       const terms = keyword.split(/\s+/).filter(Boolean);
       const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
       const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
+      if (category&&!categories.includes(category)) return json([]);
       if (categories.includes(category)) { conditions.push('p.category=?'); args.push(category); }
       if (age!==null) {
         const ageValue = db.dialect==='postgres'
@@ -1337,7 +1417,7 @@ async function api(request, env, path) {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > (path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 1130000 : 235000)) fail(413, 'invalid_fields');
+    if (body.length > (path==='/api/seller/shop'?470000:(path.startsWith('/api/seller/products')||path.startsWith('/api/seller/event-services')) ? 1130000 : 235000)) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -1409,6 +1489,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if(path==='/api/admin/event-services'||path.startsWith('/api/admin/event-services/'))return eventServiceRoute(db,request,path,user,data,'admin');
     if(path.startsWith('/api/admin/delivery-accounts')) return deliveryLinkRoute(db,method,data,user,path,request);
     if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
     if (path==='/api/admin/schedule') {
@@ -1707,8 +1788,9 @@ async function api(request, env, path) {
       const args = data.state === 'reject' ? [text(data.note,3,500),user.email,id] : [user.email,id];
       if (['approve','reject'].includes(data.state)) args.push(integer(data.revision,1,Number.MAX_SAFE_INTEGER));
       if (data.state === 'approve') {
-        const submission = await statement(db,"SELECT facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
+        const submission = await statement(db,"SELECT category,facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
         if (!submission) fail(409,'listing_changed');
+        if (!categories.includes(submission.category)) fail(409,'listing_category_retired');
         await listingPhotos(savedPhotos(submission.facts));
         requireListingFacts(submission.facts,submission.description_en+' '+submission.description_ar);
       }
@@ -1889,6 +1971,7 @@ async function api(request, env, path) {
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
   if (!seller.agreement_signed) fail(403,'agreement_required');
+  if(path==='/api/seller/event-services'||path.startsWith('/api/seller/event-services/'))return eventServiceRoute(db,request,path,user,data,'seller');
   if(path==='/api/seller/campaigns') return campaignRoute(db,method,data,user,false);
   if (path === '/api/seller/shop' && method === 'PATCH') {
     const name=text(data.name,2,100), [contact,shopCategories]=shopFields(data,seller);
@@ -2054,7 +2137,9 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const route = /^\/(tour|shop|stores|services\/gender-reveal|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    const servicePath=pathname.replace(/\/$/,'');
+    const isService=servicePath==='/services'||(servicePath.startsWith('/services/')&&Object.hasOwn(eventCategories,servicePath.slice('/services/'.length)));
+    const route = isService || /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
