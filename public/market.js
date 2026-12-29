@@ -80,10 +80,13 @@ export const categoryNames = {
 // Shop taxonomy is separate from the service directory; this keeps historical
 // category labels readable without offering retired categories to new sellers.
 export const productDepartments = [
-  {key:'essentials',en:'Everyday baby essentials',ar:'مستلزمات الطفل اليومية',categories:['newborn','feeding','bath','diapering','safety']},
-  {key:'clothing-play',en:'Clothing & play',ar:'الملابس واللعب',categories:['clothing','toys']},
-  {key:'home-travel',en:'Home & travel',ar:'المنزل والتنقل',categories:['nursery','travel','car_seats']},
-  {key:'mother',en:'For mum',ar:'للأم',categories:['maternity']}
+  {key:'newborn',en:'Newborn',ar:'حديثو الولادة',categories:['newborn']},
+  {key:'feeding',en:'Feeding',ar:'الرضاعة والإطعام',categories:['feeding']},
+  {key:'care',en:'Care',ar:'العناية',categories:['bath','diapering','safety']},
+  {key:'clothing',en:'Clothing',ar:'الملابس',categories:['clothing']},
+  {key:'toys',en:'Toys',ar:'الألعاب',categories:['toys']},
+  {key:'gear',en:'Gear',ar:'التجهيزات',categories:['nursery','travel','car_seats']},
+  {key:'maternity',en:'For mum',ar:'الأم',categories:['maternity']}
 ];
 export const productCategoryKeys = productDepartments.flatMap(department=>department.categories);
 

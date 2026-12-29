@@ -1,9 +1,9 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productCategoryKeys, eventCategories, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
-const categories = productCategoryKeys;
+const categoryDepartments = productDepartments.map(item=>item.key);
 const publicPrice = `COALESCE(
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(v.price) FROM product_variants v WHERE v.product_id=p.id),p.price)`;
@@ -53,7 +53,7 @@ const cancellationTicket = "EXISTS (SELECT 1 FROM marketplace_audit a WHERE a.id
 const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id
   WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
 const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_ar','s.name',
-  "CASE p.category "+Object.entries(categoryNames).map(([key,labels])=>"WHEN '"+key+"' THEN '"+labels.join(' ').replace(/'/g,"''")+"'").join(' ')+" ELSE '' END"];
+  "COALESCE((SELECT c.name_en || ' ' || c.name_ar FROM catalog_categories c WHERE c.key=p.category),'')"];
 const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
   `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
 function visible(db) {
@@ -75,7 +75,7 @@ function visible(db) {
         AND json_type(p.facts,'$.age_months')='integer'
         AND CAST(json_extract(p.facts,'$.age_months') AS INTEGER) BETWEEN 0 AND 144
       ELSE 0 END`;
-  return `p.category IN (${categories.map(key=>"'"+key+"'").join(',')}) AND p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
+  return `EXISTS (SELECT 1 FROM catalog_categories c WHERE c.key=p.category AND c.active=1) AND p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
     AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)
     AND (${ready})`;
 }
@@ -185,9 +185,9 @@ function requireListingFacts(facts, descriptions) {
 }
 const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
 
-async function productFields(data) {
+async function productFields(db,data) {
   const photos = await listingPhotos(data.photos);
-  if (!categories.includes(data.category)) fail(400, 'invalid_fields');
+  if (!await isActiveCategory(db,data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
@@ -204,11 +204,11 @@ function deliveryAddress(data) {
     ...(name?{name}:{}) };
 }
 
-function shopFields(data, seller) {
+async function shopFields(db,data, seller) {
   if (!data.contact && !data.categories) return [seller?.seller_contact||'{}',seller?.shop_categories||''];
   const contact=deliveryAddress(data.contact);
   if (data.contact.pickup) contact.pickup=text(data.contact.pickup,5,250);
-  if (!Array.isArray(data.categories)||!data.categories.length||!data.categories.every(c=>categories.includes(c))) fail(400,'invalid_fields');
+  if (!Array.isArray(data.categories)||!data.categories.length||data.categories.length>100||!(await Promise.all(data.categories.map(c=>isActiveCategory(db,c)))).every(Boolean)) fail(400,'invalid_fields');
   return [JSON.stringify(contact),[...new Set(data.categories)].join(',')];
 }
 async function shopImage(value) {
@@ -1332,10 +1332,120 @@ async function eventServiceRoute(db,request,path,user,data,scope) {
   }
   fail(404,'not_found');
 }
+async function isActiveCategory(db,key) {
+  if(typeof key!=='string'||!key||key.length>50)return false;
+  return Boolean(await statement(db,'SELECT 1 FROM catalog_categories WHERE key=? AND active=1',key).first());
+}
+function categoryFields(data,withKey=true) {
+  const en=text(data.name_en,2,80),ar=text(data.name_ar,2,80);
+  const normalizedEn=normalizeSearch(en).replace(/\s+/g,' '),normalizedAr=normalizeSearch(ar).replace(/\s+/g,' ');
+  if(!normalizedEn||!normalizedAr||!categoryDepartments.includes(data.department))fail(400,'invalid_fields');
+  const order=integer(data.sort_order,0,10000),department=data.department;
+  const fields=[department,en,ar,normalizedEn,normalizedAr,order];
+  if(!withKey)return fields;
+  const key=String(data.key||normalizedEn.replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'')).trim().toLowerCase();
+  if(!/^[a-z][a-z0-9_-]{1,47}$/.test(key)||['all','other','others','cosmetics','services','events'].includes(key)||Object.hasOwn(eventCategories,key))fail(400,'invalid_fields');
+  if(data.confirmed!==true)fail(400,'invalid_fields');
+  return [key,...fields];
+}
+const categoryInsert = 'INSERT INTO catalog_categories(key,department,name_en,name_ar,normalized_en,normalized_ar,sort_order,updated_by) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING';
+async function taxonomyAdminRoute(db,request,path,user,data) {
+  const method=request.method;
+  if(method==='GET'&&path==='/api/admin/categories'){
+    const focus=(new URL(request.url).searchParams.get('focus')||'').slice(0,50);
+    const [categories,requests]=await Promise.all([
+      rows(db,`SELECT c.key,c.department,c.name_en,c.name_ar,c.sort_order,c.active,c.revision,c.updated_at,
+        (SELECT COUNT(*) FROM products p WHERE p.category=c.key) AS product_count
+        FROM catalog_categories c ORDER BY c.active DESC,c.department,c.sort_order,c.key`),
+      rows(db,`SELECT r.id,r.seller_id,s.name AS shop,r.proposed_name,r.state,r.resolved_category,r.review_note,r.revision,r.created_at
+        FROM seller_category_requests r JOIN sellers s ON s.id=r.seller_id ORDER BY CASE WHEN r.id=? THEN 0 WHEN r.state='pending' THEN 1 ELSE 2 END,r.created_at DESC,r.id LIMIT 250`,focus)
+    ]);
+    return json({categories,requests});
+  }
+  if(method==='POST'&&path==='/api/admin/categories'){
+    const fields=categoryFields(data);
+    const result=await statement(db,categoryInsert,...fields,user.email).run();
+    if(!result.meta.changes)fail(409,'category_duplicate');
+    return json({key:fields[0]},201);
+  }
+  const categoryMatch=path.match(/^\/api\/admin\/categories\/([a-z][a-z0-9_-]{1,47})$/);
+  if(method==='PATCH'&&categoryMatch){
+    const key=categoryMatch[1],revision=integer(data.revision,1,Number.MAX_SAFE_INTEGER);
+    if(data.action==='archive'){
+      if(data.confirmed!==true)fail(400,'invalid_fields');
+      const result=await statement(db,`UPDATE catalog_categories SET active=0,revision=revision+1,updated_by=?,updated_at=CURRENT_TIMESTAMP
+          WHERE key=? AND active=1 AND revision=?`,user.email,key,revision).run();
+      if(!result.meta.changes)fail(409,'category_changed');
+      return json({ok:true});
+    }
+    if(data.action!=='edit')fail(400,'invalid_fields');
+    const [department,en,ar,normalizedEn,normalizedAr,order]=categoryFields(data,false);
+    // Do not edit an archived category or restore it implicitly.
+    const result=await statement(db,`UPDATE catalog_categories SET department=?,name_en=?,name_ar=?,normalized_en=?,normalized_ar=?,sort_order=?,revision=revision+1,updated_by=?,updated_at=CURRENT_TIMESTAMP
+      WHERE key=? AND active=1 AND revision=?`,department,en,ar,normalizedEn,normalizedAr,order,user.email,key,revision).run();
+    if(!result.meta.changes)fail(409,'category_changed');
+    return json({ok:true});
+  }
+  const match=path.match(/^\/api\/admin\/category-requests\/([a-f0-9-]+)$/i);
+  if(method==='PATCH'&&match&&uuid.test(match[1])){
+    const id=match[1],revision=integer(data.revision,1,Number.MAX_SAFE_INTEGER);
+    if(data.decision==='reject'){
+      const change=await statement(db,`UPDATE seller_category_requests SET state='rejected',review_note=?,reviewed_by=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND revision=? AND state='pending' AND decision_token IS NULL`,text(data.note,2,500),user.email,id,revision).run();
+      if(!change.meta.changes)fail(409,'category_changed');
+      return json({ok:true});
+    }
+    if(data.decision==='map'){
+      if(typeof data.key!=='string'||data.key.length>48)fail(400,'invalid_fields');
+      const change=await statement(db,`UPDATE seller_category_requests SET state='approved',resolved_category=?,reviewed_by=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND revision=? AND state='pending' AND decision_token IS NULL
+          AND EXISTS (SELECT 1 FROM catalog_categories WHERE key=? AND active=1)`,data.key,user.email,id,revision,data.key).run();
+      if(!change.meta.changes)fail(409,'category_changed');
+      return json({ok:true});
+    }
+    if(data.decision!=='create')fail(400,'invalid_fields');
+    const fields=categoryFields(data),key=fields[0],token=crypto.randomUUID();
+    // Claim the request inside one transaction before inserting the category.
+    // A racing decision cannot insert an orphan category; duplicate labels leave
+    // the request pending so staff can explicitly map an existing category.
+    const result=await db.batch([
+      statement(db,`UPDATE seller_category_requests SET decision_token=? WHERE id=? AND revision=? AND state='pending' AND decision_token IS NULL`,token,id,revision),
+      statement(db,`INSERT INTO catalog_categories(key,department,name_en,name_ar,normalized_en,normalized_ar,sort_order,updated_by)
+        SELECT ?,?,?,?,?,?,?,? FROM seller_category_requests WHERE id=? AND decision_token=? ON CONFLICT DO NOTHING`,...fields,token,id,token),
+      statement(db,`UPDATE seller_category_requests SET state='approved',resolved_category=?,reviewed_by=?,decision_token=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND decision_token=? AND EXISTS(SELECT 1 FROM catalog_categories WHERE key=? AND updated_by=? AND active=1)`,key,user.email,id,token,key,token),
+      statement(db,`UPDATE catalog_categories SET updated_by=? WHERE key=? AND updated_by=?`,user.email,key,token),
+      statement(db,`UPDATE seller_category_requests SET decision_token=NULL WHERE id=? AND decision_token=? AND state='pending'`,id,token)
+    ]);
+    if(!result[0].meta.changes)fail(409,'category_changed');
+    if(!result[2].meta.changes)fail(409,'category_duplicate');
+    return json({ok:true,key});
+  }
+  fail(404,'not_found');
+}
+async function categoryRequestRoute(db,request,user,data){
+  if(request.method==='GET')return json(await rows(db,`SELECT r.id,r.proposed_name,r.state,r.resolved_category,r.review_note,r.revision,r.created_at,c.name_en,c.name_ar,c.active
+    FROM seller_category_requests r LEFT JOIN catalog_categories c ON c.key=r.resolved_category WHERE r.seller_id=? ORDER BY CASE WHEN r.id=? THEN 0 ELSE 1 END,r.created_at DESC,r.id LIMIT 150`,user.id,(new URL(request.url).searchParams.get('focus')||'').slice(0,50)));
+  if(request.method!=='POST')fail(405,'method_not_allowed');
+  const name=text(data.name,2,100),normalized=normalizeSearch(name).replace(/\s+/g,' ');
+  if(!normalized)fail(400,'invalid_fields');
+  const id=crypto.randomUUID();
+  // Active exact matches return a category rather than creating redundant requests.
+  const existing=await statement(db,'SELECT key FROM catalog_categories WHERE active=1 AND (normalized_en=? OR normalized_ar=?)',normalized,normalized).first();
+  if(existing)return json({state:'available',key:existing.key});
+  const change=await statement(db,`INSERT INTO seller_category_requests(id,seller_id,proposed_name,normalized_name)
+    VALUES(?,?,?,?) ON CONFLICT DO NOTHING`,id,user.id,name,normalized).run();
+  if(change.meta.changes)return json({id,state:'pending'},201);
+  const existingRequest=await statement(db,`SELECT id,state,resolved_category AS key,review_note FROM seller_category_requests WHERE seller_id=? AND normalized_name=?`,user.id,normalized).first();
+  if(!existingRequest)fail(409,'category_changed');
+  return json(existingRequest);
+}
+
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
+  if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
@@ -1370,8 +1480,10 @@ async function api(request, env, path) {
       const terms = keyword.split(/\s+/).filter(Boolean);
       const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
       const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
-      if (category&&!categories.includes(category)) return json([]);
-      if (categories.includes(category)) { conditions.push('p.category=?'); args.push(category); }
+      const department=search.get('department');
+      if (department&&!categoryDepartments.includes(department)) return json([]);
+      if (category) { conditions.push('p.category=?'); args.push(category); }
+      if(department){conditions.push('EXISTS (SELECT 1 FROM catalog_categories c WHERE c.key=p.category AND c.department=?)');args.push(department);}
       if (age!==null) {
         const ageValue = db.dialect==='postgres'
           ? "CASE WHEN p.facts IS JSON OBJECT THEN CAST((CAST(p.facts AS JSON) -> 'age_months') AS TEXT) END"
@@ -1489,6 +1601,7 @@ async function api(request, env, path) {
 
   if (path.startsWith('/api/admin')) {
     if (!user.admin) fail(403, 'forbidden');
+    if(path.startsWith('/api/admin/categories')||path.startsWith('/api/admin/category-requests'))return taxonomyAdminRoute(db,request,path,user,data);
     if(path==='/api/admin/event-services'||path.startsWith('/api/admin/event-services/'))return eventServiceRoute(db,request,path,user,data,'admin');
     if(path.startsWith('/api/admin/delivery-accounts')) return deliveryLinkRoute(db,method,data,user,path,request);
     if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
@@ -1780,7 +1893,7 @@ async function api(request, env, path) {
       };
       if (!Object.hasOwn(transitions,data.state)) fail(400,'invalid_fields');
       const conditions = {
-        approve: " AND review_state='pending' AND state='draft' AND review_revision=? AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved' AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL))",
+        approve: " AND review_state='pending' AND state='draft' AND review_revision=? AND EXISTS(SELECT 1 FROM catalog_categories c WHERE c.key=products.category AND c.active=1) AND EXISTS(SELECT 1 FROM sellers WHERE id=products.seller_id AND state='approved' AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=sellers.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL))",
         reject: " AND review_state='pending' AND state='draft' AND review_revision=?",
         hidden: '',
         draft: " AND state='hidden'"
@@ -1790,7 +1903,7 @@ async function api(request, env, path) {
       if (data.state === 'approve') {
         const submission = await statement(db,"SELECT category,facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
         if (!submission) fail(409,'listing_changed');
-        if (!categories.includes(submission.category)) fail(409,'listing_category_retired');
+        if (!await isActiveCategory(db,submission.category)) fail(409,'listing_category_retired');
         await listingPhotos(savedPhotos(submission.facts));
         requireListingFacts(submission.facts,submission.description_en+' '+submission.description_ar);
       }
@@ -1917,14 +2030,14 @@ async function api(request, env, path) {
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);
     const description = data.description === undefined ? '' : text(data.description,10,800);
-    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description,seller_contact,shop_categories) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description,...shopFields(data)).run();
+    const result = await statement(db, 'INSERT INTO sellers(id,email,name,shop_slug,description,seller_contact,shop_categories) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING', user.id, user.email, name, crypto.randomUUID().replaceAll('-',''), description,...await shopFields(db,data)).run();
     if (!result.meta.changes) fail(409, 'store_exists');
     return json({ ok: true }, 201);
   }
   if (method==='PATCH' && path==='/api/seller/application') {
     const result = await statement(db,`UPDATE sellers SET name=?,description=?,seller_contact=?,shop_categories=?,application_revision=application_revision+1,
       application_rejection_note=NULL,moderation_actor=NULL WHERE id=? AND state='pending'
-      AND application_rejection_note IS NOT NULL AND application_revision=?`,text(data.name,2,100),text(data.description,10,800),...shopFields(data,seller),
+      AND application_rejection_note IS NOT NULL AND application_revision=?`,text(data.name,2,100),text(data.description,10,800),...await shopFields(db,data,seller),
       user.id,integer(data.revision,1,2147483647)).run();
     if (!result.meta.changes) fail(409,'seller_application_changed');
     return json({ok:true});
@@ -1971,10 +2084,11 @@ async function api(request, env, path) {
   }
   if (seller?.state !== 'approved') fail(403, 'store_approval_required');
   if (!seller.agreement_signed) fail(403,'agreement_required');
+  if(path==='/api/seller/category-requests')return categoryRequestRoute(db,request,user,data);
   if(path==='/api/seller/event-services'||path.startsWith('/api/seller/event-services/'))return eventServiceRoute(db,request,path,user,data,'seller');
   if(path==='/api/seller/campaigns') return campaignRoute(db,method,data,user,false);
   if (path === '/api/seller/shop' && method === 'PATCH') {
-    const name=text(data.name,2,100), [contact,shopCategories]=shopFields(data,seller);
+    const name=text(data.name,2,100), [contact,shopCategories]=await shopFields(db,data,seller);
     const description=typeof data.description === 'string' && data.description.length <= 800 ? data.description.trim() : fail(400,'invalid_fields');
     const banner=data.banner===undefined?null:await shopImage(data.banner), logo=data.logo===undefined?null:await shopImage(data.logo);
     const [,result]=await db.batch([
@@ -1990,7 +2104,7 @@ async function api(request, env, path) {
   }
   if (path === '/api/seller/products' && method === 'POST') {
     const id = crypto.randomUUID();
-    const fields = await productFields(data);
+    const fields = await productFields(db,data);
     const options = data.variants ?? [];
     if (!Array.isArray(options) || options.length > 12) fail(400,'invalid_fields');
     const gallery=savedPhotos(fields.at(-1));
@@ -2024,12 +2138,13 @@ async function api(request, env, path) {
       if(!changed.meta.changes) fail(409,'listing_changed');
       return json({ok:true});
     }
-    const current=await statement(db,`SELECT facts,name_en,name_ar,description_en,description_ar FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
+    const current=await statement(db,`SELECT category,facts,name_en,name_ar,description_en,description_ar FROM products WHERE id=? AND ${enabled} AND review_revision=?`,sellerProduct,user.id,revision).first();
     if (!current) fail(409,'listing_changed');
     const scope=`WHERE id=? AND ${enabled} AND review_revision=?`;
     const args=[sellerProduct,user.id,revision];
     let result;
     if (data.state === 'submit') {
+      if(!await isActiveCategory(db,current.category))fail(409,'listing_category_retired');
       await listingPhotos(savedPhotos(current.facts));
       requireListingFacts(current.facts,current.description_en+' '+current.description_ar);
       result = await statement(db,`UPDATE products SET ${pendingReview} ${scope} AND state='draft' AND review_state<>'pending'`,...args).run();
@@ -2047,7 +2162,7 @@ async function api(request, env, path) {
           integer(data.price,1,1000000000),integer(data.stock,0,100000),...args,...expected).run();
       } else {
         result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
-          ${pendingReview} ${scope} AND stock=? AND price=?`,...await productFields(data),...args,...expected).run();
+          ${pendingReview} ${scope} AND stock=? AND price=?`,...await productFields(db,data),...args,...expected).run();
       }
     }
     if (!result.meta.changes) fail(409,'listing_changed');
@@ -2128,6 +2243,8 @@ export default {
       try { return await api(request, env, pathname); }
       catch (error) {
         if (error instanceof RequestError) return json({ error: error.message }, error.status);
+        if(String(error).includes('category_unavailable'))return json({error:'category_unavailable'},409);
+        if(String(error).includes('catalog_categories_normalized_')||String(error).includes('catalog_categories.normalized_'))return json({error:'category_duplicate'},409);
         console.error(String(error));
         return json({ error: 'service_unavailable' }, 503);
       }

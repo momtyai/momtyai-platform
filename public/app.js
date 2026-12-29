@@ -74,7 +74,7 @@ main.addEventListener('error', event => {
 }, true);
 const money = (price, currency = 'SYP') => new Intl.NumberFormat(t('en-TR', 'ar'), { style: 'currency', currency }).format(price / 100);
 
-const category = key => categoryNames[key] ? t(...categoryNames[key]) : '';
+const category = key => { const active=taxonomyRows?.find(row=>row.key===key);return active?html(t(active.name_en,active.name_ar)):categoryNames[key]?t(...categoryNames[key]):html(key); };
 const states = {
   preparing:['Preparing','قيد التجهيز'], shipped:['Dispatched','تم الشحن'], delivered:['Delivered','تم التسليم'],
   delivery_failed:['Delivery failed','تعذّر التسليم'],
@@ -111,6 +111,10 @@ let reviewPage = 1;
 let bag = read('momty-market-bag', deliveryDemo?[{...deliveryDemoProducts[0],quantity:1}]:[]);
 if (!Array.isArray(bag)) bag = [];
 let toastTimer;
+let taxonomyRows = tour||deliveryDemo ? productDepartments.flatMap(group=>group.categories.map((key,index)=>({key,department:group.key,name_en:categoryNames[key][0],name_ar:categoryNames[key][1],sort_order:index*10}))) : null;
+let taxonomyUnavailable=false;
+const activeTaxonomy=()=>taxonomyRows||[];
+const activeCategoryKeys=()=>activeTaxonomy().map(row=>row.key);
 let catalog = [];
 let catalogPending = route==='/' || route==='/shop';
 let catalogUnavailable = false;
@@ -147,6 +151,10 @@ function errorText(code) {
     order_changed: ['The order already changed. Refresh to check its status.', 'تغيّرت حالة الطلب بالفعل. حدّث الصفحة لمراجعتها.'],
     agreement_pending: ['Ask the seller to sign their outstanding agreements first.', 'اطلب من البائع توقيع الاتفاقيات أولًا.'],
     agreement_required: ['A signed Momty seller agreement is required before your shop can operate.','يجب توقيع اتفاقية البائع مع مومتي قبل تشغيل المتجر.'],
+    category_unavailable:['Category unavailable. Refresh the categories and try again.','القسم غير متاح. حدّث الأقسام وحاول مجدداً.'],
+    category_changed:['Category or request changed. Refresh before trying again.','تغيّر القسم أو الطلب. حدّث الصفحة قبل المحاولة.'],
+    category_duplicate:['A category already uses that name or identifier. Map the existing category instead.','يوجد قسم بهذا الاسم أو المعرف. اختر القسم الموجود بدلاً من ذلك.'],
+    category_request_first:['Send your category request and wait for approval, or choose an available category.','أرسل طلب القسم وانتظر الموافقة أو اختر قسماً متاحاً.'],
     listing_category_retired:['Choose an active product category before submitting this listing.','اختر قسماً متاحاً قبل إرسال المنتج للمراجعة.'],
     listing_facts_required: ['Add material, size, care instructions and age range before submitting this listing for approval.','أضف الخامة والمقاس وتعليمات العناية والعمر قبل إرسال المنتج للموافقة.'],
     request_timeout: ['This section took too long to respond. No change was confirmed. Please retry.','استغرق هذا القسم وقتاً طويلاً في الاستجابة. لم يتم تأكيد أي تغيير. حاول مجدداً.'],
@@ -309,6 +317,7 @@ function shell() {
   top.hidden = Boolean(workspacePath && !tour && !hostedPilot);
   top.textContent = hostedPilot ? t('PILOT · Fictional accounts and inventory. No real orders, payments or deliveries.','اختبار · حسابات ومنتجات افتراضية. لا طلبات أو مدفوعات أو توصيلات حقيقية.') : tour ? t('DEMO · Example data only. No live transactions.','جولة تجريبية · بيانات نموذجية فقط، دون معاملات حقيقية.') : t('Baby essentials for the moments that matter','مستلزمات طفلك لكل لحظة تهمّك');
   header.classList.toggle('workspace-bar', Boolean(workspacePath));
+  header.classList.toggle('storefront-bar',!workspacePath);
   if (workspacePath) {
     const label = workspacePath === '/admin' ? t('Staff workspace','مساحة الإدارة') : sellerWorkspaceLabel();
     header.innerHTML = `<div class="workspace-brand">${brand(workspacePath)}<span>${label}</span></div>
@@ -317,14 +326,9 @@ function shell() {
     scopeTourLinks(header);
     return;
   }
-  header.innerHTML = `${brand()}<nav class="nav catalog-nav" aria-label="${t('Shop categories','أقسام التسوّق')}">
-    <a href="/shop">${t('Shop all','تسوّق الكل')}</a>
-    <a href="/shop#baby-categories">${t('Baby','الطفل')}</a>
-    <a href="/shop?category=maternity">${t('Mum','الأم')}</a>
-    <a href="/services" ${isEventPage?'aria-current="page"':''}>${t('Events & celebrations','المناسبات والاحتفالات')}</a>
-    <a href="/stores">${t('Shops','المتاجر')}</a>
-  </nav><div class="tools">
+  header.innerHTML = `${brand()}<nav class="nav catalog-nav" aria-label="${t('Shop categories','أقسام التسوّق')}">${categoryNav()}</nav><div class="tools">
     ${languageLink}
+    <a class="plain shop-nav-link" href="/stores">${t('Shops','المتاجر')}</a>
     ${notificationBell()}
     <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
     ${authPending ? '<span class="plain">'+t('Checking account…','جارٍ التحقق من الحساب…')+'</span>' : authUnavailable ? '<span class="plain">'+t('Account status unavailable','تعذّر التحقق من الحساب')+'</span><a class="plain" href="'+html(currentPath)+'">'+t('Retry','أعد المحاولة')+'</a>' : !me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
@@ -350,10 +354,29 @@ function shell() {
   scopeTourLinks(footer);
 }
 
-const categoryOptions = (selected, all = false) => (all ? '<option value="">'+t('All categories','كل الأقسام')+'</option>' :
-  !productCategoryKeys.includes(selected)?'<option value="" disabled selected>'+t('Choose a category','اختر القسم')+'</option>':'') +
-  productDepartments.map(department=>'<optgroup label="'+html(t(department.en,department.ar))+'">'+department.categories
-    .map(key=>'<option value="'+key+'" '+(selected===key?'selected':'')+'>'+category(key)+'</option>').join('')+'</optgroup>').join('');
+const categoryOptions=(selected,all=false,others=false,department='')=>{
+  const active=activeTaxonomy().filter(row=>!department||row.department===department);
+  const options=productDepartments.map(group=>{
+    const children=active.filter(row=>row.department===group.key);
+    return children.length?'<optgroup label="'+html(t(group.en,group.ar))+'">'+children.map(row=>'<option value="'+html(row.key)+'" '+(selected===row.key?'selected':'')+'>'+html(t(row.name_en,row.name_ar))+'</option>').join('')+'</optgroup>':'';
+  }).join('');
+  return (all?'<option value="">'+t('All categories','كل الأقسام')+'</option>':
+    !active.some(row=>row.key===selected)&&selected!=='__other__'?'<option value="" disabled selected>'+t('Choose a category','اختر القسم')+'</option>':'')+
+    options+(others&&!taxonomyUnavailable?'<option value="__other__" '+(selected==='__other__'?'selected':'')+'>'+t('Others · suggest a category','أخرى · اقترح قسماً')+'</option>':'');
+};
+async function loadTaxonomy() {
+  if(tour||deliveryDemo)return;
+  try{taxonomyRows=await api('categories');taxonomyUnavailable=false;}
+  catch{taxonomyRows=[];taxonomyUnavailable=true;}
+}
+function categoryNav(){
+  const selected=pageUrl.searchParams.get('department')||activeTaxonomy().find(row=>row.key===pageUrl.searchParams.get('category'))?.department||'';
+  const links=productDepartments.filter(group=>taxonomyRows===null||activeTaxonomy().some(row=>row.department===group.key))
+    .map(group=>'<a href="/shop?department='+group.key+'" '+(route==='/shop'&&selected===group.key?'aria-current="page"':'')+'>'+t(group.en,group.ar)+'</a>').join('');
+  return '<a href="/shop" '+(route==='/shop'&&!selected?'aria-current="page"':'')+'>'+t('All','الكل')+'</a>'+links+
+    '<a href="/services" '+(isEventPage?'aria-current="page"':'')+'>'+t('Events','المناسبات والاحتفالات')+'</a>';
+}
+
 const empty = text => `<p class="empty">${text}</p>`;
 const checkoutTourLink = () => !publicDemos || tour ? '' : button(
   t('Try a simulated order','جرّب طلبًا تجريبيًا'),'/shop?tour=buyer',true
@@ -416,8 +439,7 @@ function contactFields(shop) {
   const saved=JSON.parse(shop?.seller_contact||'{}');
   const selected=(shop?.shop_categories||'').split(',');
   return '<fieldset class="listing-options"><legend>'+t('Shop categories','أقسام المتجر')+'</legend>'+
-    '<details open><summary>'+t('Select categories','اختر الأقسام')+'</summary><div class="shop-choices">'+productCategoryKeys.map(key=>[key,categoryNames[key]]).map(([key,[en,ar,ex,ax]])=>
-      '<label><input type="checkbox" name="departments" value="'+key+'" '+(selected.includes(key)?'checked':'')+'> '+t(en,ar)+'<small>'+t(ex,ax)+'</small></label>') .join('')+'</div></details></fieldset>'+
+    '<details open><summary>'+t('Select categories','اختر الأقسام')+'</summary><div class="shop-choices">'+activeTaxonomy().map(row=>'<label><input type="checkbox" name="departments" value="'+html(row.key)+'" '+(selected.includes(row.key)?'checked':'')+'> '+html(t(row.name_en,row.name_ar))+'</label>') .join('')+'</div></details></fieldset>'+
     '<fieldset class="listing-options"><legend>'+t('Private pickup details','بيانات الاستلام الخاصة')+'</legend><p>'+t('Only you and Momty staff can see these details.','تظهر لك ولفريق مومتي فقط.')+'</p>'+
     '<label class="field">'+t('Governorate','المحافظة')+'<select name="region" required><option value="">—</option>'+syria.map(([en,ar])=>'<option value="'+html(en)+'" '+(saved.governorate===en?'selected':'')+'>'+t(en,ar)+'</option>').join('')+'</select></label>'+
     [['city',t('City or district','المدينة أو المنطقة'),2,100],['address',t('Full shop address','عنوان المتجر بالتفصيل'),5,250],['phone',t('Mobile number','رقم الموبايل'),9,20],['pickup',t('Pickup address if different','عنوان الاستلام إذا كان مختلفاً'),5,250]].map(([key,label,min,max])=>
@@ -472,7 +494,7 @@ async function storePage(slug) {
 
 async function loadCatalog() {
   const search = new URLSearchParams();
-  if (route==='/shop' && !tour && !deliveryDemo) for (const key of ['q','category','age','max','stock']) {
+  if (route==='/shop' && !tour && !deliveryDemo) for (const key of ['q','category','department','age','max','stock']) {
     const value=pageUrl.searchParams.get(key);
     if (value) search.set(key,value);
   }
@@ -486,13 +508,13 @@ function catalogStatus() {
   return '';
 }
 
-function categoryDirectory(includeEvents=false) {
-  return '<nav id="baby-categories" class="department-grid" aria-label="'+t('Shop by category','تسوّق حسب القسم')+'">'+productDepartments.map(department=>
-    '<section class="department"><h3>'+t(department.en,department.ar)+'</h3><div class="department-links">'+department.categories.map(key=>
-      '<a class="department-link" href="/shop?category='+key+'">'+category(key)+'</a>').join('')+'</div></section>').join('')+
-      (includeEvents?'<section class="department events-department"><h3>'+t('Events & celebrations','المناسبات والاحتفالات')+'</h3><div class="department-links">'+
-        Object.entries(eventCategories).map(([key,label])=>'<a class="department-link" href="/services/'+key+'">'+t(...label)+'</a>').join('')+
-        '<a class="link" href="/services">'+t('Browse all events','تصفّح جميع المناسبات')+' →</a></div></section>':'')+'</nav>';
+function inlineCategories(department='',selected=''){
+  if(!department)return '<div data-inline-categories></div>';
+  const children=activeTaxonomy().filter(row=>row.department===department);
+  return '<div data-inline-categories><nav class="subcategory-nav" aria-label="'+t('Subcategories','الأقسام الفرعية')+'">'+
+    '<a href="/shop?department='+html(department)+'" '+(!selected?'aria-current="page"':'')+'>'+t('All','الكل')+'</a>'+
+    children.map(row=>'<a href="/shop?department='+html(department)+'&amp;category='+html(row.key)+'" '+(selected===row.key?'aria-current="page"':'')+'>'+html(t(row.name_en,row.name_ar))+'</a>').join('')+'</nav>'+
+    (taxonomyUnavailable?'<p class="notice">'+t('Categories unavailable. Try again.','تعذّر تحميل الأقسام. حاول مجدداً.')+'</p>':'')+'</div>';
 }
 
 function eventsPage() {
@@ -512,7 +534,7 @@ function home() {
     <div class="actions">${button(t('Browse products','تصفّح المنتجات'), '/shop', true)}
       ${button(t('Open a shop','افتح متجرك'), '/seller/signup')}</div></div>
     <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
-  </section>${categoryDirectory(true)}<section class="section">
+  </section><section class="section">
     <div class="heading-row"><div><div class="eyebrow">${t('The everyday edit','مختارات لكل يوم')}</div>
     <h2>${t('Baby essentials','مستلزمات الأطفال')}</h2></div>${button(t('View all','عرض الكل'),'/shop')}</div>
     <div data-catalog-results>${catalogStatus() || (catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace())}</div>
@@ -521,25 +543,27 @@ function home() {
 
 function shop() {
   const categoryFilter = pageUrl.searchParams.get('category');
-  const selected = productCategoryKeys.includes(categoryFilter) ? categoryFilter : '';
-  const retired=Boolean(categoryFilter&&!selected);
+  const department=productDepartments.find(group=>group.key===pageUrl.searchParams.get('department'));
+  const selected=activeCategoryKeys().includes(categoryFilter)?categoryFilter:'';
+  const retired=Boolean(taxonomyRows!==null&&categoryFilter&&!selected);
   const {q,keyword,interpreted,age,max,onlyStock} = catalogFilters(pageUrl.searchParams);
-  const filtered = Boolean(q || categoryFilter || age!==null || max!==null || onlyStock);
+  const filtered = Boolean(q || categoryFilter || department || age!==null || max!==null || onlyStock);
   const matchesSearch=item=>{
     const facts=readFacts(item);
     const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,...(categoryNames[item.category]||[])].join(' '));
-    return !retired && productCategoryKeys.includes(item.category) && (!selected||selected===item.category) && keyword.split(/\s+/).every(term=>search.includes(term)) &&
+    return !retired && activeCategoryKeys().includes(item.category) && (!department||activeTaxonomy().some(row=>row.key===item.category&&row.department===department.key)) && (!selected||selected===item.category) && keyword.split(/\s+/).every(term=>search.includes(term)) &&
       (age===null||facts.age_months===age) && (max===null||(item.currency==='SYP'&&item.price<=max*100)) &&
       (!onlyStock||item.stock>0);
   };
   const matches = tour || deliveryDemo ? catalog.filter(matchesSearch) : catalog;
   const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
-  return `<section class="section"><div class="heading-row"><h2>${selected ? category(selected) : t('Shop all','تسوّق الكل')}</h2></div>
-    ${!categoryFilter&&!q?categoryDirectory():''}<form class="filter" action="/shop" method="get" id="search">
+  return `<section class="section"><div class="heading-row"><h2>${selected?category(selected):department?t(department.en,department.ar):t('Shop all','تسوّق الكل')}</h2></div>
+    ${inlineCategories(department?.key,selected)}<form class="filter" action="/shop" method="get" id="search">
       <input type="hidden" name="lang" value="${lang}">
       <input type="hidden" name="q" value="${html(q)}">
+      ${department?'<input type="hidden" name="department" value="'+department.key+'">':''}
       ${tour?`<input type="hidden" name="tour" value="${tour}">`: ''}
-      <select name="category" aria-label="${t('Category','القسم')}">${categoryOptions(selected,true)}</select>
+      <select name="category" aria-label="${t('Category','القسم')}">${categoryOptions(selected,true,false,department?.key||'')}</select>
       <label>${t('Age in months','العمر بالأشهر')}<input name="age" type="number" min="0" max="144" value="${html(age)}"></label>
       <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
       <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
@@ -1260,7 +1284,8 @@ function productForm(item) {
       ${field('name_ar',t('Product name in Arabic','اسم المنتج بالعربية'),120)}
       ${field('description_en',t('Description in English','الوصف بالإنجليزية'),2400,true)}
       ${field('description_ar',t('Description in Arabic','الوصف بالعربية'),2400,true)}
-      <label>${t('Category','القسم')}<select name="category" required>${categoryOptions(item?.category||me.seller?.shop_categories?.split(',')[0])}</select></label>
+      <label>${t('Category','القسم')}<select name="category" required>${categoryOptions(item?.category||me.seller?.shop_categories?.split(',')[0],false,!tour&&!deliveryDemo)}</select></label>
+      ${!tour&&!deliveryDemo?'<div data-category-proposal hidden><label>'+t('Proposed category name','اسم القسم المقترح')+'<input name="proposed-category" maxlength="100"></label><button class="btn small" type="button" data-request-category>'+t('Send category request','أرسل طلب إضافة القسم')+'</button> <button class="btn small" type="button" data-refresh-categories>'+t('Refresh categories','حدّث الأقسام')+'</button><p data-category-feedback role="status"></p></div>':''}
       ${details.map(([key,label,max])=>`<label>${label} · عربي<input dir="rtl" name="${key}" required maxlength="${max}" value="${html(facts[key])}"></label><label>${label} · English<input dir="ltr" name="${key}_en" maxlength="${max}" value="${html(facts[key+'_en'])}"></label>`).join('')}
       <label>${t('Age in months','العمر بالأشهر')}<input name="age_months" type="number" min="0" max="144" required value="${html(facts.age_months)}"></label>
       <label data-base-field>${t('Price','السعر')} (${item?.currency||'SYP'})<input name="price" type="number" min=".01" max="10000000" step=".01" required value="${item ? item.price / 100 : ''}"></label>
@@ -1326,6 +1351,7 @@ function listingIssues(item) {
   const facts=readFacts(item);
   const labels={material:t('material','الخامة'),size:t('size','المقاس'),care:t('care instructions','تعليمات العناية'),age_months:t('age in months','العمر بالأشهر')};
   const issues=listingReview(facts,'').missing.map(key=>labels[key]);
+  if (taxonomyUnavailable || (taxonomyRows!==null && !activeCategoryKeys().includes(item.category))) issues.push(t('active category','قسم متاح'));
   if (!Array.isArray(facts.photos) || facts.photos.length<MIN_LISTING_PHOTOS) issues.push(t('two photos','صورتان'));
   if (item.currency!=='SYP') issues.push(t('SYP price','سعر بالليرة السورية'));
   if ((item.available_stock ?? item.stock)===0) issues.push(t('stock','المخزون'));
@@ -1394,7 +1420,7 @@ async function sellerPage() {
   const approved = me.seller.state === 'approved';
   const labels = {overview:t('Overview','نظرة عامة'),agreements:t('Agreements','الاتفاقيات')};
   if (approved && me.seller.agreement_signed) Object.assign(labels,{
-    ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات')}:{}),...(!tour&&!deliveryDemo?{'event-services':t('Event services','خدمات المناسبات')}:{}),shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات'),finance:t('Financial statement','الكشف المالي')
+    ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات')}:{}),...(!tour&&!deliveryDemo?{'event-services':t('Event services','خدمات المناسبات'),'category-requests':t('Category requests','طلبات الأقسام')}:{}),shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات'),finance:t('Financial statement','الكشف المالي')
   });
   const requested = pageUrl.searchParams.get('tab');
   const firstVisit=approved&&me.seller.agreement_signed&&!requested&&!tour&&!deliveryDemo&&!read('shop-welcome-'+me.seller.id,false);
@@ -1420,6 +1446,8 @@ async function sellerPage() {
     content=panel(t('Shop application','طلب فتح متجر'),status(me.seller.state)+'<p class="notice">'+
       (pending?t('Your agreement is ready for signature.','اتفاقيتك جاهزة للتوقيع.'):me.seller.agreement_signed?t('Signed. Awaiting shop approval.','تم التوقيع. بانتظار موافقة مومتي على المتجر.'):t('Awaiting Momty review. No signature needed now.','بانتظار مراجعة مومتي. لا يلزم توقيعك حالياً.'))+
       '</p>'+button(pending?t('Review and sign','راجع الاتفاقية ووقّعها'):t('View agreements','راجع الاتفاقيات'),tabLink('/seller','agreements'),pending));
+  } else if(selected==='category-requests'){
+    content=sellerCategoryRequests(await api(focusedApi('seller/category-requests')));
   } else if (selected === 'event-services') {
     content=sellerEventServices(await api('seller/event-services'),{html,t,panel});
   } else if (selected === 'shop') {
@@ -1951,6 +1979,32 @@ async function deliveryAccountsPage(){
     '<div class="actions">'+(page>1?button(t('Previous','السابق'),tabLink('/admin','delivery-accounts')+'&page='+(page-1)):'')+
     (result.has_next?button(t('Next','التالي'),tabLink('/admin','delivery-accounts')+'&page='+(page+1)):'')+'</div>');
 }
+function sellerCategoryRequests(requests){
+  return panel(t('Suggest another product category','اقترح قسماً آخر'),'<form data-form="category-request"><label>'+t('Proposed category name','اسم القسم المقترح')+'<input name="name" minlength="2" maxlength="100" required></label><button class="btn primary">'+t('Send request','أرسل الطلب')+'</button></form>')+
+    panel(t('My category requests','طلبات الأقسام الخاصة بي'),requests.length?list(requests.map(row=>'<li id="notice-category-'+html(row.id)+'"><div><strong>'+html(row.proposed_name)+'</strong><small>'+status(row.state)+'</small>'+
+      (row.state==='approved'?'<p>'+t('Approved category: ','القسم المعتمد: ')+html(t(row.name_en,row.name_ar))+(row.active?' · '+t('Choose this category in your listing.','اختر القسم في المنتج.'):t(' · Category no longer available.',' · القسم لم يعد متاحاً.'))+'</p>':row.state==='rejected'?'<p>'+html(row.review_note)+'</p>':'<p>'+t('Awaiting Momty review. No product has been published.','بانتظار مراجعة مومتي. لم يُنشر أي منتج.')+'</p>')+'</div></li>')):empty(t('No category requests yet.','لا توجد طلبات بعد.')));
+}
+function categoryEditorFields(row={},isNew=false){
+  return '<div class="fields"><label>'+t('Name in English','الاسم بالإنجليزية')+'<input name="name_en" required minlength="2" maxlength="80" value="'+html(row.name_en||'')+'"></label>'+
+    '<label>'+t('Name in Arabic','الاسم بالعربية')+'<input name="name_ar" required minlength="2" maxlength="80" value="'+html(row.name_ar||'')+'"></label>'+
+    '<label>'+t('Department','القسم الرئيسي')+'<select name="department">'+productDepartments.map(group=>'<option value="'+group.key+'" '+(row.department===group.key?'selected':'')+'>'+t(group.en,group.ar)+'</option>').join('')+'</select></label>'+
+    '<label>'+t('Display order','ترتيب العرض')+'<input name="sort_order" type="number" min="0" max="10000" required value="'+html(row.sort_order??10)+'"></label></div>'+
+    (isNew?'<label class="check"><input type="checkbox" name="confirmed" value="yes" required>'+t('This category is for physical products, not event services.','القسم للمنتجات المادية وليس خدمات المناسبات.')+'</label>':'');
+}
+function adminCategoryPanel({categories,requests}){
+  const active=categories.filter(row=>row.active);
+  const opts=active.map(row=>'<option value="'+html(row.key)+'">'+html(t(row.name_en,row.name_ar))+'</option>').join('');
+  const queue=requests.length?requests.map(row=>'<article class="panel" id="notice-category-'+html(row.id)+'"><h3>'+html(row.proposed_name)+'</h3><p>'+html(row.shop)+' · '+status(row.state)+'</p>'+
+    (row.state==='pending'?'<details open><summary>'+t('Map to existing category','ربط بقسم موجود')+'</summary><form data-form="category-review-map" data-id="'+html(row.id)+'" data-revision="'+row.revision+'"><select name="key" required><option value="">—</option>'+opts+'</select><button class="btn small">'+t('Approve mapping','اعتمد الربط')+'</button></form></details>'+
+    '<details><summary>'+t('Create and approve new category','إنشاء قسم جديد واعتماده')+'</summary><form data-form="category-review-create" data-id="'+html(row.id)+'" data-revision="'+row.revision+'">'+categoryEditorFields({},true)+'<button class="btn small">'+t('Create and approve','أنشئ واعتمد')+'</button></form></details>'+
+    '<details><summary>'+t('Reject request','رفض الطلب')+'</summary><form data-form="category-review-reject" data-id="'+html(row.id)+'" data-revision="'+row.revision+'"><input name="note" minlength="2" maxlength="500" required placeholder="'+t('Reason','السبب')+'"><button class="btn small">'+t('Reject','ارفض')+'</button></form></details>':row.resolved_category?'<p>'+category(row.resolved_category)+'</p>':'<p>'+html(row.review_note)+'</p>')+'</article>').join(''):empty(t('No category requests.','لا توجد طلبات أقسام.'));
+  return panel(t('Category requests','طلبات الأقسام'),'<p class="notice">'+requests.filter(row=>row.state==='pending').length+' '+t('awaiting review','بانتظار المراجعة')+'</p>'+queue)+
+    panel(t('Add product category','أضف قسم منتجات'),'<form data-form="category-create">'+categoryEditorFields({},true)+'<button class="btn primary">'+t('Add category','أضف القسم')+'</button></form>')+
+    panel(t('Manage categories','إدارة الأقسام'),list(categories.map(row=>'<li><div><strong>'+html(t(row.name_en,row.name_ar))+'</strong><small>'+html(row.key)+' · '+row.product_count+' '+t('product records','سجل منتج')+'</small>'+
+      (row.active?'<details><summary>'+t('Edit labels, department and order','تعديل الاسم والقسم والترتيب')+'</summary><form data-form="category-edit" data-key="'+html(row.key)+'" data-revision="'+row.revision+'">'+categoryEditorFields(row)+'<button class="btn small">'+t('Save','احفظ')+'</button></form></details>':'<small>'+t('Archived; historical records preserved','مؤرشف؛ السجلات السابقة محفوظة')+'</small>')+'</div>'+
+      (row.active?'<form data-form="category-archive" data-key="'+html(row.key)+'" data-revision="'+row.revision+'"><button class="btn small">'+t('Archive category','أرشف القسم')+'</button></form>':'')+'</li>')));
+}
+
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
@@ -1958,7 +2012,7 @@ async function adminPage() {
   if (!me.signedIn) return workspace(title,hint,signInPanel(withLang('/admin')));
   if (!me.admin) return workspace(title,hint,`<button class="btn primary" data-logout>${t('Sign out to switch account','سجّل الخروج لتبديل الحساب')}</button>`);
   const labels = {overview:t('Overview','نظرة عامة'),readiness:t('Launch readiness','جاهزية الإطلاق'),sellers:t('Seller applications','طلبات البائعين'),
-    products:t('Product approvals','مراجعة المنتجات'),...(!tour&&!deliveryDemo?{'event-services':t('Event service review','مراجعة خدمات المناسبات')}:{}),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
+    products:t('Product approvals','مراجعة المنتجات'),...(!tour&&!deliveryDemo?{'categories':t('Categories','الأقسام'),'event-services':t('Event service review','مراجعة خدمات المناسبات')}:{}),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.shipmentTracking||me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
     ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
@@ -1969,10 +2023,11 @@ async function adminPage() {
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
   if (focus) query.set('focus',focus);
-  const data=['campaigns','schedule','shipments','delivery','delivery-accounts','finance','readiness','event-services'].includes(selected)?{}:await api('admin?'+query.toString());
+  const data=['campaigns','schedule','shipments','delivery','delivery-accounts','finance','readiness','event-services','categories'].includes(selected)?{}:await api('admin?'+query.toString());
   const {sellers=[],products=[],orders=[],agreements=[],commission,totals,audit=[],variants=[]}=data;
   let content;
-  if(selected==='event-services') content=adminEventServices(await api('admin/event-services'),{html,t,panel});
+  if(selected==='categories') content=adminCategoryPanel(await api(focusedApi('admin/categories')));
+  else if(selected==='event-services') content=adminEventServices(await api('admin/event-services'),{html,t,panel});
   else if(selected==='campaigns') content=campaignPage(await api('admin/campaigns'));
   else if (selected==='schedule') {
     content=panel(labels.schedule,scheduleForm(await api('admin/schedule')));
@@ -2184,6 +2239,9 @@ async function myOrders() {
 }
 
 const notificationMessages = {
+  admin_category_request:['New category request','طلب إضافة قسم جديد'],
+  seller_category_approved:['Category request approved','تم اعتماد طلب القسم'],
+  seller_category_rejected:['Category request declined','رُفض طلب إضافة القسم'],
   admin_store_review:['New shop application','طلب متجر جديد للمراجعة'],
   admin_store_resubmitted:['Shop application resubmitted','أُعيد إرسال طلب متجر للمراجعة'],
   admin_product_review:['Listing submitted for review','منتج بانتظار المراجعة'],
@@ -2224,6 +2282,8 @@ function notificationDestination(item) {
   const {kind,target_id:target}=item;
   const id=encodeURIComponent(target);
   const order='#notice-order-'+id;
+  if(kind==='admin_category_request')return tabLink('/admin','categories')+'&focus='+id+'#notice-category-'+id;
+  if(kind.startsWith('seller_category_'))return tabLink('/seller','category-requests')+'&focus='+id+'#notice-category-'+id;
   if(kind==='seller_campaign_open')return tabLink('/seller','campaigns')+'#notice-campaign-'+id;
   if (kind.startsWith('buyer_')) return withLang('/orders')+'&ref='+id+order;
   if (kind==='admin_shipment_cancellation') return tabLink('/admin','shipments')+'&cancellation=1&shipment='+id;
@@ -2326,6 +2386,12 @@ async function render() {
     const template=document.createElement('template');
     template.innerHTML=content;
     existingResults.innerHTML=template.content.querySelector('[data-catalog-results]').innerHTML;
+    const currentSelect=main.querySelector('#search select[name="category"]'),freshSelect=template.content.querySelector('#search select[name="category"]');
+    if(currentSelect&&freshSelect){const oldValue=currentSelect.dataset.taxonomyLoaded?currentSelect.value:null;currentSelect.innerHTML=freshSelect.innerHTML;if(oldValue&&[...currentSelect.options].some(option=>option.value===oldValue))currentSelect.value=oldValue;currentSelect.dataset.taxonomyLoaded='1';}
+    const currentInline=main.querySelector('[data-inline-categories]'),newInline=template.content.querySelector('[data-inline-categories]');
+    if(currentInline&&newInline)currentInline.innerHTML=newInline.innerHTML;
+    const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
+    if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else if (!tour && !deliveryDemo && isEventPage && main.querySelector('.workspace')) {
     // The static directory was rendered before account lookup. Nothing to refresh.
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
@@ -2433,6 +2499,7 @@ attachListingPhotoFeedback(main,{
 });
 
 main.addEventListener('change',async event=>{
+  if(event.target.matches('[data-form=product] select[name=category]')) { const proposal=event.target.form.querySelector('[data-category-proposal]');if(proposal)proposal.hidden=event.target.value!=='__other__'; }
   if(event.target.matches('[data-variant-photo]')){
     const form=event.target.form;
     const photos=inventoryPhotoGalleries.get(form.dataset.id)??[];
@@ -2500,6 +2567,32 @@ main.addEventListener('submit', event => {
   const control = form.querySelector('button[type=submit],button:not([type])');
   update(control, async () => {
     switch (form.dataset.form) {
+      case 'category-request':
+        await api('seller/category-requests','POST',{name:fields.name});
+        break;
+      case 'category-create':
+        await api('admin/categories','POST',{name_en:fields.name_en,name_ar:fields.name_ar,department:fields.department,sort_order:Number(fields.sort_order),confirmed:fields.confirmed==='yes'});
+        await loadTaxonomy();
+        break;
+      case 'category-edit':
+        await api('admin/categories/'+form.dataset.key,'PATCH',{action:'edit',revision:Number(form.dataset.revision),name_en:fields.name_en,name_ar:fields.name_ar,department:fields.department,sort_order:Number(fields.sort_order)});
+        await loadTaxonomy();
+        break;
+      case 'category-archive':
+        if(!confirm(t('Archive this category? Its products will no longer appear in the catalog, and existing orders remain.','أرشفة القسم؟ لن تظهر منتجاته في الكتالوج وستبقى الطلبات السابقة.')))return;
+        await api('admin/categories/'+form.dataset.key,'PATCH',{action:'archive',revision:Number(form.dataset.revision),confirmed:true});
+        await loadTaxonomy();
+        break;
+      case 'category-review-map':
+        await api('admin/category-requests/'+form.dataset.id,'PATCH',{decision:'map',key:fields.key,revision:Number(form.dataset.revision)});
+        break;
+      case 'category-review-create':
+        await api('admin/category-requests/'+form.dataset.id,'PATCH',{decision:'create',name_en:fields.name_en,name_ar:fields.name_ar,department:fields.department,sort_order:Number(fields.sort_order),confirmed:fields.confirmed==='yes',revision:Number(form.dataset.revision)});
+        await loadTaxonomy();
+        break;
+      case 'category-review-reject':
+        await api('admin/category-requests/'+form.dataset.id,'PATCH',{decision:'reject',note:fields.note,revision:Number(form.dataset.revision)});
+        break;
       case 'event-service': {
         const photos=(await Promise.all(Array.from({length:5},(_,i)=>fields['upload-'+i]?.size?uploadedProductPhoto(fields['upload-'+i]):fields['existing-'+i]))).filter(Boolean);
         const payload=Object.fromEntries(['event_type','title_en','title_ar','description_en','description_ar','city'].map(key=>[key,fields[key]]));
@@ -2646,6 +2739,9 @@ main.addEventListener('submit', event => {
         await api(form.dataset.path,'PATCH',{state:'rejected',note:fields.note,revision:Number(form.dataset.revision)});
         break;
       case 'product': {
+        if(fields.category==='__other__')throw new Error('category_request_first');
+        if(!activeCategoryKeys().includes(fields.category))throw new Error('listing_category_retired');
+        delete fields['proposed-category'];
         fields.photos = (await Promise.all([...form.querySelectorAll('[data-photo-slot]')].map(async slot=>{
           const i=slot.dataset.photoSlot;
           const upload=fields['upload-'+i];
@@ -2874,6 +2970,29 @@ document.addEventListener('click', event => {
     }).join('');
     out.scrollIntoView({block:'nearest'});return;
   }
+  const categoryRequest=event.target.closest('[data-request-category],[data-refresh-categories]');
+  if(categoryRequest){
+    const form=categoryRequest.closest('form'),select=form.elements.category,feedback=form.querySelector('[data-category-feedback]');
+    void update(categoryRequest,async()=>{
+      if(categoryRequest.hasAttribute('data-refresh-categories')){
+        await loadTaxonomy();if(taxonomyUnavailable)throw new Error('category_unavailable');
+        select.innerHTML=categoryOptions('__other__',false,true);
+        select.value='__other__';
+        feedback.textContent=t('Categories refreshed. If your request was approved, choose its category above.','تم تحديث الأقسام. إذا اعتُمد طلبك اختر القسم من القائمة أعلاه.');
+      }else{
+        const name=form.elements['proposed-category'].value.trim();
+        if(name.length<2)throw new Error('invalid_fields');
+        const result=await api('seller/category-requests','POST',{name});
+        if(result.state==='available'||(result.state==='approved'&&result.key)){
+          await loadTaxonomy();
+          if(activeCategoryKeys().includes(result.key)){select.innerHTML=categoryOptions(result.key,false,true);select.value=result.key;feedback.textContent=t('This category is available. Select it and continue.','القسم متاح. اختره وتابع.');}
+          else feedback.textContent=t('Your approved category is no longer available. Choose another category.','القسم المعتمد لم يعد متاحاً. اختر قسماً آخر.');
+        }else if(result.state==='rejected')feedback.textContent=t('This request was declined: ','تم رفض هذا الطلب: ')+(result.review_note||'');
+        else feedback.textContent=t('Request sent. Your product is not submitted. Keep editing here; refresh categories after Momty approves your request.','تم إرسال الطلب. لم يتم إرسال المنتج. تابع التعديل هنا وحدّث الأقسام بعد الموافقة.');
+      }
+    });
+    return;
+  }
   const draft=event.target.closest('[data-draft]');
   if (draft) {
     const form=draft.closest('form');
@@ -2974,7 +3093,7 @@ async function start() {
       .then(product=>({product}),error=>({error}));
   }
   try {
-    const tasks = [api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; })];
+    const tasks = [loadTaxonomy(),api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; })];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
       catalogUnavailable = true;
     }).finally(()=>{catalogPending=false;}));

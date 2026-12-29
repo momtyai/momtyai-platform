@@ -1747,16 +1747,20 @@ test('retired Cosmetics and event services cannot enter the active product taxon
   assert.equal((await request('products?category=maternity&view=cards'))[1][0].category,'maternity');
   // Prove historical rows persist unchanged, but cannot re-enter the active product catalog.
   const legacyId=crypto.randomUUID();
+  await db.prepare("UPDATE catalog_categories SET active=1 WHERE key='cosmetics'").run();
   await db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts)
       SELECT ?,seller_id,'Legacy fixture','تاريخي اختباري',description_en,description_ar,'cosmetics',photo,price,stock,'active','approved',currency,facts FROM products WHERE id=?`).bind(legacyId,listing.id).run();
+  await db.prepare("UPDATE catalog_categories SET active=0 WHERE key='cosmetics'").run();
   assert.equal((await db.prepare('SELECT category,state FROM products WHERE id=?').bind(legacyId).first()).category,'cosmetics');
   assert.equal((await request('products/'+legacyId))[0],404);
   assert.deepEqual((await request('products?category=cosmetics'))[1],[]);
   assert.deepEqual((await request('products'))[1].map(item=>item.id),[listing.id]);
   assert.equal((await request('seller/dashboard','GET',seller))[1].products.some(item=>item.id===legacyId),true);
   const pendingId=crypto.randomUUID();
+  await db.prepare("UPDATE catalog_categories SET active=1 WHERE key='cosmetics'").run();
   await db.prepare(`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,review_revision,currency,facts)
       SELECT ?,seller_id,'Legacy pending','تاريخي غير منشور',description_en,description_ar,'cosmetics',photo,price,stock,'draft','pending',1,currency,facts FROM products WHERE id=?`).bind(pendingId,listing.id).run();
+  await db.prepare("UPDATE catalog_categories SET active=0 WHERE key='cosmetics'").run();
   assert.deepEqual(await request('admin/products/'+pendingId,'PATCH',admin,{state:'approve',revision:1}),[409,{error:'listing_category_retired'}]);
   assert.equal((await db.prepare('SELECT review_state FROM products WHERE id=?').bind(pendingId).first()).review_state,'pending');
   assert.deepEqual((await request('products?category=gender-reveal'))[1],[]);
@@ -1855,4 +1859,66 @@ test('event service browser markup escapes seller-controlled text and renders se
   assert.ok(sellerMarkup.includes('data-form="event-service"'));
   assert.ok(adminMarkup.includes('data-form="event-review"'));
   assert.ok(adminMarkup.includes('name="confirmed"'));
+});
+
+test('dynamic categories and Others requests: scoped notifications, duplicate/replay safety, atomic mapping/new approval, archive preserves history',async()=>{
+  const request=await setup();
+  const [,initial]=await request('categories');assert.equal(initial.length,11);
+  assert.ok(initial.every(row=>row.key!=='cosmetics'&&Object.keys(row).sort().join(',')==='department,key,name_ar,name_en,sort_order'));
+  assert.equal((await request('admin/categories','GET',buyer))[0],403);
+  assert.equal((await request('seller/category-requests','POST',buyer,{name:'New option'}))[0],403);
+  assert.equal((await request('seller/category-requests','POST',undefined,{name:'New option'}))[0],401);
+  await request('seller/register','POST',seller,{name:'Fixture shop'});await approveSeller(request,seller);
+  await request('seller/register','POST',other,{name:'Second fixture shop'});await approveSeller(request,other);
+  const draft={name:'Baby carriers'};
+  const [one,two]=await Promise.all([request('seller/category-requests','POST',seller,draft),request('seller/category-requests','POST',seller,{name:'baby carriers'})]);
+  assert.deepEqual([one[0],two[0]].sort(),[200,201]);
+  const id=one[1].id;assert.equal(id,two[1].id);
+  assert.equal((await request('seller/category-requests','GET',other))[1].length,0);
+  assert.equal((await request('notifications?workspace=admin','GET',admin))[1].items.filter(n=>n.kind==='admin_category_request'&&n.target_id===id).length,1);
+  assert.equal((await request('notifications?workspace=admin','GET',seller))[0],403);
+  const create={decision:'create',name_en:'Baby carriers',name_ar:'حمالات الأطفال',department:'gear',sort_order:40,confirmed:true,revision:1};
+  assert.equal((await request('admin/category-requests/'+id,'PATCH',seller,create))[0],403);
+  const [created,competing]=await Promise.all([request('admin/category-requests/'+id,'PATCH',admin,create),request('admin/category-requests/'+id,'PATCH',admin,{...create,name_en:'Other carrier',name_ar:'حمالة ثانية'})]);
+  const [win]=[created,competing].filter(row=>row[0]===200);
+  assert.ok(win);assert.deepEqual([created[0],competing[0]].sort(),[200,409]);
+  const key=win[1].key;
+  const [,after]=await request('categories');assert.equal(after.length,12);assert.ok(after.some(c=>c.key===key));
+  const [,own]=await request('seller/category-requests','GET',seller);
+  assert.equal(own[0].state,'approved');assert.equal(own[0].resolved_category,key);
+  assert.equal((await request('notifications?workspace=seller','GET',seller))[1].items.filter(n=>n.kind==='seller_category_approved'&&n.target_id===id).length,1);
+  const [,replay]=await request('seller/category-requests','POST',seller,draft);assert.ok(['approved','available'].includes(replay.state));
+  const [,otherAfter]=await request('seller/category-requests','GET',other);assert.deepEqual(otherAfter,[]);
+  const [,mapped]=await request('seller/category-requests','POST',seller,{name:'A different item'});
+  assert.equal((await request('admin/category-requests/'+mapped.id,'PATCH',admin,{decision:'map',key:'newborn',revision:1}))[0],200);
+  const [,declined]=await request('seller/category-requests','POST',other,{name:'Rejected proposal'});
+  assert.equal((await request('admin/category-requests/'+declined.id,'PATCH',admin,{decision:'reject',note:'Not suitable',revision:1}))[0],200);
+  const [,rejected]=await request('seller/category-requests','GET',other);assert.equal(rejected[0].state,'rejected');assert.equal(rejected[0].review_note,'Not suitable');
+  assert.equal((await request('seller/category-requests','POST',other,{name:'Rejected proposal'}))[1].state,'rejected');
+  // Duplicate category by normalized label cannot create another record.
+  const cat=after.find(row=>row.key===key);
+  assert.equal((await request('admin/categories','POST',admin,{...cat,name_en:cat.name_en.toUpperCase(),confirmed:true}))[0],409);
+  assert.equal((await request('admin/categories','POST',buyer,{name_en:'Physical category',name_ar:'قسم جديد',department:'gear',sort_order:50,confirmed:true}))[0],403);
+  const [independent,newCat]=await request('admin/categories','POST',admin,{name_en:'Physical category',name_ar:'قسم جديد',department:'clothing',sort_order:50,confirmed:true});assert.equal(independent,201);
+  assert.equal((await request('admin/categories/'+newCat.key,'PATCH',admin,{action:'edit',name_en:cat.name_en,name_ar:'اسم مستقل',department:'clothing',sort_order:51,revision:1}))[0],409);
+  const [createdProduct,listing]=await request('seller/products','POST',seller,{...product,category:key});
+  assert.equal(createdProduct,201);assert.deepEqual((await request('products?category='+key))[1],[]);
+  assert.equal((await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('products?department=gear&category='+key))[1][0].id,listing.id);
+  assert.equal((await request('products?q='+encodeURIComponent(cat.name_ar)))[1][0].id,listing.id);
+  assert.deepEqual((await request('products?department=care&category='+key))[1],[]);
+  const order=checkoutData([{id:listing.id,quantity:1,price:product.price}]);
+  assert.equal((await request('orders','POST',buyer,order))[0],201);
+  const [,staff]=await request('admin/categories','GET',admin);const record=staff.categories.find(c=>c.key===key);
+  assert.equal(record.product_count,1);
+  assert.equal((await request('admin/categories/'+key,'PATCH',admin,{action:'edit',name_en:'Changed name',name_ar:'اسم معدل',department:'gear',sort_order:2,revision:record.revision}))[0],200);
+  assert.equal((await request('admin/categories/'+key,'PATCH',admin,{action:'archive',revision:record.revision,confirmed:true}))[0],409);
+  assert.equal((await request('admin/categories/'+key,'PATCH',admin,{action:'archive',revision:record.revision+1,confirmed:true}))[0],200);
+  assert.deepEqual((await request('products?category='+key))[1],[]);assert.equal((await request('products/'+listing.id))[0],404);
+  assert.equal((await request('seller/products','POST',seller,{...product,category:key}))[0],400);
+  assert.equal((await request('orders','POST',buyer,checkoutData([{id:listing.id,quantity:1,price:product.price}])))[0],409);
+  assert.equal((await request('orders','GET',buyer))[1].some(row=>row.order_id===order.id),true);
+  const [,dashboard]=await request('seller/dashboard','GET',seller);assert.ok(dashboard.products.some(p=>p.id===listing.id));
+  assert.equal((await request('admin/categories/'+key,'PATCH',admin,{action:'edit',name_en:'Restored',name_ar:'استعادة',department:'gear',sort_order:1,revision:record.revision+2}))[0],409);
+  assert.equal((await request('admin/categories/'+newCat.key,'PATCH',buyer,{action:'archive',revision:1,confirmed:true}))[0],403);
 });
