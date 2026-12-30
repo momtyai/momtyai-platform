@@ -190,6 +190,7 @@ function errorText(code) {
     listing_photo_count:['Add 2–5 different, usable product photos.','أضف من صورتين إلى خمس صور مختلفة وصالحة للمنتج.'],
     three_photos_required:['Add 2–5 different, usable product photos.','أضف من صورتين إلى خمس صور مختلفة وصالحة للمنتج.'],
     review_purchase_required:['You can review this product after receiving it.','يمكنك تقييم هذا المنتج بعد استلامه.'],
+    option_attributes_required:['Enter at least a size or a color for each option.','أدخل المقاس أو اللون على الأقل لكل خيار.'],
     option_length:['Use up to 77 characters across both option labels.','اختصر اسمي الخيار إلى ٧٧ حرفاً للغتين معاً.'],
     campaign_terms:['Check commission, campaign dates and prices.','راجع العمولة ومواعيد الحملة والأسعار.'],
     campaign_overlap:['Another campaign overlaps these dates.','توجد حملة أخرى تتداخل مع هذه المواعيد.'],
@@ -775,7 +776,7 @@ function details(product) {
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : product.stock ? `<form class="actions" id="buy" data-form="bag-add">
-        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${optionName(item.label)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
+        ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${optionName(item.label,item.attributes)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
         <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
         <button class="btn primary">${t('Add to bag','أضف إلى السلة')}</button></form><div id="bag-added" hidden></div>`
         : `<p class="notice">${t('Out of stock','نفدت الكمية')}</p>`}
@@ -957,7 +958,7 @@ function orderItemHeading(item,details='') {
   const photo = item.has_inline_photo ? '/api/order-items/'+encodeURIComponent(item.id)+'/photo' : item.photo;
   const image = orderSnapshotThumb(item);
   return `<div class="order-line">${image}<div>
-    <strong>${orderLabel(item)}${item.variant_label?' · '+optionName(item.variant_label):''}</strong>
+    <strong>${orderLabel(item)}${item.variant_label?' · '+optionName(item.variant_label,item.variant_attributes):''}</strong>
     ${!photo && !tour && !deliveryDemo ? `<small>${t('Order photo unavailable','صورة الطلب غير متاحة')}</small>` : ''}
     ${details}</div></div>`;
 }
@@ -1285,7 +1286,7 @@ function bagPage() {
   const lines=list(bag.map(item=>`<li><div class="order-line">
     ${tour||deliveryDemo?'':`<img class="order-thumb" data-product-photo src="/api/products/${encodeURIComponent(item.id)}/photo${item.variant?'?variant='+encodeURIComponent(item.variant):''}" alt="${t('Product photo','صورة المنتج')}" loading="lazy">`}
     <div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
-    <small>${item.variant_label?optionName(item.variant_label)+' · ':''}${money(item.price*item.quantity)}</small></div></div>
+    <small>${item.variant_label?optionName(item.variant_label,item.variant_attributes)+' · ':''}${money(item.price*item.quantity)}</small></div></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const address=checkoutAddress||savedProfileAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
@@ -1319,9 +1320,17 @@ function bagPage() {
     bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+lines+'</div><aside class="bag-summary"><div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout+confirmation+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
 }
 
-function optionName(label){
+function optionName(label,attributes){
+  const structured=parseOptionAttributes(attributes);
+  const size=t(structured.size_en||structured.size_ar,structured.size_ar||structured.size_en);
+  const color=t(structured.color_en||structured.color_ar,structured.color_ar||structured.color_en);
+  if (size||color) return [size&&t('Size','المقاس')+' '+html(size),color&&t('Color','اللون')+' '+html(color)].filter(Boolean).join(' · ');
   const [ar,en]=String(label||'').split(' | ');
   return html(t(en||ar,ar));
+}
+function parseOptionAttributes(value) {
+  try { return JSON.parse(value||'null')||{}; }
+  catch { return {}; }
 }
 function optionPair(ar,en){
   const label=[ar.trim(),en?.trim()].filter(Boolean).join(' | ');
@@ -1388,11 +1397,28 @@ function handleSellerCost(button) {
   output.dispatchEvent(new Event('input',{bubbles:true}));
   result.textContent=t('Calculated price: ','السعر المحسوب: ')+amount+' '+t('new SYP. Review it then submit the listing for approval.','ليرة سورية جديدة. راجعه ثم أرسل المنتج للمراجعة.');
 }
+const variantAttributeFields=[
+  ['size_ar','المقاس · عربي','rtl'],['size_en','Size · English','ltr'],
+  ['color_ar','اللون · عربي','rtl'],['color_en','Color · English','ltr']
+];
 function colorFields(entry, prefix='') {
   const [ar,en]=String(entry?.label||'').split(' | ');
-  return `<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')} · عربي<input name="${prefix}label" maxlength="80" value="${html(ar)}" required></label><label>Size / color · English<input name="${prefix}english" dir="ltr" maxlength="80" value="${html(en)}"></label>
-    <label>${t('Stock','المخزون')}<input name="${prefix}stock" type="number" min="0" max="100000" value="${entry?.stock ?? ''}" required></label>
+  const legacy=Boolean(tour||deliveryDemo||entry&&!entry.attributes);
+  const values=parseOptionAttributes(entry?.attributes);
+  const structured=variantAttributeFields.map(([key,label,dir])=>
+    `<label>${label}<input name="${prefix+key}" dir="${dir}" maxlength="40" value="${html(values[key])}"></label>`).join('');
+  const names=legacy?`<label>${t('Size or color combination','المقاس أو اللون أو كلاهما')} · عربي<input name="${prefix}label" maxlength="80" value="${html(ar)}" required></label><label>Size / color · English<input name="${prefix}english" dir="ltr" maxlength="80" value="${html(en)}"></label>
+    ${tour||deliveryDemo?'':`<details><summary>${t('Enter size and color separately','أدخل المقاس واللون بشكل منفصل')}</summary><div class="fields">${structured}</div></details>`}`:structured;
+  return names+`<label>${t('Stock','المخزون')}<input name="${prefix}stock" type="number" min="0" max="100000" value="${entry?.stock??''}" required></label>
     ${sellerPriceField(prefix+'price',entry?entry.price/100:'')}`;
+}
+function variantFields(fields,prefix='') {
+  const attributes=Object.fromEntries(variantAttributeFields.map(([key])=>[key,fields[prefix+key]?.trim()||'']));
+  const structured=Object.values(attributes).some(Boolean);
+  const legacy=fields[prefix+'label'];
+  if (!structured && legacy===undefined) throw new Error('option_attributes_required');
+  return {...(structured?{attributes}:{label:optionPair(legacy,fields[prefix+'english'])}),
+    price:Math.round(Number(fields[prefix+'price'])*100),stock:Number(fields[prefix+'stock'])};
 }
 
 const inventoryPhotoGalleries=new Map();
@@ -2393,7 +2419,7 @@ function orderDocument(id,items) {
   return '<div>'+printDocumentButton(t('Save order summary as PDF','حفظ ملخص الطلب بصيغة PDF'))+
     '<section data-document hidden><h2>'+t('Order summary','ملخص الطلب')+'</h2><bdi>'+html(id)+'</bdi><p>'+html(orderDate(first.created_at))+'</p>'+
     (first.payment_mode==='test'?'<p>'+t('Simulation','طلب تجريبي')+'</p>':'')+
-    '<ol>'+items.map(i=>'<li>'+html(i.seller)+' · '+orderLabel(i)+' '+optionName(i.variant_label)+' · '+money(i.unit_price*i.quantity,currency)+' · '+status(i.state)+'</li>').join('')+'</ol>'+
+    '<ol>'+items.map(i=>'<li>'+html(i.seller)+' · '+orderLabel(i)+' '+optionName(i.variant_label,i.variant_attributes)+' · '+money(i.unit_price*i.quantity,currency)+' · '+status(i.state)+'</li>').join('')+'</ol>'+
     '<p>'+t('Original merchandise','قيمة المنتجات عند الطلب')+' · '+money(subtotal,currency)+'</p><p>'+t('Delivery','التوصيل')+' · '+money(fee,currency)+'</p><p>'+
     t('Original total before cancellations and returns','الإجمالي الأصلي قبل الإلغاء والإرجاع')+' · '+money(subtotal+fee,currency)+'</p><p>'+
     t('Order record only. This does not confirm payment.','ملخص للطلب فقط ولا يثبت الدفع.')+'</p></section></div>';
@@ -2657,8 +2683,9 @@ async function addToBag(id,variantId,quantity) {
   const next=(existing?.quantity||0)+quantity;
   if (!Number.isSafeInteger(quantity)||quantity<1||next>Math.min(variant?.stock??product.stock,20)||(!existing&&bag.length>=20)) throw new Error('product_unavailable');
   const price=variant?.price??product.price;
-  if (existing) Object.assign(existing,{quantity:next,price});
-  else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,variant_label:variant?.label});
+  const selection={variant_label:variant?.label,variant_attributes:variant?.attributes};
+  if (existing) Object.assign(existing,selection,{quantity:next,price});
+  else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,...selection});
   saveBag();
   const count=$('#header .count');
   if (count) count.textContent=bag.reduce((total,item)=>total+item.quantity,0);
@@ -2841,7 +2868,7 @@ main.addEventListener('submit', event => {
         const sku=item.variant ? product.variants?.find(variant=>variant.id===item.variant) : product;
         const quantity=Number(fields.quantity);
         if (product.currency!=='SYP'||!sku||!Number.isSafeInteger(quantity)||quantity<1||quantity>Math.min(sku.stock,20)) throw new Error('product_unavailable');
-        Object.assign(item,{quantity,price:sku.price});
+        Object.assign(item,{quantity,price:sku.price,variant_label:item.variant?sku.label:undefined,variant_attributes:sku.attributes});
         saveBag();
         await refreshDeliveryEstimate();
         await render();
@@ -2920,7 +2947,7 @@ main.addEventListener('submit', event => {
         break;
       case 'variant':
         await api('seller/products/'+form.dataset.id+'/variants'+(form.dataset.variant?'/'+form.dataset.variant:''),
-          form.dataset.variant?'PATCH':'POST',{label:optionPair(fields.label,fields.english),price:Math.round(Number(fields.price)*100),stock:Number(fields.stock),
+          form.dataset.variant?'PATCH':'POST',{...variantFields(fields),
           photo_index:fields.photo_index===''?null:Number(fields.photo_index),
           expected_stock:Number(form.dataset.stock),expected_price:Number(form.dataset.price),revision:Number(form.dataset.revision)});
         break;
@@ -2956,15 +2983,9 @@ main.addEventListener('submit', event => {
           if (/^(?:upload|photo|existing-photo|remove-photo)-[0-4]$/.test(key)) delete fields[key];
         }
         if (!form.dataset.id) {
-          fields.variants=[...form.querySelectorAll('[data-color-row]')].map(row=>({
-            label:optionPair(row.querySelector('[name="color-label"]').value,row.querySelector('[name="color-english"]').value),
-            price:Math.round(Number(row.querySelector('[name="color-price"]').value)*100),
-            stock:Number(row.querySelector('[name="color-stock"]').value)
-          }));
-          if (new Set(fields.variants.map(option=>option.label.trim().toLowerCase())).size!==fields.variants.length) throw new Error('duplicate_color');
-          delete fields['color-label'];
-          delete fields['color-price'];
-          delete fields['color-stock'];
+          fields.variants=[...form.querySelectorAll('[data-color-row]')].map(row=>variantFields(
+            Object.fromEntries([...row.querySelectorAll('[name]')].map(input=>[input.name,input.value])),'color-'));
+          for (const key of Object.keys(fields)) if (key.startsWith('color-')) delete fields[key];
         }
         fields.price = fields.variants?.length ? Math.min(...fields.variants.map(option=>option.price)) : Math.round(Number(fields.price) * 100);
         fields.stock = fields.variants?.length ? 0 : Number(fields.stock);
@@ -3270,7 +3291,7 @@ document.addEventListener('click', event => {
       bag = bag.flatMap((item,index) => {
         const product = products[index];
         const entry=item.variant?product?.variants.find(variant=>variant.id===item.variant):product;
-        return product?.currency==='SYP'&&entry?.stock ? [{...item,price:entry.price,quantity:Math.min(item.quantity,entry.stock)}] : [];
+        return product?.currency==='SYP'&&entry?.stock ? [{...item,price:entry.price,quantity:Math.min(item.quantity,entry.stock),variant_label:item.variant?entry.label:undefined,variant_attributes:entry.attributes}] : [];
       });
       if(control.form?.dataset.form!=='estimate-delivery') checkoutAddress = Object.fromEntries(new FormData(control.form));
       saveBag();

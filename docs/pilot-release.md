@@ -31,7 +31,12 @@ deliveries, records one refund and a 2,500 SYP return charge, verifies restocked
 inventory and independent seller balances, then exits. No real carrier is called.
 All records in this runner vanish when it exits.
 
-### Variant photos at checkout
+### Sizes, colors and photos at checkout
+
+New options can record size and color separately in Arabic and English. A missing
+translation uses the value supplied in the other language. Existing options keep
+their labels and can be converted from Inventory through listing review. Each
+purchase saves the size and color as ordered alongside its label, price and photo.
 
 In Seller Center → Inventory, assign any existing gallery photo to an option.
 Assignments go through the same listing review as other option edits. Reordering
