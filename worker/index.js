@@ -1560,6 +1560,9 @@ async function api(request, env, path) {
     const activeRegions=[...new Set(manualPrices.map(z=>z.governorate))];
     env={...env,activeRegions,manualPrices,zonesRevision:revision};
   }
+  // Retired seller directory. Keep archived data inaccessible on every deployment.
+  if(/^\/api\/(?:(?:admin|seller)\/)?event-services(?:\/|$)/.test(path)&&
+    (env.VERCEL_ENV||env.testLegacyEvents!==true))fail(404,'not_found');
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
@@ -2445,9 +2448,11 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    const servicePath=pathname.replace(/\/$/,'');
-    const isService=servicePath==='/services'||(servicePath.startsWith('/services/')&&Object.hasOwn(eventCategories,servicePath.slice('/services/'.length)));
-    const route = isService || /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    if(pathname==='/services'||pathname.startsWith('/services/')){
+      const lang=url.searchParams.get('lang');
+      return new Response(null,{status:302,headers:{Location:'/shop'+(['en','ar'].includes(lang)?'?lang='+lang:''),'Cache-Control':'no-store'}});
+    }
+    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;

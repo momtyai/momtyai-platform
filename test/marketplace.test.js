@@ -1834,8 +1834,20 @@ test('Dormant email OTP only issues verified and scoped native sessions', async(
   } finally {globalThis.fetch=previous;}
 });
 
-test('event services are reviewed by exact revision, role isolated, browse-only',async()=>{
-  const request=await setup();
+test('deferred events stay out of navigation, legacy links lead to the store and no listings can be read or written',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production'}});
+  for(const [route,user] of [['event-services',null],['event-services/id/photo',buyer],['seller/event-services',seller],['admin/event-services',admin]]){
+    assert.equal((await request(route,'GET',user))[0],404);
+    assert.equal((await request(route,'POST',user,{}))[0],404);
+  }
+  const redirect=await worker.fetch(new Request(origin+'/services/gender-reveal?lang=ar'),{});
+  assert.equal(redirect.status,302);
+  assert.equal(redirect.headers.get('location'),'/shop?lang=ar');
+  assert.doesNotMatch(readFileSync('public/app.js','utf8'),/event-services|home-events|eventsPage/);
+});
+
+test('archived event services are reviewed by exact revision, role isolated, browse-only',async()=>{
+  const request=await setup({env:{testLegacyEvents:true}});
   const service={event_type:'gender-reveal',title_en:'Event decorations',title_ar:'زينة المناسبة',description_en:'Decorations for family celebrations',description_ar:'زينة للاحتفالات العائلية الجميلة',city:'Damascus',
     photos:['data:image/png;base64,'+readFileSync('public/assets/mark.png').toString('base64'),'data:image/webp;base64,'+readFileSync('public/assets/sample-bibs.webp').toString('base64')]};
   assert.equal((await request('seller/event-services','POST',buyer,service))[0],403);
