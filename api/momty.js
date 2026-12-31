@@ -9,6 +9,11 @@ let adapter;
 async function handle(request) {
   const url=new URL(request.url);
   const path=url.searchParams.get('__momty_path');
+  if (path==='api/version' && ['GET','HEAD'].includes(request.method)) {
+    const sha=process.env.VERCEL_GIT_COMMIT_SHA;
+    const known=/^[0-9a-f]{40}$/.test(sha || '');
+    return Response.json({sha:known?sha:null},{status:known?200:503,headers:{'Cache-Control':'no-store'}});
+  }
   if (path!==null && path!=='') {
     if (!/^[a-z0-9/_-]+(?:\.[a-z0-9]+)?$/i.test(path)||path.startsWith('/')) return new Response('Not found',{status:404});
     url.pathname='/'+path;
