@@ -61,3 +61,19 @@ Set `MOMTY_SUPPORT_EMAIL` or `MOMTY_SUPPORT_WHATSAPP` for the public help link.
 The seller accepts and prepares each shipment. Staff arrange delivery with the selected
 carrier, enter tracking and record updates in **Shipments**. Delivery and confirmation of
 cash collection are separate actions. This mode sends no automated carrier bookings.
+
+### Momty-owned inventory
+
+Staff open Admin → Momty Shop → Our products to create the store once. The reserved
+stock owner `momty:owned` reuses the marketplace's store, listing, inventory, COD and
+shipment relations. It has no login, seller application or agreement. No database
+migration or real shop is created by the build. Only staff can create the store or
+operate its allowlisted `/api/admin/own/` resources. The signed-in administrator's own
+seller account, if any, remains separate.
+
+Save a product with its photos and inventory, then select Publish. Edits to product
+content or pricing return it to draft. Stock-only updates preserve a published listing.
+Customers use normal checkout. Mixed orders create one shipment and fee per shop.
+Staff prepare the Momty portion under Our orders. Delivery and cash confirmation
+remain separate. Confirmed house sales are shown in Our sales and excluded from
+merchant payables and commission. Global checkout and delivery settings are unchanged.
