@@ -1834,20 +1834,37 @@ test('Dormant email OTP only issues verified and scoped native sessions', async(
   } finally {globalThis.fetch=previous;}
 });
 
-test('deferred events stay out of navigation, legacy links lead to the store and no listings can be read or written',async()=>{
-  const request=await setup({env:{VERCEL_ENV:'production'}});
-  for(const [route,user] of [['event-services',null],['event-services/id/photo',buyer],['seller/event-services',seller],['admin/event-services',admin]]){
-    assert.equal((await request(route,'GET',user))[0],404);
-    assert.equal((await request(route,'POST',user,{}))[0],404);
+test('paused Event Services denies buyer and seller routes by default and accepts only an explicit opt-in',async()=>{
+  let env;
+  const request=await setup({env:{VERCEL_ENV:'production'},captureEnv:value=>{env=value;}});
+  assert.equal((await request('admin/event-services'))[0],401);
+  assert.equal((await request('admin/event-services','GET',buyer))[0],403);
+  assert.deepEqual(await request('admin/event-services','GET',admin),[200,[]]);
+  for(const flag of [undefined,'0','true']){
+    env.MOMTY_EVENT_SERVICES_ENABLED=flag;
+    const id=crypto.randomUUID();
+    assert.equal((await request('event-services?type=gender-reveal'))[0],404);
+    assert.equal((await request('event-services/'+id+'/photo?index=0','GET',buyer))[0],404);
+    assert.equal((await request('seller/event-services','GET',seller))[0],404);
+    assert.equal((await request('seller/event-services','POST',seller,{}))[0],404);
+    assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{action:'withdraw',revision:1}))[0],404);
+    for(const lang of ['en','ar']){
+      const redirect=await worker.fetch(new Request(origin+'/services/gender-reveal/?lang='+lang),env);
+      assert.equal(redirect.status,302);
+      assert.equal(redirect.headers.get('location'),'/shop?lang='+lang);
+      assert.equal(redirect.headers.get('cache-control'),'no-store');
+      const sellerResponse=await worker.fetch(new Request(origin+'/seller?lang='+lang+'&tab=event-services'),env);
+      assert.equal(sellerResponse.status,404);
+    }
   }
-  const redirect=await worker.fetch(new Request(origin+'/services/gender-reveal?lang=ar'),{});
-  assert.equal(redirect.status,302);
-  assert.equal(redirect.headers.get('location'),'/shop?lang=ar');
-  assert.doesNotMatch(readFileSync('public/app.js','utf8'),/event-services|home-events|eventsPage/);
+  env.MOMTY_EVENT_SERVICES_ENABLED='1';
+  assert.deepEqual(await request('event-services'),[200,{items:[],has_next:false}]);
+  assert.equal((await request('seller/event-services'))[0],401);
 });
 
-test('archived event services are reviewed by exact revision, role isolated, browse-only',async()=>{
-  const request=await setup({env:{testLegacyEvents:true}});
+test('staff can review existing Event Services during the pause and opt-in restores the directory',async()=>{
+  let env;
+  const request=await setup({env:{MOMTY_EVENT_SERVICES_ENABLED:'1'},captureEnv:value=>{env=value;}});
   const service={event_type:'gender-reveal',title_en:'Event decorations',title_ar:'زينة المناسبة',description_en:'Decorations for family celebrations',description_ar:'زينة للاحتفالات العائلية الجميلة',city:'Damascus',
     photos:['data:image/png;base64,'+readFileSync('public/assets/mark.png').toString('base64'),'data:image/webp;base64,'+readFileSync('public/assets/sample-bibs.webp').toString('base64')]};
   assert.equal((await request('seller/event-services','POST',buyer,service))[0],403);
@@ -1868,9 +1885,20 @@ test('archived event services are reviewed by exact revision, role isolated, bro
   assert.equal((await request('admin/event-services','GET',buyer))[0],403);
   assert.equal((await request('admin/event-services/'+id,'PATCH',buyer,{decision:'approve',confirmed:true,revision:1}))[0],403);
   assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{...service,title_en:'Updated decorations',revision:1}))[0],200);
+  env.MOMTY_EVENT_SERVICES_ENABLED='0';
+  const [stored]=(await request('admin/event-services','GET',admin))[1];
+  assert.equal(stored.id,id);
+  assert.equal(stored.title_en,'Updated decorations');
+  assert.equal(stored.revision,2);
+  assert.equal(stored.photos.length,2);
+  assert.equal((await request('seller/event-services','POST',seller,service))[0],404);
+  assert.equal((await request('seller/event-services/'+id,'PATCH',seller,{...service,revision:2}))[0],404);
   assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'approve',confirmed:true,revision:1}))[0],409);
   assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'reject',revision:2,note:''}))[0],400);
   assert.equal((await request('admin/event-services/'+id,'PATCH',admin,{decision:'approve',confirmed:true,revision:2}))[0],200);
+  assert.equal((await request('event-services'))[0],404);
+  assert.equal((await request('event-services/'+id+'/photo?index=0'))[0],404);
+  env.MOMTY_EVENT_SERVICES_ENABLED='1';
   const records=(await request('event-services?type=gender-reveal'))[1].items;
   assert.equal(records.length,1);assert.equal(records[0].title_en,'Updated decorations');
   assert.deepEqual(records[0].photos,['/api/event-services/'+id+'/photo?index=0','/api/event-services/'+id+'/photo?index=1']);
@@ -1896,9 +1924,9 @@ test('event service browser markup escapes seller-controlled text and renders se
   const html=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
   const t=(a,b)=>a;
   const panel=(title,body)=>'<section class="panel"><h2>'+title+'</h2>'+body+'</section>';
-  const item={id:'123',event_type:'aqiqah',title_en:'<script>evil</script>',title_ar:'خدمة',description_en:'description',description_ar:'وصف',city:'Damascus',seller:'<script>evil</script>',photos:['https://example.com/my.webp','https://example.com/second.webp'],revision:1,state:'pending',review_note:''};
+  const item={id:'123',event_type:'aqiqah',title_en:'<script>evil</script>',title_ar:'خدمة',description_en:'description',description_ar:'وصف',city:'Damascus',seller:'<script>evil</script>',photos:['https://example.com/my.webp','https://example.com/second.webp'],revision:1,state:'pending',review_note:'',moderation_actor:'staff@momty.test',moderated_at:'2026-12-31'};
   const sellerMarkup=sellerEventServices([item],{html,t,panel});
-  const adminMarkup=adminEventServices([item],{html,t,panel});
+  const adminMarkup=adminEventServices([item],{html,t,panel,orderDate:value=>value});
   for(const markup of [sellerMarkup,adminMarkup]){
     assert.ok(!markup.includes('<script>evil</script>'));
     assert.ok(markup.includes('&lt;script&gt;evil&lt;/script&gt;'));
@@ -1906,6 +1934,7 @@ test('event service browser markup escapes seller-controlled text and renders se
   assert.ok(sellerMarkup.includes('data-form="event-service"'));
   assert.ok(adminMarkup.includes('data-form="event-review"'));
   assert.ok(adminMarkup.includes('name="confirmed"'));
+  assert.match(adminMarkup,/Last reviewed · 2026-12-31 · <bdi>staff@momty.test<\/bdi>/);
 });
 
 test('dynamic categories and Others requests: scoped notifications, duplicate/replay safety, atomic mapping/new approval, archive preserves history',async()=>{

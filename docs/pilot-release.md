@@ -48,6 +48,19 @@ their original HTTPS address.
 
 ## Release
 
+Event Services defaults to paused. Old directory and event-category URLs take
+buyers to the product shop in their selected language. The seller submission
+tab and buyer and seller service APIs are blocked, including listing photos.
+Authorized staff can open Admin → Event service review to inspect existing
+submissions and record decisions against the saved revision. The pause preserves
+listing records and moderation information and requires no database migration.
+
+To resume the directory after owner approval, set
+`MOMTY_EVENT_SERVICES_ENABLED=1` on the existing deployment and redeploy
+`main`. Remove the variable or set it to `0` and redeploy to pause it again.
+This setting controls only the browse-only service directory and seller
+submissions. Commerce and delivery gates have their own configuration.
+
 All code remains on main. Never set pilot checkout credentials or test flags on a
 production deployment. Use the existing separately maintained Momty Pilot Supabase
 project for persistent fictional records only. A hosted preview must use its own

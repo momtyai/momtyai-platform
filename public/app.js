@@ -1,7 +1,7 @@
 import { deliveryUI } from './delivery-ui.js';
 import { visibleFeaturedDepartments, addressReturnPath } from './storefront-ux.js';
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, productCategoryKeys, normalizeSearch, catalogFilters, listingReview, listingDraft, placeholderListing, deliveryZones, deliveryDistrict } from './market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, productCategoryKeys, eventCategories, normalizeSearch, catalogFilters, listingReview, listingDraft, placeholderListing, deliveryZones, deliveryDistrict } from './market.js';
 import { demoProducts, demoShops } from './demo-catalog.js';
 import { createTour, tourRoles } from './tour.js';
 import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
@@ -37,6 +37,9 @@ const tourPath = path => {
   return url.pathname+url.search+url.hash;
 };
 const route = pageUrl.pathname.replace(/\/$/, '') || '/';
+const eventServicesEnabled = document.querySelector('meta[name="momty-event-services"]')?.content==='true';
+const eventKey = route.startsWith('/services/') ? route.slice('/services/'.length) : '';
+const isEventPage = eventServicesEnabled && !tour && !deliveryDemo && (route==='/services'||Object.hasOwn(eventCategories,eventKey));
 const ownTab=route==='/admin'&&!tour&&!deliveryDemo&&/^own-(listings|inventory|orders|new|finance)$/.test(pageUrl.searchParams.get('tab')||'');
 const authPage = route === '/login' || route === '/signup';
 const requestedDestination = pageUrl.searchParams.get('next') || '';
@@ -452,7 +455,11 @@ function categoryNav(){
   const links=productDepartments.filter(group=>taxonomyRows===null||activeTaxonomy().some(row=>row.department===group.key))
     .map(group=>item(group.key,t(group.en,group.ar),catalogLink(group.key),route==='/shop'&&selected===group.key,
       activeTaxonomy().filter(row=>row.department===group.key).map(row=>({label:t(row.name_en,row.name_ar),url:catalogLink(group.key,row.key),current:route==='/shop'&&leaf===row.key})))).join('');
-  return '<a href="'+html(catalogLink())+'" '+(route==='/shop'&&!selected?'aria-current="page"':'')+'>'+t('All','الكل')+'</a>'+links;
+  const events = eventServicesEnabled && !tour && !deliveryDemo
+    ? item('events',t('Events','المناسبات والاحتفالات'),withLang('/services'),isEventPage,
+        Object.entries(eventCategories).map(([key,label])=>({label:t(...label),url:withLang('/services/'+key),current:eventKey===key})))
+    : '';
+  return '<a href="'+html(catalogLink())+'" '+(route==='/shop'&&!selected?'aria-current="page"':'')+'>'+t('All','الكل')+'</a>'+links+events;
 }
 let openCatalogDepartment=null,catalogCloseTimer;
 function closeCatalogMenu(restoreFocus=false){
@@ -640,6 +647,16 @@ function catalogStatus() {
 }
 
 
+function eventsPage() {
+  const title=t('Events & celebrations','المناسبات والاحتفالات');
+  const cards=Object.entries(eventCategories).map(([key,label])=>'<a class="panel event-tile" href="'+withLang('/services/'+key)+'"><h3>'+t(...label)+'</h3><span class="link">'+t('Explore services','تصفّح الخدمات')+' →</span></a>').join('');
+  const note='<div id="event-service-results" data-event-type="'+html(eventKey)+'"><div class="notice">'+t('Loading approved services…','جارٍ تحميل الخدمات المعتمدة…')+'</div></div>';
+  if(!eventKey) return workspace(title,t('Little celebrations, big memories.','احتفالات صغيرة، ذكريات كبيرة.'),'<div class="event-intro"><p>'+t('Find services for baby showers, gender reveals, newborn welcomes and birthdays.','تصفّحي خدمات حفلات ما قبل الولادة، كشف جنس المولود، استقبال المولود وأعياد الميلاد.')+'</p>'+button(t('List your event service','أضف خدمة مناسبات'),tabLink('/seller','event-services')+'#event-service-editor')+'</div><h2 class="event-heading">'+t('Choose your celebration','اختاري مناسبتكِ')+'</h2><div class="event-grid">'+cards+'</div>'+note);
+  return '<div class="crumb"><a href="'+withLang('/services')+'">'+title+'</a><span>/</span><span>'+t(...eventCategories[eventKey])+'</span></div>'+
+    workspace(t(...eventCategories[eventKey]),t('Browse this event’s service directory.','تصفّح دليل الخدمات لهذه المناسبة.'),note+
+      '<h2 class="event-heading">'+t('Other celebrations','مناسبات أخرى')+'</h2><div class="event-grid">'+Object.entries(eventCategories).filter(([key])=>key!==eventKey).map(([key,label])=>'<a class="panel event-tile" href="'+withLang('/services/'+key)+'">'+t(...label)+'</a>').join('')+'</div>');
+}
+
 function homeCategories() {
   if(taxonomyUnavailable) return '<p class="muted">'+t('Categories are temporarily unavailable.','الأقسام غير متاحة مؤقتاً.')+' '+button(t('Retry','أعد المحاولة'),currentPath)+'</p>';
   if(taxonomyRows===null) return '<div class="home-category-skeleton" aria-label="'+t('Loading categories','جارٍ تحميل الأقسام')+'">'+Array.from({length:4},()=>'<div></div>').join('')+'</div>';
@@ -661,7 +678,9 @@ function home() {
   <section class="section home-section">
     <div class="heading-row"><div><h2>${t('Daily picks','مختارات لكل يوم')}</h2><p class="muted">${t('Explore the latest listings from our shops.','اكتشفي أحدث المنتجات من متاجرنا')}</p></div><a class="home-view-all" href="${withLang('/shop')}">${t('View all','عرض الكل')}</a></div>
     <div data-catalog-results>${catalogStatus() || (catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace())}</div>
-    ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>`;
+    ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>` + (eventServicesEnabled&&!tour&&!deliveryDemo
+    ? `<section class="home-events"><div><h2>${t('Little celebrations, big memories.','اللحظات الحلوة تستحق احتفالاً')}</h2><p>${t('Explore services for baby showers, gender reveals and more.','تصفّحي خدمات المناسبات واختاري فكرة تناسبكِ.')}</p>${button(t('Explore celebrations','استكشفي المناسبات'),withLang('/services'),true)}</div><img src="/assets/hero.webp" alt="" loading="lazy"></section>`
+    : '');
 }
 
 function shop() {
@@ -1628,11 +1647,11 @@ function workArea(base,labels,selected,content,shop=''){
   const sections=base==='/admin'?[
     [t('Operations','العمليات'),['shipments','orders','delivery','finance']],
     [t('Momty Shop','متجر مومتي'),['own-listings','own-new','own-inventory','own-orders','own-finance']],
-    [t('Marketplace','المتاجر والمنتجات'),['sellers','products','categories','campaigns']],
+    [t('Marketplace','المتاجر والمنتجات'),['sellers','products','categories','event-services','campaigns']],
     [t('Settings','الإعدادات'),['agreements','commission','schedule','delivery-accounts','audit']]
   ]:[
     [t('Sales','المبيعات'),['orders','finance','campaigns']],
-    [t('Catalog','الكتالوج'),['listings','new','inventory','category-requests']],
+    [t('Catalog','الكتالوج'),['listings','new','inventory','category-requests','event-services']],
     [t('Store','المتجر'),['application','shop','agreements']]
   ];
   const nav=sections.map(([title,keys],index)=>{
@@ -1753,6 +1772,7 @@ async function sellerPage() {
   const approved = me.seller.state === 'approved';
   const labels = {...(!approved||!me.seller.agreement_signed?{application:t('Shop application','طلب المتجر')}:{}),agreements:t('Agreements','الاتفاقيات')};
   if (approved && me.seller.agreement_signed) Object.assign(labels,{
+    ...(eventServicesEnabled&&!tour&&!deliveryDemo?{'event-services':t('Event services','خدمات المناسبات')}:{}),
     ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات')}:{}),...(!tour&&!deliveryDemo?{'category-requests':t('Category requests','طلبات الأقسام')}:{}),shop:t('My shop','متجري'),listings:t('Listings','المنتجات'),new:t('New listing','منتج جديد'),inventory:t('Inventory & prices','المخزون والأسعار'),orders:t('Orders','الطلبات'),finance:t('Financial statement','الكشف المالي')
   });
   const requested = pageUrl.searchParams.get('tab');
@@ -1778,6 +1798,9 @@ async function sellerPage() {
     content=panel(t('Shop application','طلب فتح متجر'),status(me.seller.state)+'<p class="notice">'+
       (pending?t('Your agreement is ready for signature.','اتفاقيتك جاهزة للتوقيع.'):me.seller.agreement_signed?t('Signed. Awaiting shop approval.','تم التوقيع. بانتظار موافقة مومتي على المتجر.'):approved?t('The shop is approved but no active agreement is available. Contact Momty to arrange an agreement.','المتجر معتمد ولكن لا توجد اتفاقية سارية. تواصل مع مومتي لترتيب الاتفاقية.'):t('Awaiting Momty review. No signature needed now.','بانتظار مراجعة مومتي. لا يلزم توقيعك حالياً.'))+
       '</p>'+button(pending?t('Review and sign','راجع الاتفاقية ووقّعها'):t('View agreements','راجع الاتفاقيات'),tabLink('/seller','agreements'),pending));
+  } else if(selected==='event-services'){
+    const {sellerEventServices}=await import('./event-services.js');
+    content=sellerEventServices(await api('seller/event-services'),{html,t,panel});
   } else if(selected==='category-requests'){
     content=sellerCategoryRequests(await api(focusedApi('seller/category-requests')));
   } else if (selected === 'shop') {
@@ -2273,6 +2296,7 @@ async function adminPage() {
     products:t('Product approvals','مراجعة المنتجات'),...(!tour&&!deliveryDemo?{'categories':t('Categories','الأقسام')}:{}),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.shipmentTracking||me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
     ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
+    ...(!tour&&!deliveryDemo?{'event-services':t('Event service review','مراجعة خدمات المناسبات')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
@@ -2287,6 +2311,12 @@ async function adminPage() {
       <label>${t('Public description','وصف المتجر')}<textarea name="description" required minlength="10" maxlength="800">${t('In-stock baby essentials in Syria.','مستلزمات الصغار المتوفرة في سوريا.')}</textarea></label>
       <button class="btn primary">${t('Create shop','إنشاء المتجر')}</button></form>`);
     return workArea('/admin',labels,selected,body);
+  }
+  if (selected==='event-services') {
+    const {adminEventServices}=await import('./event-services.js');
+    const services=await api('admin/event-services');
+    const notice=eventServicesEnabled?'':'<p class="notice">'+t('Event Services is paused for buyers and sellers. Staff can review existing submissions.','خدمات المناسبات متوقفة مؤقتاً للمشترين والبائعين. يمكن لفريق الإدارة مراجعة الطلبات الحالية.')+'</p>';
+    return workArea('/admin',labels,selected,notice+adminEventServices(services,{html,t,panel,orderDate}));
   }
   const focus=pageUrl.searchParams.get('focus')||'';
   const query=new URLSearchParams({tab:selected});
@@ -2643,6 +2673,7 @@ async function render() {
   ].map(([role,path,title,copy])=>`<a class="panel account-tile" href="${path}?tour=${role}&lang=${lang}" data-exit-tour><h2>${title}</h2><p>${copy}</p><span class="link">${t('Explore','استكشف')} →</span></a>`).join('')+'</div>');
   else if (route === '/') content = home();
   else if (route === '/shop') content = shop();
+  else if (isEventPage) content = eventsPage();
   else if (route === '/help') content = await helpPage();
   else if (route === '/bag') content = bagPage();
   else if (route === '/stores') content = await storesPage();
@@ -2698,6 +2729,10 @@ async function render() {
     const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
     if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  if (isEventPage) {
+    const {loadEventServices}=await import('./event-services.js');
+    await loadEventServices(main.querySelector('#event-service-results'),{api,html,t});
+  }
   main.querySelector('[data-go-back]')?.remove();
   const surface=main.querySelector('.workspace-content')||main;
   surface.insertAdjacentHTML('afterbegin',backLink());
@@ -2912,6 +2947,23 @@ main.addEventListener('submit', event => {
         break;
       case 'category-review-reject':
         await api('admin/category-requests/'+form.dataset.id,'PATCH',{decision:'reject',note:fields.note,revision:Number(form.dataset.revision)});
+        break;
+      case 'event-service': {
+        const photos=(await Promise.all(Array.from({length:5},(_,i)=>fields['upload-'+i]?.size?uploadedProductPhoto(fields['upload-'+i]):fields['existing-'+i]))).filter(Boolean);
+        const payload=Object.fromEntries(['event_type','title_en','title_ar','description_en','description_ar','city'].map(key=>[key,fields[key]]));
+        await api('seller/event-services'+(form.dataset.id?'/'+form.dataset.id:''),form.dataset.id?'PATCH':'POST',{...payload,photos,revision:form.dataset.id?Number(form.dataset.revision):undefined});
+        break;
+      }
+      case 'event-withdraw':
+        await api('seller/event-services/'+form.dataset.id,'PATCH',{action:'withdraw',revision:Number(form.dataset.revision)});
+        break;
+      case 'event-review':
+        if(fields.decision==='approve'){
+          if(fields.confirmed!=='yes')throw new Error('invalid_fields');
+          try{await Promise.all([...form.closest('.panel').querySelectorAll('img')].map(image=>image.decode()));}
+          catch{throw new Error('photo_invalid');}
+        }
+        await api('admin/event-services/'+form.dataset.id,'PATCH',{decision:fields.decision,note:fields.note,confirmed:fields.confirmed==='yes',revision:Number(form.dataset.revision)});
         break;
       case 'campaign':
         if(!confirm(t('Publish and notify all approved sellers?','نشر الحملة وإبلاغ جميع البائعين المعتمدين؟')))return;
@@ -3450,7 +3502,7 @@ async function start() {
     if (location.hash === '#baby-categories') $('#baby-categories')?.scrollIntoView({block:'start'});
     if (location.hash === '#search') $('.header-search input[type=search]')?.focus();
     if (['#reviews','#buy'].includes(location.hash)) $(location.hash)?.scrollIntoView();
-    if (['#product-editor','#delivery-address'].includes(location.hash) || location.hash.startsWith('#inventory-')) {
+    if (['#product-editor','#delivery-address','#event-service-editor'].includes(location.hash) || location.hash.startsWith('#inventory-')) {
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
     }
   } catch (error) {

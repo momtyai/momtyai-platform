@@ -1365,6 +1365,7 @@ async function campaignRoute(db,method,data,user,staff) {
 }
 
 // Event services are a browse-only directory, deliberately separate from orderable products.
+const eventServicesEnabled = env => env.MOMTY_EVENT_SERVICES_ENABLED === '1';
 const eventTypes = new Set(Object.keys(eventCategories));
 const eligibleEventSeller = "s.state='approved' AND EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)";
 const eventSellerGuard = "EXISTS (SELECT 1 FROM sellers s WHERE s.id=event_services.seller_id AND "+eligibleEventSeller+")";
@@ -1554,15 +1555,15 @@ async function categoryRequestRoute(db,request,user,data){
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
+  if (!eventServicesEnabled(env) && /^\/api\/(?:seller\/)?event-services(?:\/|$)/.test(path)) {
+    fail(404,'not_found');
+  }
   if(manualCOD(env) && ['/api/me','/api/checkout/quote','/api/orders','/api/admin/readiness'].includes(path)){
     const {zones,revision}=await manualRates(db);
     const manualPrices=zones.filter(z=>z.enabled);
     const activeRegions=[...new Set(manualPrices.map(z=>z.governorate))];
     env={...env,activeRegions,manualPrices,zonesRevision:revision};
   }
-  // Retired seller directory. Keep archived data inaccessible on every deployment.
-  if(/^\/api\/(?:(?:admin|seller)\/)?event-services(?:\/|$)/.test(path)&&
-    (env.VERCEL_ENV||env.testLegacyEvents!==true))fail(404,'not_found');
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
@@ -2448,18 +2449,26 @@ export default {
     if (!publicDemos && /^\/(tour\/?$|(product|store)\/(sample-|tour-))/i.test(pathname)) {
       return new Response('Not found',{status:404});
     }
-    if(pathname==='/services'||pathname.startsWith('/services/')){
+    const eventServices = eventServicesEnabled(env);
+    const page = pathname.replace(/\/$/,'');
+    const servicePath = page==='/services'||page.startsWith('/services/');
+    const servicePage = eventServices && (page==='/services'||(servicePath&&eventTypes.has(page.slice('/services/'.length))));
+    if (servicePath && !servicePage) {
       const lang=url.searchParams.get('lang');
       return new Response(null,{status:302,headers:{Location:'/shop'+(['en','ar'].includes(lang)?'?lang='+lang:''),'Cache-Control':'no-store'}});
     }
-    const route = /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
+    if (!eventServices && /^\/seller\/?$/i.test(pathname) && url.searchParams.get('tab')==='event-services') {
+      return new Response('Not found',{status:404,headers:{'Cache-Control':'no-store'}});
+    }
+    const route = servicePage || /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
     const [type, encoded] = asset;
     let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
     if (content && route==='/') {
       const meta=(publicDemos?'<meta name="momty-demos" content="true">':'')+
-        (env.MOMTY_HOSTED_PILOT==='1'?'<meta name="momty-pilot" content="true">':'');
+        (env.MOMTY_HOSTED_PILOT==='1'?'<meta name="momty-pilot" content="true">':'')+
+        (eventServices?'<meta name="momty-event-services" content="true">':'');
       if (meta) content = new TextDecoder().decode(content).replace('<head>','<head>\n  '+meta);
     }
     return new Response(content, {
