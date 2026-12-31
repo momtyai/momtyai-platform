@@ -200,6 +200,10 @@ function errorText(code) {
     campaign_overlap:['Another campaign overlaps these dates.','توجد حملة أخرى تتداخل مع هذه المواعيد.'],
     choose_department:['Choose at least one category.','اختر قسماً واحداً على الأقل.'],
     duplicate_color:['Give each option a different name.','استخدم اسمًا مختلفًا لكل خيار.'],
+    video_invalid:['Try an MP4 (H.264) with AAC audio or no sound, up to 2.25 MB.','جرّب ملف MP4 بترميز H.264 وصوت AAC أو بدون صوت، حتى ٢٫٢٥ ميغابايت.'],
+    video_large:['Use a shorter clip or compress to 2.25 MB.','قصّر المقطع أو اضغطه حتى ٢٫٢٥ ميغابايت.'],
+    video_long:['Choose a clip of 30 seconds or less.','اختر فيديو مدته ٣٠ ثانية أو أقل.'],
+    video_busy:['Wait for the video to finish processing.','انتظر حتى يكتمل تجهيز الفيديو.'],
     photo_invalid:['Choose a valid JPG, PNG or WebP image.','اختر صورة JPG أو PNG أو WebP صالحة.'],
     forbidden: ['You do not have access to this action.', 'ليست لديك صلاحية لهذا الإجراء.'],
     seller_application_changed: ['This application changed. Refresh the page to see the latest status.', 'تغيّر طلب فتح المتجر. حدّث الصفحة للاطّلاع على آخر حالة.'],
@@ -707,6 +711,8 @@ function selectedProductPhoto(product,variant) {
 
 function showProductPhoto(photo) {
   const image=$('#product-main-photo');
+  const player=$('#product-clip');
+  if(player){player.pause();player.hidden=true;main.querySelector('[data-start-clip]').hidden=true;image.hidden=false;main.querySelector('[data-show-clip]').setAttribute('aria-pressed','false');}
   image.alt=image.dataset.productName;
   image.src=photo||missingProductPhoto;
   for (const button of main.querySelectorAll('[data-gallery-photo]')) {
@@ -786,13 +792,18 @@ function details(product) {
   const photos=productPhotos(product);
   const selected=options.find(item=>item.stock>0);
   const featured=selectedProductPhoto(product,selected);
+  const clip=readFacts(product).video;
+  const first=clip?.position==='first';
+  const videoButton=clip?`<button type="button" class="clip-thumb" data-show-clip aria-pressed="${first}" aria-label="${t('Show product video','عرض فيديو المنتج')}"><img src="${productPhotoSrc(photos[0])}" alt=""><span dir="ltr">▶ 0:${String(clip.seconds).padStart(2,'0')}</span></button>`:'';
+  const player=clip?`<button type="button" class="clip-cover" ${first?'':'hidden'} data-start-clip><img src="${productPhotoSrc(photos[0])}" alt=""><span><b aria-hidden="true">▶</b> ${t('Watch video','شاهد الفيديو')} <bdi dir="ltr">0:${String(clip.seconds).padStart(2,'0')}</bdi></span></button><video id="product-clip" hidden aria-label="${t('Product video','فيديو المنتج')}" controls playsinline preload="none" poster="${productPhotoSrc(photos[0])}" src="${clipUrl(clip)}"></video>`:'';
+
   const seller = product.shop_slug
     ? `<a class="link" href="${storePath(product.shop_slug)}">${sellerName(product)}</a>`
     : sellerName(product);
   return `<div class="crumb"><a href="/shop">${t('Shop','التسوّق')}</a><span>/</span><a href="/shop?category=${html(product.category)}">${category(product.category)}</a></div>
     <article class="detail"><div class="detail-visual">
-      <img data-product-photo id="product-main-photo" data-product-name="${localized(product)}" src="${productPhotoSrc(featured)}" alt="${featured ? localized(product) : missingProductPhotoLabel}">
-      ${photos.length>1?'<div class="photo-strip">'+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${photo===featured}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img data-product-photo src="${productPhotoSrc(photo)}" alt=""></button>`).join('')+'</div>':''}
+      ${player}<img ${first?'hidden':''} data-product-photo id="product-main-photo" data-product-name="${localized(product)}" src="${productPhotoSrc(featured)}" alt="${featured ? localized(product) : missingProductPhotoLabel}">
+      ${photos.length>1?'<div class="photo-strip">'+(first?videoButton:'')+photos.map((photo,index)=>`<button type="button" data-gallery-photo="${html(photo)}" aria-pressed="${!first&&photo===featured}" aria-label="${t('View photo','عرض الصورة')} ${index+1}"><img data-product-photo src="${productPhotoSrc(photo)}" alt=""></button>`).join('')+(first?'':videoButton)+'</div>':''}
     </div>
     <div class="detail-copy"><div class="eyebrow">${category(product.category)}</div>
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
@@ -1500,6 +1511,94 @@ function photoFields(item) {
     }).join('')}</div></fieldset>`;
 }
 
+const clipUrl=video=>'/api/clips/'+encodeURIComponent(video.token);
+function videoFields(item) {
+  const video=readFacts(item).video;
+  return `<fieldset class="listing-options clip-field"><legend>${t('Product video · Optional','فيديو المنتج · اختياري')}</legend>
+    <p>${t('One clip up to 30 seconds. Portrait or landscape. The first photo stays on product cards.','مقطع واحد حتى ٣٠ ثانية، عمودي أو أفقي. تبقى الصورة الأولى غلاف المنتج في السوق.')}</p>
+    <label class="field">${t('Choose video','اختر فيديو')}<input type="file" accept="video/mp4,video/quicktime,video/webm" data-clip-file></label>
+    <small role="status" data-clip-status></small>
+    <div data-clip-tools ${video?'':'hidden'}>
+      <video controls playsinline preload="metadata" ${video?'src="'+clipUrl(video)+'"':''}></video>
+      <label>${t('Show video','مكان الفيديو')}<select data-clip-order>
+        <option value="last">${t('After photos','بعد الصور')}</option>
+        <option value="first" ${video?.position==='first'?'selected':''}>${t('Before photos','قبل الصور')}</option>
+      </select></label>
+      <button class="btn small" type="button" data-clear-clip>${t('Remove video','إزالة الفيديو')}</button>
+    </div></fieldset>`;
+}
+async function prepareClip(file) {
+  const {Input,BlobSource,ALL_FORMATS,Conversion,Output,Mp4OutputFormat,BufferTarget}=await import('/video-codec.js');
+  const input=new Input({formats:ALL_FORMATS,source:new BlobSource(file)});
+  try {
+    const track=await input.getPrimaryVideoTrack();
+    if(!track)throw Error('video_invalid');
+    const duration=Math.max(await input.computeDuration(),await input.getDurationFromMetadata()||0);
+    if(duration>30.000001)throw Error('video_long');
+    if(!(duration>0))throw Error('video_invalid');
+    const audio=await input.getPrimaryAudioTrack();
+    const transcode=file.size>2200000 || await track.getCodec()!=='avc';
+    const w=await track.getDisplayWidth(),h=await track.getDisplayHeight();
+    const scale=Math.min(1,960/Math.max(w,h));
+    const output=new Output({format:new Mp4OutputFormat({fastStart:'in-memory'}),target:new BufferTarget()});
+    const job=await Conversion.init({input,output,tags:{},video:transcode?{
+      codec:'avc',forceTranscode:true,width:2*Math.round(w*scale/2),height:2*Math.round(h*scale/2),fit:'contain',
+      frameRate:24,bitrate:Math.min(2000000,Math.floor(14700000/duration)-72000)
+    }:{codec:'avc'},audio:{codec:'aac',...(transcode?{bitrate:64000,forceTranscode:true}:{})}});
+    if(!job.isValid||job.discardedTracks.some(d=>d.track===track||d.track===audio))throw Error('video_invalid');
+    await job.execute();
+    const result=new Blob([output.target.buffer],{type:'video/mp4'});
+    if(result.size>2250000)throw Error('video_large');
+    const content=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(',')[1]);
+      reader.onerror=reject;
+      reader.readAsDataURL(result);
+    });
+    return {result,content};
+  } finally {input.dispose();}
+}
+function previewClip(field,blob) {
+  const player=field.querySelector('video');
+  player.pause();
+  if(player.src.startsWith('blob:'))URL.revokeObjectURL(player.src);
+  player.removeAttribute('src');
+  if(blob)player.src=URL.createObjectURL(blob);
+  player.load();
+  field.querySelector('[data-clip-tools]').hidden=!blob;
+}
+main.addEventListener('change',async event=>{
+  const input=event.target;
+  if(!input.matches('[data-clip-file]')||!input.files.length)return;
+  const field=input.closest('.clip-field'),status=field.querySelector('[data-clip-status]');
+  const file=input.files[0];
+  input.disabled=true;
+  field.busy=true;
+  status.textContent=t('Preparing video…','جارٍ تجهيز الفيديو…');
+  try {
+    const {result,content}=await prepareClip(file);
+    if(!field.isConnected)return;
+    field.content=content;
+    previewClip(field,result);
+    status.textContent=t('Ready to save','الفيديو جاهز للحفظ');
+  } catch(error) {
+    status.textContent=errorText(['video_long','video_large'].includes(error.message)?error.message:'video_invalid');
+  } finally {
+    field.busy=false;
+    input.value='';
+    input.disabled=false;
+  }
+});
+main.addEventListener('click',event=>{
+  const button=event.target.closest('[data-clear-clip]');
+  if(!button)return;
+  const field=button.closest('.clip-field');
+  if(field.busy)return;
+  field.content=null;
+  previewClip(field,null);
+  field.querySelector('[data-clip-status]').textContent='';
+});
+
 function productForm(item) {
   const facts=readFacts(item);
   const details=[['material',t('Material','الخامة'),120],['size',t('Size range or dimensions','نطاق المقاسات أو الأبعاد'),100],['care',t('Care instructions','تعليمات العناية'),240]];
@@ -1521,6 +1620,7 @@ function productForm(item) {
       <label data-base-field>${t('Stock on hand','الكمية المتوفرة')}<input name="stock" type="number" min="0" max="100000" required value="${item ? item.stock : ''}"></label>
     </div>
     ${photoFields(item)}
+    ${videoFields(item)}
     <fieldset class="listing-options"><legend>${t('Sizes and colors','المقاسات والألوان')}</legend>
       ${item ? button(t('Manage sizes, colors, prices and stock','أدر المقاسات والألوان والأسعار والمخزون'),tabLink('/seller','inventory')+'#inventory-'+item.id)
         : `<p>${t('One row per size or combination, e.g. S, M or Blue · 0–3 months. Set price and stock for up to 12 options.','أضف سطراً لكل مقاس أو تركيبة، مثل S أو M أو أزرق · ٠–٣ أشهر. لكل خيار كمية وسعر مستقلان، حتى ١٢ خياراً.')}</p>
@@ -2340,6 +2440,7 @@ async function adminPage() {
         ${!tour && !item.signed ? button(t('Review shop agreement','راجع اتفاقية المتجر'),tabLink('/admin','sellers')+'&focus='+encodeURIComponent(item.seller_id)) : ''}
         <details ${pageUrl.searchParams.get('focus')===item.id?'open':''}><summary>${t('Review listing details','راجع تفاصيل المنتج')}</summary>
           <div class="photo-strip review-photos">${photos.map((photo,index)=>`<button type="button" data-review-photo><img src="${html(photo)}" alt="${t('Product photo','صورة المنتج')} ${index+1}" loading="lazy"></button>`).join('')}</div>
+          ${readFacts(item).video?`<video class="review-clip" controls playsinline preload="none" src="${clipUrl(readFacts(item).video)}" poster="${productPhotoSrc(photos[0])}"></video>`:''}
           ${photos.length<MIN_LISTING_PHOTOS&&!tour?`<p class="notice">${t('Two different, usable photos are required before approval.','الموافقة تتطلب صورتين مختلفتين وصالحتين للمنتج.')}</p>`:''}
           ${options.length?`<ul class="items">${options.map(option=>`<li><div class="order-line">
             ${listingThumb(item,option)}
@@ -3049,6 +3150,9 @@ main.addEventListener('submit', event => {
         if(fields.category==='__other__')throw new Error('category_request_first');
         if(!activeCategoryKeys().includes(fields.category))throw new Error('listing_category_retired');
         delete fields['proposed-category'];
+        const field=form.querySelector('.clip-field');
+        if(field.busy)throw Error('video_busy');
+        fields.video=field.querySelector('[data-clip-tools]').hidden?null:{position:field.querySelector('select').value,content:field.content};
         fields.photos = (await Promise.all([...form.querySelectorAll('[data-photo-slot]')].map(async slot=>{
           const i=slot.dataset.photoSlot;
           const upload=fields['upload-'+i];
@@ -3217,6 +3321,19 @@ function toggleBaseInventory(form) {
 document.addEventListener('click', event => {
   const costButton=event.target.closest('[data-cost-save],[data-cost-apply]');
   if(costButton){handleSellerCost(costButton);return;}
+  const cover=event.target.closest('[data-start-clip]');
+  const clipButton=cover?main.querySelector('[data-show-clip]'):event.target.closest('[data-show-clip]');
+  if(clipButton){
+    $('#product-main-photo').hidden=true;
+    const player=$('#product-clip');
+    main.querySelector('[data-start-clip]').hidden=true;
+    player.hidden=false;
+    if(cover)player.focus({preventScroll:true});
+    for(const button of main.querySelectorAll('[data-gallery-photo]'))button.setAttribute('aria-pressed','false');
+    clipButton.setAttribute('aria-pressed','true');
+    player.play().catch(error=>{if(error.name!=='AbortError')toast(t('Video unavailable. Try the photos.','الفيديو غير متاح حالياً. يمكنك تصفّح الصور.'));});
+    return;
+  }
   const thumbnail=event.target.closest('[data-gallery-photo]');
   if (thumbnail) {
     showProductPhoto(thumbnail.dataset.galleryPhoto);

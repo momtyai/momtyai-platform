@@ -84,7 +84,7 @@ async function setup(options = {}) {
     const response = await worker.fetch(new Request(origin + '/api/' + path, {
       method, headers, body:body ? JSON.stringify(body) : undefined
     }),env);
-    const payload=response.headers.get('content-type')?.startsWith('image/')
+    const payload=response.headers.get('content-type')?.match(/^(image|video)\//)
       ? Buffer.from(await response.arrayBuffer()) : await response.json();
     return [response.status,payload, ...(session || options.headers ? [response.headers] : [])];
   };
@@ -2176,4 +2176,37 @@ test('Momty stock is managed by staff only, mixed COD bag splits by shop without
   assert.equal((await req('admin/shipments/'+a[0].id+'/payouts','POST',admin,{}))[0],403);
   assert.equal((await req('seller/shipments','GET',seller))[1][0].status,'pending');
   assert.equal((await req('products/'+id))[1].stock,product.stock-1);
+});
+
+// Single white H.264 frame held for exactly 30 seconds.
+test('product video is moderated, capped at 30s and separate from listing payloads',async()=>{
+  const req=await setup();
+  const content='AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAACFtZGF0AAAAFWWIhAAV//73ye/AputbW7W/YAEA+QAAAxRtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAB1MAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACP3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAB1MAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAdTAAAAAAAAEAAAAAAbdtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAAeAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFibWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABInN0YmwAAAC+c3RzZAAAAAAAAAABAAAArmF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAEUTGF2YzYzLjEuMTAyIGxpYngyNjQAAAAAAAAAAAAAAAAY//8AAAA0YXZjQwFkAAr/4QAXZ2QACqzZSWwEQAAAB4AAAAMAg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAAAYAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAB4AAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAABkAAAABAAAAFHN0Y28AAAAAAAAAAQAAADAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAy';
+  const bytes=Buffer.from(content,'base64');
+  const own=(path,method,body)=>req('admin/own/'+path,method,admin,body);
+  await own('setup','POST',{name:'Momty Shop',description:'Ready to ship from Damascus'});
+  const add=content=>own('products','POST',{...product,video:{content,position:'first'}});
+  assert.equal((await add('AAAA'))[0],400);
+  const longer=Buffer.from(bytes);
+  const offset=longer.indexOf('stts')+16;
+  longer.writeUInt32BE(longer.readUInt32BE(offset)*2,offset);
+  assert.equal((await add(longer.toString('base64')))[1].error,'video_long');
+  const [status,{id}]=await add(content);
+  assert.equal(status,201);
+  const row=(await own('dashboard','GET'))[1].products.find(x=>x.id===id);
+  assert.ok(!row.facts.includes(content));
+  const video=JSON.parse(row.facts).video;
+  assert.equal(video.seconds,30);
+  const url='clips/'+video.token;
+  assert.equal((await req(url))[0],404);
+  assert.equal((await req(url,'GET',seller))[0],404);
+  assert.deepEqual((await req(url,'GET',admin))[1],bytes);
+  assert.equal((await own('products/'+id,'PATCH',{state:'publish',revision:1}))[0],200);
+  assert.deepEqual((await req(url))[1],bytes);
+  const edit={...product,expected_price:product.price,expected_stock:product.stock,revision:2};
+  assert.equal((await own('products/'+id,'PATCH',{...edit,video:{position:'last'}}))[0],200);
+  assert.equal((await req(url))[0],404);
+  assert.deepEqual((await req(url,'GET',admin))[1],bytes);
+  assert.equal((await own('products/'+id,'PATCH',{...edit,revision:3,video:null}))[0],200);
+  assert.equal((await req(url,'GET',admin))[0],404);
 });

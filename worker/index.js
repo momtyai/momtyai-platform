@@ -209,14 +209,73 @@ function requireListingFacts(facts, descriptions) {
 }
 const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
 
-async function productFields(db,data) {
+async function listingVideo(data,previous) {
+  if (data.video===null) return;
+  if (data.video===undefined) return previous;
+  const {position,content}=data.video||{};
+  if (!['first','last'].includes(position)) fail(400,'video_invalid');
+  if (!content && previous) return {...previous,position};
+  if (typeof content!=='string'||!content.length||content.length>3000000||!/^[A-Za-z0-9+/]+={0,2}$/.test(content)) fail(400,'video_invalid');
+  const {Input,MP4,BufferSource,EncodedPacketSink}=await import('mediabunny');
+  const input=new Input({formats:[MP4],source:new BufferSource(Buffer.from(content,'base64'))});
+  let duration=0;
+  try {
+    const track=await input.getPrimaryVideoTrack();
+    if (!track || await track.getCodec()!=='avc' || (await input.getTracks()).length>2) throw Error();
+    if ((await input.getVideoTracks()).length!==1) throw Error();
+    const audio=await input.getPrimaryAudioTrack();
+    if (audio && await audio.getCodec()!=='aac') throw Error();
+    duration=Math.max(await input.computeDuration(),await input.getDurationFromMetadata()||0);
+    const sink=new EncodedPacketSink(track);
+    const first=await sink.getFirstPacket({verifyKeyPackets:true});
+    if (!first || first.type!=='key' || !(duration>0 && Number.isFinite(duration))) throw Error();
+  } catch { fail(400,'video_invalid'); }
+  finally { input.dispose(); }
+  if(duration>30.000001)fail(400,'video_long');
+  return {token:crypto.randomUUID(),position,seconds:Math.ceil(duration-0.000001)};
+}
+
+// Guard the second write with the exact post-edit facts so a stale PATCH cannot replace media.
+function videoWrites(db,id,facts,data,previous) {
+  const video=JSON.parse(facts).video;
+  if(data.video?.content) return [statement(db,`INSERT INTO product_videos(product_id,token,content)
+    SELECT id,?,? FROM products WHERE id=? AND facts=?
+    ON CONFLICT(product_id) DO UPDATE SET token=excluded.token,content=excluded.content`,video.token,data.video.content,id,facts)];
+  if(previous && !video) return [statement(db,`DELETE FROM product_videos WHERE product_id=? AND token=?
+    AND EXISTS(SELECT 1 FROM products WHERE id=? AND facts=?)`,id,previous.token,id,facts)];
+  return [];
+}
+
+async function serveClip(db,request,env,token) {
+  const row=await statement(db,`SELECT p.seller_id,CASE WHEN ${visible(db)} THEN 1 ELSE 0 END AS published
+    FROM product_videos v JOIN products p ON p.id=v.product_id JOIN sellers s ON s.id=p.seller_id WHERE v.token=?`,token).first();
+  if (!row) fail(404,'not_found');
+  if (!row.published) {
+    const viewer=await accountIdentity(request,env)??(env.MOMTY_REQUIRE_NATIVE_AUTH==='1'?null:legacyIdentity(request,env));
+    if(!viewer?.admin && (!viewer||viewer.id!==row.seller_id||viewer.id===houseId))fail(404,'not_found');
+  }
+  const clip=await statement(db,'SELECT content FROM product_videos WHERE token=?',token).first();
+  if(!clip)fail(404,'not_found');
+  const bytes=Buffer.from(clip.content,'base64'), size=bytes.length;
+  const headers={'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'};
+  const range=request.headers.get('range');
+  if(!range)return new Response(bytes,{headers});
+  const parts=/^bytes=(\d*)-(\d*)$/.exec(range);
+  const start=parts?.[1]?Number(parts[1]):Math.max(0,size-Number(parts?.[2]));
+  const end=parts?.[1]&&parts[2]?Math.min(size-1,Number(parts[2])):size-1;
+  if(!(start<=end))return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size}});
+  headers['Content-Range']='bytes '+start+'-'+end+'/'+size;
+  return new Response(bytes.subarray(start,end+1),{status:206,headers});
+}
+
+async function productFields(db,data,previous) {
   if (placeholderListing(data)) fail(400,'listing_placeholder');
   const photos = await listingPhotos(data.photos);
   if (!await isActiveCategory(db,data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
-    data.category, photos[0], integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data,photos)
+    data.category, photos[0], integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data,photos,await listingVideo(data,previous))
   ];
 }
 
@@ -243,10 +302,10 @@ async function shopImage(value) {
   return value;
 }
 
-function sellerFacts(data,photos) {
+function sellerFacts(data,photos,video) {
   const optional = (key,max) => data[key] ? text(data[key],1,max) : '';
   const age = data.age_months === '' || data.age_months === undefined ? null : integer(Number(data.age_months),0,144);
-  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),material_en:optional('material_en',120),size_en:optional('size_en',100),care_en:optional('care_en',240),photos});
+  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),material_en:optional('material_en',120),size_en:optional('size_en',100),care_en:optional('care_en',240),photos,video});
 }
 
 const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
@@ -1588,6 +1647,8 @@ async function api(request, env, path) {
   }
   const publicPhotoId=path.match(/^\/api\/products\/([a-f0-9-]+)\/photo$/i)?.[1];
   if (method==='GET' && publicPhotoId) return catalogItemPhoto(db,request,publicPhotoId);
+  const clip=path.match(/^\/api\/clips\/([a-f0-9-]{36})$/i);
+  if(method==='GET'&&clip)return serveClip(db,request,env,clip[1]);
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
@@ -1656,7 +1717,7 @@ async function api(request, env, path) {
     if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > (path==='/api/seller/shop'?470000:(path.startsWith('/api/seller/products')||path.startsWith('/api/seller/event-services')) ? 1130000 : 235000)) fail(413, 'invalid_fields');
+    if (body.length > (path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 4180000 : path.startsWith('/api/seller/event-services') ? 1130000 : 235000)) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -2300,6 +2361,7 @@ async function api(request, env, path) {
     const results = await db.batch([
       statement(db,`INSERT INTO products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,facts,currency,review_state,review_revision)
         SELECT ?,id,?,?,?,?,?,?,?,?,?,'SYP','${owned?'draft':'pending'}',1 FROM sellers WHERE id=? AND state='approved'`,id,...fields,user.id),
+      ...videoWrites(db,id,fields.at(-1),data),
       ...variants.map(option=>statement(db,`INSERT INTO product_variants(id,product_id,label,price,stock,photo_key,attributes)
         SELECT ?,id,?,?,?,?,? FROM products WHERE id=?`,crypto.randomUUID(),...option,id))
     ]);
@@ -2353,8 +2415,10 @@ async function api(request, env, path) {
         result = await statement(db,`UPDATE products SET price=?,stock=?,${reviewUpdate} ${scope} AND stock=? AND price=?`,
           integer(data.price,1,1000000000),integer(data.stock,0,100000),...args,...expected).run();
       } else {
-        result = await statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
-          ${reviewUpdate} ${scope} AND stock=? AND price=?`,...await productFields(db,data),...args,...expected).run();
+        const previous=JSON.parse(current.facts||'{}').video;
+        const fields=await productFields(db,data,previous);
+        [result] = await db.batch([statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
+          ${reviewUpdate} ${scope} AND stock=? AND price=?`,...fields,...args,...expected),...videoWrites(db,sellerProduct,fields.at(-1),data,previous)]);
       }
     }
     if (!result.meta.changes) fail(409,'listing_changed');
@@ -2468,7 +2532,7 @@ export default {
         'Cache-Control': route.startsWith('/assets/') ? 'public, max-age=86400' : 'no-cache',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+        'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
       }
     });
   }

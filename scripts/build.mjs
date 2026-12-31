@@ -10,7 +10,7 @@ const mimeTypes = {
 };
 
 const files = await readdir('public', { recursive: true, withFileTypes: true });
-const assets = {};
+const assets = {'/video-codec.js':['text/javascript; charset=utf-8',(await readFile('node_modules/mediabunny/dist/bundles/mediabunny.min.mjs')).toString('base64')]};
 for (const file of files.filter(entry => entry.isFile())) {
   if(file.name==='event-services.js')continue;
   const path = join(file.parentPath, file.name);
