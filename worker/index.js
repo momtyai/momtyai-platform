@@ -1,6 +1,6 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
+import { heroSources, heroSizes, MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
 import { joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate, customerTariff } from '../server/tariff.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
@@ -1684,7 +1684,16 @@ async function api(request, env, path) {
       if (max!==null) { conditions.push(`p.currency='SYP' AND ${offerPrice}<=?`); args.push(max*100); }
       if (onlyStock) conditions.push(`${publicStock}>0`);
       const where = conditions.length ? ' AND ' + conditions.join(' AND ') : '';
-      return json(await rows(db,projection + where + ' ORDER BY p.created_at DESC,p.id LIMIT 120',...args));
+      // Only card feeds have smaller limits. Apply visibility and all filters first.
+      const feed=search.get('view')==='cards' ? search.get('feed') : null;
+      const newest='p.created_at DESC,p.id';
+      if (feed==='related') {
+        return json(await rows(db,projection + where +
+          ' AND p.id<>? ORDER BY CASE WHEN p.category=? THEN 0 ELSE 1 END,' + newest + ' LIMIT 4',
+          ...args,search.get('exclude') || '',search.get('prefer') || ''));
+      }
+      const limit=feed==='home' ? 8 : 120;
+      return json(await rows(db,projection + where + ' ORDER BY ' + newest + ' LIMIT ' + limit,...args));
     }
     const product = await statement(db, projection + ' AND p.id=?', productId).first();
     if (!product) return json({error:'not_found'},404);
@@ -2536,18 +2545,28 @@ export default {
     const route = servicePage || /^\/(tour|shop|stores|seller(\/(signup|notifications))?|signup|login|account|favorites|admin(\/notifications)?|orders|notifications|help|bag)\/?$|^\/(product|store)\/[a-z0-9-]+\/?$/i.test(pathname) ? '/' : pathname;
     const asset = ASSETS[route];
     if (!asset) return new Response('Not found', { status: 404 });
-    const [type, encoded] = asset;
+    const [type, encoded, etag] = asset;
+    const cacheHeaders = {
+      'Cache-Control': route.startsWith('/assets/') ? 'public, max-age=86400' : 'no-cache',
+      ...(etag ? {ETag:etag} : {})
+    };
+    if (etag && request.headers.get('if-none-match')===etag) {
+      return new Response(null,{status:304,headers:cacheHeaders});
+    }
     let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
     if (content && route==='/') {
+      const preload=pathname==='/' ? `<link rel="preload" as="image" imagesrcset="${heroSources}" imagesizes="${heroSizes}" fetchpriority="high">` : '';
       const meta=(publicDemos?'<meta name="momty-demos" content="true">':'')+
         (env.MOMTY_HOSTED_PILOT==='1'?'<meta name="momty-pilot" content="true">':'')+
         (eventServices?'<meta name="momty-event-services" content="true">':'');
-      if (meta) content = new TextDecoder().decode(content).replace('<head>','<head>\n  '+meta);
+      // Responsive preload must follow the viewport declaration on mobile.
+      if (meta || preload) content = new TextDecoder().decode(content)
+        .replace('<head>','<head>\n  '+meta).replace('<!-- home-preload -->',preload);
     }
     return new Response(content, {
       headers: {
         'Content-Type': type,
-        'Cache-Control': route.startsWith('/assets/') ? 'public, max-age=86400' : 'no-cache',
+        ...cacheHeaders,
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"

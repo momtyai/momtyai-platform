@@ -612,12 +612,22 @@ test('catalog applies age, SYP budget and variant stock before limiting the resu
     await db.batch([
       variant.bind('v1','older',12000,2),
       variant.bind('v2','sold-out',12000,0),
-      variant.bind('v3','over-budget',21000,2)
+      variant.bind('v3','over-budget',21000,2),
+      db.prepare("UPDATE products SET category='bath' WHERE id IN ('new-99','hidden')")
     ]);
   }});
   const [,unfiltered] = await request('products');
   assert.equal(unfiltered.length,120);
   assert.ok(unfiltered.every(item=>item.id!=='older'));
+  const [,home] = await request('products?view=cards&feed=home');
+  assert.deepEqual(home.map(p=>p.id),unfiltered.slice(0,8).map(p=>p.id));
+  assert.ok(home.every(p=>!('facts' in p)));
+  const [,related] = await request('products?view=cards&feed=related&prefer=bath&exclude='+home[0].id);
+  assert.equal(related.length,4);
+  assert.equal(related[0].id,'new-99');
+  assert.ok(related.every(p=>p.id!==home[0].id && p.id!=='hidden'));
+  assert.deepEqual((await request('products?view=cards&feed=home&age=6&max=120&stock=1'))[1].map(p=>p.id),['older']);
+  assert.equal((await request('products?view=cards'))[1].length,120);
   const [status,filtered] = await request('products?category=feeding&age=6&max=120&stock=1');
   assert.equal(status,200);
   assert.deepEqual(filtered.map(({id,price,stock})=>({id,price,stock})),[{id:'older',price:12000,stock:2}]);

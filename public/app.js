@@ -1,10 +1,7 @@
 import { deliveryUI } from './delivery-ui.js';
 import { visibleFeaturedDepartments, addressReturnPath } from './storefront-ux.js';
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, productCategoryKeys, eventCategories, normalizeSearch, catalogFilters, listingReview, listingDraft, placeholderListing, deliveryZones, deliveryDistrict } from './market.js';
-import { demoProducts, demoShops } from './demo-catalog.js';
-import { createTour, tourRoles } from './tour.js';
-import { deliveryDemoApi, deliveryDemoProducts } from './delivery-demo.js';
+import { heroSources, heroSizes, MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, productCategoryKeys, eventCategories, normalizeSearch, catalogFilters, listingReview, listingDraft, placeholderListing, deliveryZones, deliveryDistrict } from './market.js';
 import { attachListingPhotoFeedback, normalizeListingPhoto } from './listing-photos.js';
 import { normalizeSellerRate, calculateSellerSyp, sellerRateStatus } from './seller-price-calculator.js';
 
@@ -27,6 +24,10 @@ const pageUrl = new URL(location.href);
 const publicDemos = document.querySelector('meta[name="momty-demos"]')?.content==='true';
 const hostedPilot=document.querySelector('meta[name="momty-pilot"]')?.content==='true';
 const deliveryDemo=!hostedPilot && pageUrl.searchParams.get('delivery-demo')==='1';
+// Keep fixture code off the normal shopping path.
+const {demoProducts,demoShops}=publicDemos ? await import('./demo-catalog.js') : {};
+const {createTour,tourRoles}=publicDemos && pageUrl.searchParams.has('tour') ? await import('./tour.js') : {tourRoles:[]};
+const {deliveryDemoApi,deliveryDemoProducts}=deliveryDemo ? await import('./delivery-demo.js') : {};
 const tour = !deliveryDemo && publicDemos && tourRoles.includes(pageUrl.searchParams.get('tour')) ? pageUrl.searchParams.get('tour') : '';
 const tourApi = tour ? createTour(tour, sessionStorage) : null;
 const tourPath = path => {
@@ -122,7 +123,7 @@ const activeCategoryKeys=()=>activeTaxonomy().map(row=>row.key);
 let catalog = [];
 let catalogPending = route==='/' || route==='/shop';
 let catalogUnavailable = false;
-let initialProductRequest;
+let initialProductRequest, initialReviewsRequest;
 const currentPath = pageUrl.pathname + pageUrl.search;
 const withLang = path => path + '?lang=' + lang;
 const signin = (returnTo = currentPath) => '/signin-with-chatgpt?return_to=' + encodeURIComponent(returnTo);
@@ -642,6 +643,7 @@ async function loadCatalog() {
     if (value) search.set(key,value);
   }
   if (!tour && !deliveryDemo) search.set('view','cards');
+  if (route==='/' && !tour && !deliveryDemo) search.set('feed','home');
   catalog = await api('products'+(search.size?'?'+search:''));
 }
 
@@ -674,7 +676,7 @@ function home() {
     <h1>${t('Everything your little one needs, in one place.','كل ما يحتاجه صغيركِ في مكان واحد.')}</h1>
     <p>${me.checkoutPaused ? errorText('checkout_paused') : t('Find baby essentials from local shops, simply and with confidence.','اختاري مستلزمات طفلكِ من متاجر محلية، ببساطة واطمئنان.')}</p>
     <div class="actions">${button(t('Browse products','تصفّحي المنتجات'), '/shop', true)}</div></div>
-    <div class="hero-media"><img src="/assets/hero.webp" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
+    <div class="hero-media"><img src="/assets/hero.webp" srcset="${heroSources}" sizes="${heroSizes}" width="1400" height="933" alt="${t('A mother holding her smiling baby','أم تحمل طفلها المبتسم')}" fetchpriority="high"></div>
   </section>
   <section class="section home-section" id="baby-categories">
     <div class="heading-row"><div><h2>${t('Shop by need','تسوّقي حسب احتياجك')}</h2><p class="muted">${t('Find the right category quickly.','اختاري القسم للوصول مباشرة')}</p></div><a class="home-view-all" href="${withLang('/shop')}">${t('All categories','كل الأقسام')}</a></div>
@@ -2764,6 +2766,10 @@ function bindDeliveryControls(){
   };
 }
 
+function loadReviews(id) {
+  return api('products/'+encodeURIComponent(id)+'/reviews?page='+reviewPage).catch(()=>null);
+}
+
 async function render() {
   shell();
   let content;
@@ -2810,9 +2816,11 @@ async function render() {
     }
     if (currentProduct) {
       const [reviews, related] = await Promise.all([
-        !currentProduct.demo && !tour ? api('products/'+encodeURIComponent(id)+'/reviews?page='+reviewPage).catch(()=>null) : Promise.resolve(reviewData),
-        currentProduct.demo ? Promise.resolve(demoProducts) : api(tour || deliveryDemo ? 'products' : 'products?view=cards').catch(()=>[])
+        initialReviewsRequest ?? (!currentProduct.demo && !tour ? loadReviews(id) : Promise.resolve(reviewData)),
+        currentProduct.demo ? Promise.resolve(demoProducts) : api(tour || deliveryDemo ? 'products' :
+          'products?'+new URLSearchParams({view:'cards',feed:'related',exclude:id,prefer:currentProduct.category})).catch(()=>[])
       ]);
+      initialReviewsRequest=undefined;
       reviewData=reviews;
       const similar=related.filter(p=>p.id!==id).sort((a,b)=>Number(b.category===currentProduct.category)-Number(a.category===currentProduct.category)).slice(0,4);
       content = details(currentProduct)+productReviews(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
@@ -3588,7 +3596,9 @@ async function start() {
     : `<p class="notice">${t('Loading…','جارٍ التحميل…')}</p>`;
   if (!tour && !deliveryDemo && /^\/product\/[a-f0-9-]+$/i.test(route)) {
     // Product details are public. Start the read independently of account lookup.
-    initialProductRequest=api('products/'+encodeURIComponent(route.split('/')[2]))
+    const id=route.split('/')[2];
+    initialReviewsRequest=loadReviews(id);
+    initialProductRequest=api('products/'+encodeURIComponent(id))
       .then(product=>({product}),error=>({error}));
   }
   try {

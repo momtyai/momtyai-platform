@@ -1,3 +1,7 @@
+// Use identical selection rules in the initial HTML preload and the rendered image.
+export const heroSources='/assets/hero-480.webp 480w, /assets/hero-800.webp 800w, /assets/hero.webp 1400w';
+export const heroSizes='(max-width: 700px) calc(100vw - 28px), (max-width: 1348px) 50vw, 630px';
+
 // Seller and staff share one gallery rule; single shop branding images are separate.
 export const MIN_LISTING_PHOTOS = 2;
 export const MAX_LISTING_PHOTOS = 5;
