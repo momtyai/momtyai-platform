@@ -1,5 +1,6 @@
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { heroSources, heroSizes } from '../public/market.js';
 import { createHash } from 'node:crypto';
 import { join, relative, sep } from 'node:path';
 
@@ -49,6 +50,13 @@ const { default: app } = await import(server);
 for (const route of ['/', '/shop', '/seller/signup', '/admin', '/app.js', '/video-codec.js', '/event-services.js', '/seller-price-calculator.js', '/assets/hero.webp', '/assets/icon-64.png', '/assets/hero-480.webp', '/assets/hero-800.webp']) {
   const response = await app.fetch(new Request('https://build.test' + route), {});
   if (!response.ok) throw new Error(`Missing built route ${route} (${response.status})`);
+}
+
+// Vercel can bypass the Worker for the static homepage.
+const staticHome=await readFile('public/index.html','utf8');
+const preload=`imagesrcset="${heroSources}" imagesizes="${heroSizes}"`;
+if (!staticHome.includes(preload) || staticHome.indexOf(preload)<staticHome.indexOf('name="viewport"')) {
+  throw Error('Static homepage must preload the same responsive image after viewport setup');
 }
 
 // Ensure caching never freezes runtime flags or preloads the home image on other pages.

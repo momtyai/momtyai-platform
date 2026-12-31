@@ -1,6 +1,6 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { heroSources, heroSizes, MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
 import { joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate, customerTariff } from '../server/tariff.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
@@ -2555,13 +2555,15 @@ export default {
     }
     let content = request.method === 'HEAD' ? null : Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
     if (content && route==='/') {
-      const preload=pathname==='/' ? `<link rel="preload" as="image" imagesrcset="${heroSources}" imagesizes="${heroSizes}" fetchpriority="high">` : '';
       const meta=(publicDemos?'<meta name="momty-demos" content="true">':'')+
         (env.MOMTY_HOSTED_PILOT==='1'?'<meta name="momty-pilot" content="true">':'')+
         (eventServices?'<meta name="momty-event-services" content="true">':'');
-      // Responsive preload must follow the viewport declaration on mobile.
-      if (meta || preload) content = new TextDecoder().decode(content)
-        .replace('<head>','<head>\n  '+meta).replace('<!-- home-preload -->',preload);
+      // Vercel serves public/index.html directly at /. Other routes share that
+      // template through this Worker and should not fetch the home image.
+      if (meta || pathname!=='/') {
+        content = new TextDecoder().decode(content).replace('<head>','<head>\n  '+meta);
+        if (pathname!=='/') content=content.replace(/<link id="home-preload"[^>]*>/,'');
+      }
     }
     return new Response(content, {
       headers: {
