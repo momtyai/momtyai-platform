@@ -107,7 +107,7 @@ test('support shows only valid public contacts and matches staff readiness',asyn
   assert.deepEqual(await invalid('support'),[200,{email:null,whatsapp:null}]);
 });
 
-test('live checkout stays closed for both request and COD until Joud is integrated',async()=>{
+test('production checkout stays closed without explicitly published manual rates',async()=>{
   for (const mode of ['request','cod']) {
     const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:mode}});
     assert.equal((await request('me'))[1].checkoutPaused,true);
@@ -1480,8 +1480,9 @@ test('pending product edits invalidate approval, stock-only changes retain appro
   assert.equal((await read()).stock,3);
 });
 
-test('live paused checkout exposes read-only Joud delivery estimates, not booking or approval',async(t)=>{
-  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+test('paused checkout hides unconfirmed prices and internal references; isolated quotes retain routing',async(t)=>{
+  let runtime;
+  const request=await setup({captureEnv:env=>{runtime=env;},env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'request'}});
   const all=[];
   for(const account of [seller,other]) {
     const contact={...address,city:account===seller?'مشروع دمر':'مالكي'};
@@ -1500,14 +1501,21 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal((await request(path,'POST',undefined,{destination:{governorate:'Damascus',area:'Malki'},items:all}))[0],401);
   const productEstimate=(item,governorate='Damascus',area='مالكي',overrides={})=>request('products/'+item.id+'/delivery-estimate?'+new URLSearchParams({governorate,area,quantity:item.quantity,price:item.price,...overrides}));
   const productQuote=(await productEstimate(all[0]))[1];
-  assert.deepEqual(productQuote,{delivery:null,workbookRate:25000,currencyDenomination:null,reason:'currency_unit_unconfirmed',tariffStatus:'current',validThrough:'2026-12-30',checkoutAvailable:false});
-  assert.equal((await productEstimate(all[0],'Rif Dimashq','جرمانا'))[1].workbookRate,40000);
-  assert.equal((await productEstimate(all[0],'Rif Dimashq','التل'))[1].workbookRate,50000);
-  assert.deepEqual((await productEstimate(all[0],'Damascus','Unknown area'))[1].workbookRate,null);
+  assert.deepEqual(productQuote,{delivery:null,reason:'currency_unit_unconfirmed',tariffStatus:'current',checkoutAvailable:false});
+  assert.equal((await productEstimate(all[0],'Rif Dimashq','جرمانا'))[1].workbookRate,undefined);
+  assert.equal((await productEstimate(all[0],'Rif Dimashq','التل'))[1].workbookRate,undefined);
+  assert.deepEqual((await productEstimate(all[0],'Damascus','Unknown area'))[1].workbookRate,undefined);
   assert.equal((await productEstimate(all[0],'Damascus','مالكي',{price:1}))[0],409);
   assert.equal((await productEstimate(all[0],'Damascus','مالكي',{quantity:21}))[0],400);
   assert.equal((await productEstimate(all[0],'Damascus','مالكي',{variant:crypto.randomUUID()}))[0],409);
   assert.equal(Object.keys(productQuote).some(k=>['quoteId','sender_id','routes','seller_contact','total'].includes(k)),false);
+  const paused=(await estimate({governorate:'Damascus',area:'مالكي'}))[1];
+  assert.equal(paused.delivery,null);
+  assert.equal(paused.total,null);
+  assert.ok(paused.shipments.every(row=>row.delivery===null && row.reason==='currency_unit_unconfirmed'));
+  assert.doesNotMatch(JSON.stringify(paused),/DJ-Q|MOMTY-XLS|momty\.xls|validityCapSource/);
+  // Continue checking the isolated fixture's raw route calculations.
+  runtime.VERCEL_ENV='preview';
   const [code,quote]=await estimate({governorate:'Damascus',area:'مالكي'});
   assert.equal(code,200);
   assert.equal(quote.subtotal,3*product.price);
@@ -1515,7 +1523,7 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(quote.total,5000000+3*product.price);
   assert.deepEqual(quote.shipments.map(v=>v.delivery),[2500000,2500000]);
   assert.equal(quote.checkoutAvailable,false);
-  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.version,'MOMTY-XLS-2026-12-27-feb03fa13a89');
+  assert.deepEqual(Object.keys(quote.tariff).sort(),['expiresAt','status']);
   assert.equal((await estimate({governorate:'Rif Dimashq',area:'Jaramana'}))[1].delivery,8000000);
   assert.equal((await estimate({governorate:'Rif Dimashq',area:'التل'}))[1].delivery,10000000);
   assert.equal((await estimate({governorate:'Damascus',area:'زاهرة جديدة'}))[1].delivery,5000000);
@@ -1533,10 +1541,11 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.deepEqual(mixed.shipments.map(v=>v.delivery),[2500000,null]);
   assert.equal(mixed.shipments[1].reason,'origin_unconfirmed');
   const publicMixed=(await productEstimate(all[2]))[1];
-  assert.equal(publicMixed.workbookRate,null);assert.equal(publicMixed.reason,'origin_unconfirmed');
+  assert.equal(publicMixed.workbookRate,undefined);assert.equal(publicMixed.reason,'origin_unconfirmed');
 
   assert.equal((await estimate({governorate:'Damascus',area:'مالكي'},[{...all[0],price:1}]))[0],409);
-  assert.equal((await request('admin/readiness','GET',admin))[1].carrierApiValidation,'controlled_test_passed');
+  runtime.VERCEL_ENV='production';
+  assert.equal((await request('admin/readiness','GET',admin))[1].carrierApiValidation,'unverified');
   assert.equal((await request('admin/readiness','GET',admin))[1].liveDeliveryStatus,'pending');
   assert.equal((await request('admin/readiness','GET',admin))[1].liveCarrierVerified,false);
   assert.deepEqual(await request('checkout/quote','POST',buyer,{address:{...address,name:'Test buyer'},items:all}),[409,{error:'checkout_paused'}]);
@@ -1548,7 +1557,7 @@ test('live paused checkout exposes read-only Joud delivery estimates, not bookin
   assert.equal(expired.total,null);
   assert.ok(expired.shipments.every(v=>v.delivery===null&&v.reason==='expired'));
   const expiredProduct=(await productEstimate(all[0]))[1];
-  assert.equal(expiredProduct.delivery,null);assert.equal(expiredProduct.workbookRate,null);assert.equal(expiredProduct.reason,'expired');
+  assert.equal(expiredProduct.delivery,null);assert.equal(expiredProduct.workbookRate,undefined);assert.equal(expiredProduct.reason,'expired');
   assert.equal((await request('admin/products/'+all[1].id,'PATCH',admin,{state:'hidden'}))[0],200);
   assert.equal((await productEstimate(all[1]))[0],409);
 });
@@ -1693,7 +1702,7 @@ test('versioned Joud quote is identical for bag and confirmation, binding exact 
   assert.equal(exact.quoteId,quote.quoteId);
   assert.deepEqual(exact.shipments.map(s=>[s.seller,s.delivery]),quote.shipments.map(s=>[s.seller,s.delivery]));
   assert.equal(quote.delivery,5000000);assert.equal(exact.total,quote.total);
-  assert.equal(quote.tariff.reference,'DJ-Q-2026-002');assert.equal(quote.tariff.version,'MOMTY-XLS-2026-12-27-feb03fa13a89');assert.equal(quote.tariff.expiresAt,'2026-12-30T21:00:00.000Z');
+  assert.deepEqual(Object.keys(quote.tariff).sort(),['expiresAt','status']);assert.equal(quote.tariff.expiresAt,'2026-12-30T21:00:00.000Z');
   const override={...saved,governorate:'Rif Dimashq',city:'Jaramana'};
   const alternate=await estimate(override);
   const [,alternateQuote]=await review(override);
@@ -1947,4 +1956,155 @@ test('dynamic categories and Others requests: scoped notifications, duplicate/re
   const [,dashboard]=await request('seller/dashboard','GET',seller);assert.ok(dashboard.products.some(p=>p.id===listing.id));
   assert.equal((await request('admin/categories/'+key,'PATCH',admin,{action:'edit',name_en:'Restored',name_ar:'استعادة',department:'gear',sort_order:1,revision:record.revision+2}))[0],409);
   assert.equal((await request('admin/categories/'+newCat.key,'PATCH',buyer,{action:'archive',revision:1,confirmed:true}))[0],403);
+});
+
+test('placeholder copy cannot enter the approval queue; genuine bilingual listings still require review',async()=>{
+  const request=await setup();
+  await request('seller/register','POST',seller,{name:'Cotton shop'});
+  await approveSeller(request,seller);
+  for(const copy of [{name_en:'Test 123'},{name_ar:'١٢٣'},{description_ar:'............'},{name_en:'xxxx'},{name_ar:'jnkjnkjn',description_ar:'jdkqhedkh hdkqjhkdhqkd'}]){
+    assert.deepEqual(await request('seller/products','POST',seller,{...product,...copy}),[400,{error:'listing_placeholder'}]);
+  }
+  const [status,{id}]=await request('seller/products','POST',seller,product);
+  assert.equal(status,201);
+  assert.equal((await request('products/'+id))[0],404);
+  assert.equal((await request('admin/products/'+id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  assert.equal((await request('products/'+id))[0],200);
+});
+
+test('manual COD opens only published regions, reprices, and fulfils without a carrier API',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+  const path='admin/delivery-rates';
+  const save=async(damascus,rif=null)=>{
+    const [,config]=await request(path,'GET',admin);
+    config.zones.forEach((zone,i)=>{zone.price=i?rif:damascus;zone.enabled=zone.price!=null;});
+    return request(path,'PATCH',admin,{...config,confirmed:true});
+  };
+  const items=[];
+  for(const shop of [seller,other]){
+    await request('seller/register','POST',shop,{name:shop[0]+' shop'});
+    await approveSeller(request,shop);
+    const [,listing]=await request('seller/products','POST',shop,product);
+    await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+    items.push({id:listing.id,price:product.price,quantity:1});
+  }
+  const payload={items,address:{...address,name:'Local buyer',city:'Malki'}};
+  const quote=()=>request('checkout/quote','POST',buyer,payload);
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  assert.equal((await request(path,'PATCH',seller,{damascus:500,rif:null,confirmed:true}))[0],403);
+  assert.equal((await request(path,'PATCH',admin,{damascus:500,rif:null}))[0],400);
+  assert.equal((await save(500))[0],200);
+  assert.deepEqual((await request('me'))[1].activeRegions,['Damascus']);
+  assert.equal((await request('me','GET',buyer))[1].checkoutPaused,false);
+  assert.equal((await request('admin/readiness','GET',admin))[1].manualCOD,true);
+  assert.deepEqual(await request('checkout/quote','POST',buyer,{...payload,address:{...payload.address,governorate:'Rif Dimashq'}}),[409,{error:'delivery_quote_unavailable'}]);
+  const estimate=await request('checkout/delivery-estimate','POST',buyer,{items,destination:payload.address});
+  assert.equal(estimate[1].delivery,100000);
+  const productEstimate='products/'+items[0].id+'/delivery-estimate?'+new URLSearchParams({governorate:address.governorate,area:'Malki',quantity:1,price:items[0].price});
+  assert.equal((await request(productEstimate))[1].delivery,50000);
+  const [code,fees]=await quote();
+  assert.equal(code,200);
+  assert.equal(fees.delivery,100000);
+  assert.equal(fees.total,product.price*2+100000);
+  const order={...payload,mode:'cod',fees:fees.fees,delivery:fees.delivery,id:crypto.randomUUID()};
+  const submit=()=>request('orders','POST',buyer,order);
+  await save(600);
+  assert.deepEqual(await submit(),[409,{error:'quote_changed'}]);
+  await save(500);
+  assert.equal((await submit())[0],201);
+  assert.equal((await submit())[0],200);
+  await save(null);
+  assert.equal((await quote())[0],409);
+  for(const shop of [seller,other]){
+    const [,shipments]=await request('seller/shipments','GET',shop);
+    assert.equal(shipments.length,1);
+    const id=shipments[0].id;
+    for(const state of ['accepted','ready'])assert.equal((await request('seller/shipments/'+id,'PATCH',shop,{state}))[0],200);
+    for(const state of ['picked_up','out_for_delivery','delivered']){
+      assert.equal((await request('admin/shipments/'+id,'PATCH',admin,{state,note:'Local manual update',tracking:'LOCAL-123'}))[0],200);
+    }
+  }
+  assert.ok((await request('orders','GET',buyer))[1].every(item=>item.fulfillment==='delivered'));
+  await save(0);
+  assert.equal((await quote())[1].delivery,0);
+});
+
+test('admin can prepare zones without opening checkout',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'off'}});
+  const path='admin/delivery-rates';
+  const [,config]=await request(path,'GET',admin);
+  Object.assign(config.zones[0],{price:5000,enabled:true});
+  assert.equal((await request(path,'PATCH',admin,{...config,confirmed:true}))[0],200);
+  assert.equal((await request('me','GET',buyer))[1].checkoutPaused,true);
+});
+
+test('town pricing, overlap, stale edits and inactive governorates',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+  await request('seller/register','POST',seller,{name:'Local shop'});
+  await approveSeller(request,seller);
+  const [,listing]=await request('seller/products','POST',seller,product);
+  await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+  const items=[{id:listing.id,price:product.price,quantity:1}];
+  const quote=(city,governorate='Rif Dimashq')=>request('checkout/quote','POST',buyer,{items,address:{...address,name:'Local buyer',city,governorate}});
+  const path='admin/delivery-rates';
+  const [,config]=await request(path,'GET',admin);
+  const save=()=>request(path,'PATCH',admin,{...config,confirmed:true});
+  config.zones.forEach((z,i)=>Object.assign(z,{enabled:true,price:[5000,7000,9500][i]}));
+  config.zones.push({governorate:'Aleppo',areas:[],price:null,enabled:false});
+  assert.equal((await save())[0],200);
+  assert.equal((await save())[0],409);
+  config.revision++;
+  assert.deepEqual((await request('me'))[1].activeRegions,['Damascus','Rif Dimashq']);
+  assert.equal((await quote('جرمانا'))[1].delivery,700000);
+  assert.equal((await quote('Al Tall'))[1].delivery,950000);
+  assert.equal((await quote('Unknown'))[0],409);
+  assert.equal((await quote('Aleppo','Aleppo'))[0],409);
+  config.zones.push({governorate:'Rif Dimashq',ar:'جرمانا',en:'Jaramana',areas:[['جرمانا','Jaramana']],price:5,enabled:true});
+  assert.equal((await save())[0],409);
+  config.zones.pop();
+  Object.assign(config.zones[3],{enabled:true,price:12000});
+  assert.equal((await save())[0],200);
+  assert.equal((await quote('Aleppo','Aleppo'))[1].delivery,1200000);
+});
+
+test('Joud list loads inactive, reassignments persist and invalidate stale orders',async()=>{
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'}});
+  const path='admin/delivery-rates';
+  const read=async()=> (await request(path,'GET',admin))[1];
+  let config=await read();
+  const save=()=>request(path,'PATCH',admin,{...config,confirmed:true});
+  assert.deepEqual(config.zones.map(z=>[z.price,z.areas.length,z.enabled]),[[25000,48,false],[40000,12,false],[50000,19,false]]);
+  await request('seller/register','POST',seller,{name:'Local shop'});
+  await approveSeller(request,seller);
+  const [,listing]=await request('seller/products','POST',seller,product);
+  await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+  const payload={items:[{id:listing.id,price:product.price,quantity:1}],address:{...address,name:'Local buyer',governorate:'Rif Dimashq',city:'جرمانا'}};
+  const quote=()=>request('checkout/quote','POST',buyer,payload);
+  config.zones.forEach(z=>z.enabled=true);
+  assert.equal((await save())[0],200);
+  const [,fees]=await quote();
+  assert.equal(fees.delivery,4000000);
+  config=await read();
+  const [,near,far]=config.zones;
+  const [town]=near.areas.splice(near.areas.findIndex(a=>a[0]==='جرمانا'),1);
+  assert.equal((await save())[0],400);
+  far.areas.push(town);
+  near.areas.push(town);
+  assert.equal((await save())[0],409);
+  near.areas.pop();
+  assert.equal((await save())[0],200);
+  assert.equal((await read()).zones[2].areas.length,20);
+  assert.equal((await quote())[1].delivery,5000000);
+  const old={...payload,mode:'cod',fees:fees.fees,delivery:fees.delivery,id:crypto.randomUUID()};
+  assert.deepEqual(await request('orders','POST',buyer,old),[409,{error:'quote_changed'}]);
+  payload.address.city='Jaramana';
+  assert.equal((await quote())[1].delivery,5000000);
+  payload.address.governorate='Damascus';
+  assert.equal((await quote())[0],409);
+  payload.address.city='مالكي';
+  assert.equal((await quote())[1].delivery,2500000);
+  config=await read();
+  config.preset.forEach((z,i)=>Object.assign(config.zones[i],z));
+  assert.equal((await save())[0],200);
+  assert.equal((await read()).zones[1].areas.length,12);
 });

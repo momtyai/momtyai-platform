@@ -21,7 +21,8 @@ const DB=postgresDatabase(run=>pg.transaction(async tx=>{
     return {...result,rowCount:result.affectedRows};
   }});
 }));
-const rehearse=process.argv.includes('--rehearse');
+const joudRun=process.argv.includes('--joud-local');
+const rehearse=process.argv.includes('--rehearse')||joudRun;
 const deliveryDemo=process.argv.includes('--delivery-demo')||rehearse;
 const env={
   DB,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'1',MOMTY_ADMIN_EMAIL:'staff@momty.test',
@@ -61,7 +62,10 @@ async function publishPilotListings() {
   destinations['seller-a']='/seller';
   destinations['seller-b']='/seller';
   console.log('Seeded two fictional shops, two signed test agreements and '+listings.length+' approved products.');
-  if(rehearse){
+  if(joudRun){
+    const {run}=await import('./joud-local.mjs');
+    await run(env,call,listings);
+  } else if(rehearse){
     const result=await rehearsePilotJourney(call,listings,()=>crypto.randomUUID());
     console.log('PILOT REHEARSAL PASSED '+JSON.stringify(result));
   }

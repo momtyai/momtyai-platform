@@ -164,19 +164,19 @@ export function listingDraft(nameEn,nameAr,category,facts) {
   };
 }
 
-// Laith's owner-approved workbook, قائمة اسعار momty.xls, received 27 Dec 2026.
-// Exactly 79 Damascus-origin district rows; no workbook effective/expiry date.
-// Retain prior quotation DJ-Q-2026-002's conservative 30 Dec validity cap and
-// parcel conditions. Do not infer a new effective date, renewal or reverse route.
-export const joudTariff = {
-  reference:'DJ-Q-2026-002', issuedOn:'2026-12-25', validThrough:'2026-12-30',
-  version:'MOMTY-XLS-2026-12-27-feb03fa13a89', source:'قائمة اسعار momty.xls',
-  receivedOn:'2026-12-27', effectiveDateConfirmed:false, validityCapSource:'DJ-Q-2026-002',
-  // Joud has not yet labelled the workbook's old/new pound denomination.
-  currencyDenomination:null,
-  originGovernorate:'Damascus', maxBoxCm:[40,40], warehouseMonthlyUsd:150,
-  zones:[
-    {code:'MD-01', governorate:'Damascus', en:'Damascus', ar:'دمشق', rateSyp:25000, areas:[
+// Block obvious placeholders at submission and again at moderation.
+export function placeholderListing(item) {
+  if (!/[\p{Script=Arabic}]/u.test(String(item.name_ar??'')) &&
+      !/[\p{Script=Arabic}]/u.test(String(item.description_ar??''))) return true;
+  return ['name_en','name_ar','description_en','description_ar'].some(key=>{
+    const value=String(item[key]??'').trim().normalize('NFKC');
+    return !/\p{L}/u.test(value) || /^(?:test|demo|sample|placeholder|lorem ipsum|تجربة|اختبار|منتج تجريبي)[\s\d._-]*$/iu.test(value)
+      || /^(.)\1{3,}$/iu.test(value);
+  });
+}
+
+export const deliveryZones = [
+    {code:'MD-01', governorate:'Damascus', en:'Damascus', ar:'دمشق', areas:[
       ['قصور','Qusour'],['زبلطاني','Zablatani'],['قصاع','Qassaa'],['عباسيين','Abbasiyeen'],
       ['باب توما','Bab Touma'],['صناعة','Sinaa'],['تجارة','Tijara'],['عدوي','Adawi'],
       ['برزة','Barzeh'],['ميسات','Maysat'],['قابون','Qaboun'],['شارع بغداد','Baghdad Street'],
@@ -190,55 +190,29 @@ export const joudTariff = {
       ['مهاجرين','Muhajireen'],['مشروع دمر','Mashrou Dummar'],['دمر','Dummar'],['مخيم اليرموك','Yarmouk Camp'],
       ['زاهرة قديمة','Old Zahira'],['شارع خالد ابن الوليد','Khalid Ibn Al Walid Street'],['نهر عيشة','Nahr Aisheh'],['عرنوس','Arnous']
     ]},
-    {code:'MD-02', governorate:'Rif Dimashq', en:'Near Damascus countryside', ar:'ريف دمشق القريب', rateSyp:40000, areas:[
+    {code:'MD-02', governorate:'Rif Dimashq', en:'Near Damascus countryside', ar:'ريف دمشق القريب', areas:[
       ['قزاز','Qazzaz'],['جرمانا','Jaramana'],['ببيلا','Babbila'],['عين ترما','Ein Tarma'],
       ['زملكا','Zamalka'],['عربين','Arbin'],['قدسيا','Qudsaya'],['ضاحية قدسيا','Qudsaya Suburb'],
       ['مساكن الحرس','Masaken Al Haras'],['الهامة','Al Hamah'],['جديدة عرطوز','Jdeidet Artouz'],['معضمية','Moadamiyah']
     ]},
-    {code:'MD-03', governorate:'Rif Dimashq', en:'Far Damascus countryside', ar:'ريف دمشق البعيد', rateSyp:50000, areas:[
+    {code:'MD-03', governorate:'Rif Dimashq', en:'Far Damascus countryside', ar:'ريف دمشق البعيد', areas:[
       ['معربا','Maaraba'],['ضاحية الشام','Al Sham Suburb'],['صحنايا','Sahnaya'],['قرى الشام','Qura Al Sham'],
       ['ديماس','Dimas'],['صبورة','Saboura'],['حرستا','Harasta'],['التل','Al Tall'],
       ['الكسوة','Al Kiswah'],['يعفور','Yaafour'],['سيدة زينب','Sayyida Zaynab'],['كفر بطنا','Kafr Batna'],
       ['قطنا','Qatana'],['داريا','Darayya'],['مليحة','Mleiha'],['دوما','Douma'],
       ['النشابية','Al Nashabiyah'],['سبينة','Al Sabineh','السبينة'],['يلدا','Yalda']
     ]}
-  ]
-};
-
-export const joudTariffExpiresAt=()=>Date.parse(joudTariff.validThrough+'T00:00:00+03:00')+86400000;
-export function joudTariffState(at=Date.now()) {
-  // Do not backdate workbook rows before they were received.
-  const start=Date.parse(joudTariff.receivedOn+'T00:00:00+03:00');
-  const end=joudTariffExpiresAt();
-  return at<start ? 'not_started' : at>=end || !Number.isFinite(at) ? 'expired' : 'current';
-}
+  ];
 
 // Match a precise area name in the quoted governorate. No substring, prefix,
 // fuzzy matching, generic Rif or automatic reverse-route pricing.
-export function joudDestination(governorate,area) {
+export function deliveryDistrict(governorate,area) {
   if (typeof area!=='string' || !area.trim()) return null;
   const name=normalizeSearch(area).replace(/\s+/g,' ');
-  for (const zone of joudTariff.zones) {
+  for (const zone of deliveryZones) {
     if (zone.governorate!==governorate) continue;
     const found=zone.areas.find(labels=>labels.some(label=>normalizeSearch(label).replace(/\s+/g,' ')===name));
-    if (found) return {code:zone.code,rateSyp:zone.rateSyp,area:found[0]};
+    if (found) return {code:zone.code,area:found[0]};
   }
   return null;
-}
-
-export function joudOriginSupported(contact) {
-  if (!contact || contact.governorate!==joudTariff.originGovernorate || typeof contact.city!=='string' ||
-      typeof contact.address!=='string' || contact.address.trim().length<5) return false;
-  // A distinct free-text pickup address does not establish its governorate.
-  if (contact.pickup && normalizeSearch(contact.pickup)!==normalizeSearch(contact.address)) return false;
-  return ['damascus','دمشق'].includes(normalizeSearch(contact.city)) ||
-    joudDestination('Damascus',contact.city)!==null;
-}
-
-export function joudEstimate(contact, destination, at=Date.now()) {
-  const validity=joudTariffState(at);
-  if (validity!=='current') return {delivery:null,reason:validity};
-  if (!destination) return {delivery:null,reason:'destination_unconfirmed'};
-  if (!joudOriginSupported(contact)) return {delivery:null,reason:'origin_unconfirmed'};
-  return {delivery:destination.rateSyp*100,reason:null,zone:destination.code};
 }

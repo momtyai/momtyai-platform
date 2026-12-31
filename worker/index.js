@@ -1,6 +1,7 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
+import { joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate, customerTariff } from '../server/tariff.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
 const categoryDepartments = productDepartments.map(item=>item.key);
@@ -207,6 +208,7 @@ function requireListingFacts(facts, descriptions) {
 const pendingReview = "state='draft',review_state='pending',review_revision=review_revision+1,review_note=''";
 
 async function productFields(db,data) {
+  if (placeholderListing(data)) fail(400,'listing_placeholder');
   const photos = await listingPhotos(data.photos);
   if (!await isActiveCategory(db,data.category)) fail(400, 'invalid_fields');
   return [
@@ -324,7 +326,79 @@ function supportContact(env) {
 const remittedCash = 'COALESCE((SELECT SUM(r.amount) FROM carrier_remittances r WHERE r.shipment_id=sh.id),0)';
 const recordedPayouts = 'COALESCE((SELECT SUM(p.amount) FROM seller_payout_receipts p WHERE p.shipment_id=sh.id),0)';
 const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode<>'test'" : '';
-const checkoutPaused = env => env.VERCEL_ENV === 'production';
+// Explicit COD mode and a newly published manual price are both required.
+const manualCOD=env=>manualZoneAdmin(env)&&env.MOMTY_CHECKOUT_MODE==='cod';
+const manualZoneAdmin=env=>env.VERCEL_ENV==='production' &&
+  !env.MOMTY_DEMO_CARRIER && env.MOMTY_HOSTED_PILOT!=='1';
+const districtKey=value=>normalizeSearch(value).replace(/\s+/g,' ');
+function checkedZones(input){
+  if(!Array.isArray(input)||input.length<3||input.length>100)fail(400,'invalid_fields');
+  // Send only canonical bilingual labels to checkout, even after reassignment.
+  const remaining=new Map(deliveryZones.slice(1,3).flatMap(z=>z.areas.map(a=>[a[0],a])));
+  function takeTown(pair){
+    const town=remaining.get(pair?.[0]);
+    if(!town)fail(409,'zone_overlap');
+    remaining.delete(town[0]);
+    return town;
+  }
+  const covered=new Map();
+  const zones=input.map((entry,index)=>{
+    if(!entry||typeof entry.enabled!=='boolean')fail(400,'invalid_fields');
+    const builtin=deliveryZones[index];
+    const governorate=builtin?.governorate??entry.governorate;
+    const province=syria.find(([key])=>key===governorate);
+    if(!province)fail(400,'invalid_fields');
+    let areas=entry.areas;
+    if(builtin){
+      if(!Array.isArray(areas))fail(400,'invalid_fields');
+      if(index===0)areas=areas.length?builtin.areas:[]; // Preserve legacy city-wide rates.
+      else {
+        if(!areas.length)fail(400,'zone_empty');
+        areas=areas.map(takeTown);
+      }
+    }
+    if(!Array.isArray(areas)||areas.length>100)fail(400,'invalid_fields');
+    const names=covered.get(governorate)||new Set();
+    if(names.has('*')||(!areas.length&&names.size))fail(409,'zone_overlap');
+    if(!areas.length)names.add('*');
+    const districts=areas.map(pair=>{
+      if(!Array.isArray(pair)||pair.length<2||pair.length>3)fail(400,'invalid_fields');
+      const labels=pair.map(value=>text(value,2,80));
+      for(const key of new Set(labels.map(districtKey))){
+        if(!key||names.has(key))fail(409,'zone_overlap');
+        names.add(key);
+      }
+      return labels;
+    });
+    covered.set(governorate,names);
+    const price=entry.price===null?null:integer(entry.price,0,9999999);
+    if(entry.enabled&&price===null)fail(400,'zone_price_required');
+    return {governorate,ar:builtin?.ar??(areas.length?text(entry.ar,2,80):province[1]),
+      en:builtin?.en??(areas.length?text(entry.en,2,80):province[0]),areas:districts,price,enabled:entry.enabled};
+  });
+  if(remaining.size)fail(400,'invalid_fields');
+  return zones;
+}
+async function manualRates(db){
+  const row=await statement(db,'SELECT delivery_zones,zones_revision,manual_damascus_syp,manual_rif_syp FROM marketplace_settings WHERE id=1').first();
+  const preset=joudTariff.zones.map(z=>({price:z.rateSyp,areas:z.areas}));
+  const legacy=row.manual_damascus_syp!=null||row.manual_rif_syp!=null;
+  const zones=row.delivery_zones?JSON.parse(row.delivery_zones):preset.map((zone,i)=>{
+    if(!legacy)return {...zone,enabled:false};
+    const price=i===0?row.manual_damascus_syp:row.manual_rif_syp;
+    return {price,enabled:price!=null,areas:i?zone.areas:[]};
+  });
+  return {revision:row.zones_revision,zones:checkedZones(zones),preset};
+}
+function regionPrice(zones,governorate,city){
+  if(!syria.some(([key])=>key===governorate))fail(409,'outside_delivery_area');
+  const key=typeof city==='string'?districtKey(city):'';
+  const match=zones.find(z=>z.governorate===governorate&&z.enabled&&
+    (!z.areas.length||z.areas.some(labels=>labels.some(label=>districtKey(label)===key))));
+  return match?.price??null;
+}
+const checkoutPaused = env => env.VERCEL_ENV === 'production' && !(manualCOD(env)&&env.activeRegions?.length);
+const deliveryPricingAvailable=()=>joudTariffState()==='current' && joudTariff.currencyDenomination==='new-syp' && joudTariff.effectiveDateConfirmed===true;
 const shipmentTracking=env=>deliveryOperations(env)||checkoutPaused(env);
 
 // Flat rates belong only to explicitly isolated simulations, not live commerce.
@@ -380,7 +454,11 @@ async function orderQuote(db,env,data,capturePhoto=false) {
   let rate=0,joud=null;
   if (mode==='cod') {
     if (!address.name) fail(400,'invalid_fields');
-    if(legacyPilotRates(env)) {
+    if(manualCOD(env)){
+      const amount=regionPrice(env.manualPrices,address.governorate,address.city);
+      if(amount==null)fail(409,'delivery_quote_unavailable');
+      rate=amount*100;
+    } else if(legacyPilotRates(env)){
       const column=deliveryRateColumns.get(address.governorate);
       if (!column) fail(409,'outside_delivery_area');
       const saved=await statement(db,'SELECT '+column+' AS rate FROM marketplace_settings WHERE id=1').first();
@@ -440,26 +518,28 @@ async function deliveryEstimate(db,data) {
       typeof data.destination.area!=='string' || data.destination.area.length>100) fail(400,'invalid_fields');
   const destination=joudDestination(data.destination.governorate,data.destination.area);
   const {routes,destination:canonical,...result}=await sharedJoudQuote(db,await quoteProducts(db,data.items),destination);
-  return result;
+  return {...result,tariff:customerTariff(result.tariff)};
 }
 
 // Public product estimate: one currently visible purchasable listing only.
 // No session, street, phone, personal address, pickup proof, quote token or booking.
-async function productDeliveryEstimate(db,request,id) {
+async function productDeliveryEstimate(db,request,id,env) {
   if(!uuid.test(id))fail(400,'invalid_fields');
   const p=new URL(request.url).searchParams;
   const quantity=Number(p.get('quantity')),price=Number(p.get('price'));
   const variant=p.get('variant')||null;
+  if(manualCOD(env)){
+    await quoteProducts(db,[{id,variant,quantity,price}]);
+    const rate=regionPrice((await manualRates(db)).zones,p.get('governorate'),p.get('area')||p.get('city'));
+    return {delivery:rate==null?null:rate*100,reason:rate==null?'destination_unconfirmed':null};
+  }
   const quote=await deliveryEstimate(db,{items:[{id,variant,quantity,price}],
     destination:{governorate:p.get('governorate'),area:p.get('area')}});
   const hasRate=quote.delivery!==null;
-  const normalized=joudTariff.currencyDenomination==='new-syp';
+  const normalized=deliveryPricingAvailable();
   return {delivery:hasRate&&normalized?quote.delivery:null,
-    // The workbook number is a source reference only until the denomination is confirmed.
-    workbookRate:hasRate&&!normalized?quote.delivery/100:null,
-    currencyDenomination:joudTariff.currencyDenomination,
     reason:hasRate&&!normalized?'currency_unit_unconfirmed':quote.shipments[0].reason,
-    tariffStatus:quote.tariff.status,validThrough:quote.tariff.validThrough,checkoutAvailable:false};
+    tariffStatus:quote.tariff.status,checkoutAvailable:false};
 }
 
 function shipmentFees(items) {
@@ -531,6 +611,11 @@ async function placeOrder(db, env, user, data) {
         transactions.push(statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
           SELECT ?,?,id,'shipment_tariff','accepted',? FROM shipments WHERE id=?`,
           'shipment-tariff:'+shipmentId,user.email,JSON.stringify(accepted),shipmentId));
+      } else if(manualCOD(env)) {
+        // The required event below rolls the transaction back if the price changed.
+        transactions.push(statement(db,`INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery)
+          SELECT ?,?,?,?,? FROM marketplace_settings WHERE id=1 AND zones_revision=?`,
+          shipmentId,data.id,sellerId,subtotals.get(sellerId),delivery,env.zonesRevision));
       } else transactions.push(statement(db,'INSERT INTO shipments(id,order_id,seller_id,subtotal,delivery) VALUES(?,?,?,?,?)',
         shipmentId,data.id,sellerId,subtotals.get(sellerId),delivery));
       transactions.push(statement(db,`INSERT INTO shipment_events(id,shipment_id,status,revision,source,actor)
@@ -543,7 +628,7 @@ async function placeOrder(db, env, user, data) {
   } catch (error) {
     if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
     if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
-    if(quote.joud&&(error.code==='23503'||String(error).includes('FOREIGN KEY constraint failed')))fail(409,'quote_changed');
+    if((quote.joud||manualCOD(env))&&(error.code==='23503'||String(error).includes('FOREIGN KEY constraint failed')))fail(409,'quote_changed');
     throw error;
   }
   return json({id:data.id},201);
@@ -1466,6 +1551,12 @@ async function categoryRequestRoute(db,request,user,data){
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
+  if(manualCOD(env) && ['/api/me','/api/checkout/quote','/api/orders','/api/admin/readiness'].includes(path)){
+    const {zones,revision}=await manualRates(db);
+    const manualPrices=zones.filter(z=>z.enabled);
+    const activeRegions=[...new Set(manualPrices.map(z=>z.governorate))];
+    env={...env,activeRegions,manualPrices,zonesRevision:revision};
+  }
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
@@ -1474,7 +1565,7 @@ async function api(request, env, path) {
     return json({ status: 'ok', database: 'connected', schema: 'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
   }
   const estimateProduct=path.match(/^\/api\/products\/([a-f0-9-]+)\/delivery-estimate$/i)?.[1];
-  if(estimateProduct&&method==='GET')return json(await productDeliveryEstimate(db,request,estimateProduct));
+  if(estimateProduct&&method==='GET')return json(await productDeliveryEstimate(db,request,estimateProduct,env));
   const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
   if (reviewProduct && method === 'GET') {
     const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)}`,reviewProduct).first();
@@ -1540,7 +1631,7 @@ async function api(request, env, path) {
   }
   if (method==='GET' && path==='/api/support') return json(supportContact(env));
   const user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
-  if (method === 'GET' && path === '/api/me' && !user) return json(checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
+  if (method === 'GET' && path === '/api/me' && !user) return json(manualCOD(env)?{signedIn:false,manualCOD:true,activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),cashOnDelivery:true}:checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
   const returnItem=path.match(/^\/api\/order-items\/([a-f0-9-]+)\/return-transport$/i)?.[1];
   if (method==='GET' && returnItem && uuid.test(returnItem)) return returnTransportTimeline(db,user,returnItem);
@@ -1653,13 +1744,13 @@ async function api(request, env, path) {
         (SELECT COUNT(DISTINCT p.seller_id) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_sellers,
         (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
         (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
-      const rates={damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
-      return json({counts,rates,support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
+      const rates=manualCOD(env)?env.manualPrices:{damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
+      return json({counts,rates,manualCOD:manualCOD(env),support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
         checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false,
-        carrierApiValidation:env.MOMTY_DEMO_CARRIER?'simulation':'controlled_test_passed',
-        liveDeliveryStatus:'pending',joudTariff:{reference:joudTariff.reference,version:joudTariff.version,source:joudTariff.source,receivedOn:joudTariff.receivedOn,effectiveDateConfirmed:joudTariff.effectiveDateConfirmed,validThrough:joudTariff.validThrough,status:joudTariffState()}});
+        carrierApiValidation:env.MOMTY_DEMO_CARRIER?'simulation':'unverified',
+        liveDeliveryStatus:'pending',joudTariff:{pricingConfirmed:deliveryPricingAvailable(),reference:joudTariff.reference,version:joudTariff.version,source:joudTariff.source,receivedOn:joudTariff.receivedOn,effectiveDateConfirmed:joudTariff.effectiveDateConfirmed,validThrough:joudTariff.validThrough,status:joudTariffState()}});
     }
     if (path==='/api/admin/finance/ledger' && method==='GET') return settlementLedger(db,env,request);
     if (path==='/api/admin/finance' && method==='GET') {
@@ -1676,13 +1767,23 @@ async function api(request, env, path) {
         currentCommissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         deliveryRates:{damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null}});
     }
-    if (deliveryOperations(env) && path==='/api/admin/delivery-rates') {
+    if ((manualZoneAdmin(env)||deliveryOperations(env)) && path==='/api/admin/delivery-rates') {
       if (method==='GET') {
+        if(manualZoneAdmin(env))return json(await manualRates(db));
         const rates=await statement(db,'SELECT delivery_damascus_syp AS damascus,delivery_rif_dimashq_syp AS rif FROM marketplace_settings WHERE id=1').first();
         return json(rates);
       }
       if (method==='PATCH') {
         const rate=value=>value===null?null:integer(value,0,9999999);
+        if(manualZoneAdmin(env)){
+          if(data.confirmed!==true)fail(400,'invalid_fields');
+          const zones=checkedZones(data.zones);
+          const revision=integer(data.revision,0,Number.MAX_SAFE_INTEGER);
+          const result=await statement(db,`UPDATE marketplace_settings SET delivery_zones=?,zones_revision=zones_revision+1
+            WHERE id=1 AND zones_revision=?`,JSON.stringify(zones),revision).run();
+          if(!result.meta.changes)fail(409,'zones_changed');
+          return json({ok:true});
+        }
         await statement(db,'UPDATE marketplace_settings SET delivery_damascus_syp=?,delivery_rif_dimashq_syp=? WHERE id=1',
           rate(data.damascus),rate(data.rif)).run();
         return json({ok:true});
@@ -1923,8 +2024,9 @@ async function api(request, env, path) {
       const args = data.state === 'reject' ? [text(data.note,3,500),user.email,id] : [user.email,id];
       if (['approve','reject'].includes(data.state)) args.push(integer(data.revision,1,Number.MAX_SAFE_INTEGER));
       if (data.state === 'approve') {
-        const submission = await statement(db,"SELECT category,facts,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
+        const submission = await statement(db,"SELECT category,facts,name_en,name_ar,price,description_en,description_ar FROM products WHERE id=? AND review_state='pending' AND review_revision=?",id,data.revision).first();
         if (!submission) fail(409,'listing_changed');
+        if (placeholderListing(submission) || submission.price<=0) fail(409,'listing_placeholder');
         if (!await isActiveCategory(db,submission.category)) fail(409,'listing_category_retired');
         await listingPhotos(savedPhotos(submission.facts));
         requireListingFacts(submission.facts,submission.description_en+' '+submission.description_ar);
@@ -1936,10 +2038,29 @@ async function api(request, env, path) {
     fail(404, 'not_found');
   }
 
-  if (method === 'POST' && path === '/api/checkout/delivery-estimate') return json(await deliveryEstimate(db,data));
+  if (method === 'POST' && path === '/api/checkout/delivery-estimate') {
+    if(manualCOD(env)){
+      const dest=data.destination;
+      const rate=regionPrice((await manualRates(db)).zones,dest?.governorate,dest?.area||dest?.city);
+      if(rate==null)fail(409,'delivery_quote_unavailable');
+      const items=await quoteProducts(db,data.items);
+      const vendors=new Map(items.map(({product})=>[product.seller_id,{seller:product.seller,delivery:rate*100}]));
+      const subtotal=items.reduce((total,item)=>total+item.quantity*item.price,0);
+      const delivery=vendors.size*rate*100;
+      return json({subtotal,delivery,total:subtotal+delivery,currency:'SYP',shipments:[...vendors.values()]});
+    }
+    const estimate=await deliveryEstimate(db,data);
+    if(env.VERCEL_ENV==='production' && !deliveryPricingAvailable()){
+      // Never present an unconfirmed currency unit as a customer price.
+      return json({...estimate,delivery:null,total:null,verified:false,quoteId:null,
+        shipments:estimate.shipments.map(row=>row.delivery===null?row:
+          {...row,delivery:null,verified:false,reason:'currency_unit_unconfirmed'})});
+    }
+    return json(estimate);
+  }
   if (method === 'POST' && path === '/api/checkout/quote') {
     const {mode,subtotal,delivery,total,shipments,fees,joud} = await orderQuote(db,env,data);
-    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees,...(joud?{quoteId:joud.quoteId,tariff:joud.tariff}: {})});
+    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees,...(joud?{quoteId:joud.quoteId,tariff:customerTariff(joud.tariff)}: {})});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerShipment=shipmentTracking(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);
@@ -2047,7 +2168,7 @@ async function api(request, env, path) {
   if (method === 'GET' && path === '/api/me') {
     if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,pickup_active:link.pickup_active,dispatch_enabled:false};}
     return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
-    checkoutPaused:checkoutPaused(env),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
+    manualZoneAdmin:Boolean(user.admin&&manualZoneAdmin(env)),manualCOD:manualCOD(env),activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),deliveryPricingAvailable:deliveryPricingAvailable(),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
   }
   if (method === 'POST' && path === '/api/seller/register') {
     const name = text(data.name, 2, 100);

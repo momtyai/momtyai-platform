@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {joudTariff,joudTariffState,joudDestination,joudOriginSupported,joudEstimate} from '../public/market.js';
+import {joudTariff,joudTariffState,joudDestination,joudOriginSupported,joudEstimate} from '../server/tariff.js';
 
 const at=Date.parse('2026-12-27T14:00:00Z');
 const dummar={governorate:'Damascus',city:'مشروع دمر',address:'Example fixture address'};

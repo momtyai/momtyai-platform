@@ -44,3 +44,20 @@ New listings and checkout use SYP. Existing TRY listings keep their original cur
 - `server/joud.js` provides the server-side JSON-RPC requests for shipment creation and lookup. Enable COD on a supported deployment through `MOMTY_CHECKOUT_MODE=cod` only after applying the migrations and confirming carrier coverage and the pricing unit. Live carrier dispatch and status updates require confirmed credentials, response payloads, area mapping and the meaning of `cost` and payment flags.
 - Configure the native sign-in secrets above and register `https://<your-vercel-host>/api/auth/google/callback` on the Google OAuth client. Vercel uses Momty's native authentication because it has no Sites identity headers.
 - The intended test release gate is one multi-seller order with confirmed delivery, return, and settlement math. No provider is authorized to move money in the sandbox.
+
+
+### Manual cash on delivery
+
+Apply the database migrations before enabling the new checkout. Production defaults to paused.
+Administrators can prepare **Delivery rates** before enabling checkout. Set the SYP fee
+per shop and enable each covered zone. Zero means free delivery. New configurations start disabled with the 79 Damascus-origin
+rows from the 27 Dec Joud workbook. Confirm denomination and validity before enabling.
+Existing rates stay intact. The Joud preset restores the three rates and town assignments
+only after Save. It does not change switches, custom areas or the carrier API tariff. Add a governorate or individual towns initially disabled.
+With `MOMTY_CHECKOUT_MODE=cod`, only enabled zones accept orders. Disabling a zone
+preserves existing fulfilment.
+Set `MOMTY_SUPPORT_EMAIL` or `MOMTY_SUPPORT_WHATSAPP` for the public help link.
+
+The seller accepts and prepares each shipment. Staff arrange delivery with the selected
+carrier, enter tracking and record updates in **Shipments**. Delivery and confirmation of
+cash collection are separate actions. This mode sends no automated carrier bookings.
