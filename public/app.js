@@ -140,6 +140,8 @@ function errorText(code) {
     invalid_schedule:['Check opening hours, days off, deadlines and holiday dates.','تحقق من الدوام والعطل والمُهل والتواريخ.'],
     return_transport_changed:['The return changed. Refresh its timeline before saving another update.','تغيّرت حالة المرتجع. حدّث سجلّه قبل حفظ تحديث آخر.'],
     return_reason_required:['Choose who is responsible for the return before approval.','حدّد سبب الإرجاع قبل الموافقة.'],
+    basket_minimum:['Check the minimum for each shop before ordering.','راجعي المبلغ المتبقي لكل متجر قبل الطلب.'],
+    basket_rule_changed:['The shop minimum changed. Review the new setting.','تغيّر الحد الأدنى للمتجر. راجع الإعداد الجديد.'],
     checkout_paused:['Ordering is paused. Save items for later.','الطلبات متوقفة مؤقتًا. يمكنك حفظ المنتجات لوقت لاحق.'],
     tour_only: ['This action is not simulated in the walkthrough. No live data was submitted.','هذه العملية غير متاحة في الجولة. لم تُرسل بيانات حقيقية.'],
     invalid_credentials:['Incorrect email or password.','البريد الإلكتروني أو كلمة المرور غير صحيحة.'],
@@ -1333,6 +1335,81 @@ function deliveryEstimatePanel() {
 
 }
 
+function minimumMeter(subtotal,minimumSyp) {
+  const target=minimumSyp*100;
+  const remaining=Math.max(0,target-subtotal);
+  return `<div class="minimum-meter ${remaining?'':'met'}">
+    <div><bdi>${money(subtotal)}</bdi><span>${t('Minimum','الحد الأدنى')} <bdi>${money(target)}</bdi></span></div>
+    <progress value="${Math.min(subtotal,target)}" max="${target}" aria-label="${t('Shop minimum','الحد الأدنى للمتجر')}"></progress>
+    <strong>${remaining?t('Add '+money(remaining)+' more from this shop','باقي '+money(remaining)+' من هالمتجر'):t('Minimum reached','اكتمل الحد الأدنى')}</strong>
+  </div>`;
+}
+
+function basketSettings({minimumSyp,revision}) {
+  return panel(t('Smart basket','السلة الذكية'),`
+    <div class="minimum-status"><span>${t('Current minimum per shop','الحد الحالي لكل متجر')}</span>
+    <strong>${minimumSyp?money(minimumSyp*100):t('Off','غير مفعّل')}</strong></div>
+    <p>${t('Each shop must reach the minimum separately after discounts. Delivery fees do not count. This setting never opens checkout.','يُحسب الحد لكل متجر على حدة بعد الخصومات، من دون أجرة التوصيل. حفظ الإعداد لا يفتح الطلبات المتوقفة.')}</p>
+    <form data-form="basket-rule" data-revision="${revision}">
+      <label class="field">${t('Minimum per shop (whole SYP)','الحد الأدنى لكل متجر بالليرة السورية')}
+        <input name="minimumSyp" type="number" inputmode="numeric" required min="0" max="1000000000" step="1" value="${minimumSyp}">
+      </label>
+      <small>${t('Enter 0 to turn off the minimum.','أدخل صفر لإلغاء الحد الأدنى.')}</small>
+      <section class="minimum-preview">
+        <h3>${t('Buyer preview','معاينة للمشتري')}</h3>
+        <label class="field">${t('Try a shop subtotal (SYP, not saved)','جرّب مجموع منتجات متجر بالليرة (لا يُحفظ)')}
+          <input data-trial type="number" inputmode="numeric" min="0" max="4000000000" value="0" step="1">
+        </label>
+        <div data-meter aria-live="polite"></div>
+      </section>
+      <label class="minimum-confirm"><input type="checkbox" name="confirmed" required>
+        ${t('Apply this rule to all shops on new orders, including existing bags.','تطبيق هذا الإعداد على كل المتاجر عند الطلب، بما فيها السلات الحالية.')}</label>
+      <button type="submit" class="btn primary">${t('Save minimum','حفظ الحد الأدنى')}</button>
+    </form>`);
+}
+
+function bindBasketSettings(form) {
+  const amount=form.elements.minimumSyp;
+  const trial=form.querySelector('[data-trial]');
+  const preview=()=>{
+    const minimum=amount.valueAsNumber;
+    form.querySelector('[data-meter]').innerHTML=!amount.validity.valid||!trial.validity.valid?'':minimum
+      ? minimumMeter((trial.valueAsNumber||0)*100,minimum)
+      : t('No minimum required.','لا يوجد حد أدنى للطلب.');
+  };
+  form.addEventListener('input',event=>{
+    if(event.target===amount)form.elements.confirmed.checked=false;
+    preview();
+  });
+  preview();
+}
+
+// Refresh only the meter, leaving the buyer's address and focus untouched.
+async function showBasketProgress(container) {
+  const items=bagPayload();
+  try {
+    const result=await api('basket/progress','POST',{items});
+    if(!container.isConnected || JSON.stringify(items)!==JSON.stringify(bagPayload()))return;
+    const {minimumSyp,shops}=result;
+    if(!minimumSyp)return;
+    container.innerHTML=`<section class="panel minimum-progress">
+      <h2>${t('Minimum per shop','الحد الأدنى لكل متجر')}</h2>
+      <small>${t('After discounts, excluding delivery.','بعد الخصومات، من دون أجرة التوصيل.')}</small>
+      ${shops.map(shop=>`<div class="minimum-shop"><bdi>${html(shop.seller)}</bdi>
+        <div>${shop.lines.map(i=>localized(bag[i])).join(' · ')}</div>
+        ${minimumMeter(shop.subtotal,minimumSyp)}</div>`).join('')}
+      ${shops.some(shop=>shop.remaining)?button(t('Continue shopping','تابعي التسوّق'),'/shop'):''}
+    </section>`;
+  } catch(error) {
+    if(!container.isConnected)return;
+    const changed=error.message==='product_unavailable';
+    container.innerHTML='<p class="notice">'+(changed?errorText(error.message):t('Could not check the shop minimum.','تعذّر التحقق من الحد الأدنى للمتجر.'))+'</p>';
+    const refresh=main.querySelector('#refresh-bag');
+    if(changed&&refresh)refresh.hidden=false;
+    else container.insertAdjacentHTML('beforeend',button(t('Retry','إعادة المحاولة'),currentPath));
+  }
+}
+
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div class="order-line">
@@ -1371,7 +1448,7 @@ function bagPage() {
     <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
-    bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:'<div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
+    bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:'<div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
 }
 
 function optionName(label,attributes){
@@ -1751,7 +1828,7 @@ function workArea(base,labels,selected,content,shop=''){
     [t('Operations','العمليات'),['shipments','orders','delivery','finance']],
     [t('Momty Shop','متجر مومتي'),['own-listings','own-new','own-inventory','own-orders','own-finance']],
     [t('Marketplace','المتاجر والمنتجات'),['sellers','products','categories','event-services','campaigns']],
-    [t('Settings','الإعدادات'),['agreements','commission','schedule','delivery-accounts','audit']]
+    [t('Settings','الإعدادات'),['basket','agreements','commission','schedule','delivery-accounts','audit']]
   ]:[
     [t('Sales','المبيعات'),['orders','finance','campaigns']],
     [t('Catalog','الكتالوج'),['listings','new','inventory','category-requests','event-services']],
@@ -2249,7 +2326,7 @@ function settlementNote() {
 }
 
 function auditRow(item) {
-  const kinds={seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
+  const kinds={basket_minimum:['Shop minimum','الحد الأدنى للمتجر'],seller:['Shop application','طلب متجر'],product:['Product','منتج'],order:['Order','طلب'],
     cancellation_support:['Cancellation request','طلب إلغاء'],cod_return:['Return decision','قرار الإرجاع'],
     cod_return_received:['Return received','استلام المرتجع'],cod_return_transport:['Return shipment','شحنة المرتجع'],seller_schedule:['Seller deadlines','مهل البائع'],seller_delivery_account:['Delivery account decision','قرار حساب التوصيل'],seller_delivery_profile:['Delivery profile','ملف التوصيل'],seller_delivery_pickup_activation:['Joud pickup acceptance evidence','دليل قبول عنوان الاستلام لدى جود'],shipment_collection:['COD evidence','دليل التحصيل']};
   const decisions={...states,activated:['Activated','تم التفعيل'],pickup_change_of_mind:['Buyer pays return fee','أجرة الإرجاع على المشتري'],
@@ -2257,6 +2334,7 @@ function auditRow(item) {
     pickup_seller_paid_change_of_mind:['Change of mind · seller pays return fee','تغيير الرأي · أجرة الإرجاع على البائع']};
   const kind=Object.hasOwn(kinds,item.kind)?t(...kinds[item.kind]):html(item.kind);
   let decision=Object.hasOwn(decisions,item.decision)?t(...decisions[item.decision]):html(item.decision);
+  if(item.kind==='basket_minimum')decision=Number(item.note)?money(Number(item.note)*100):t('Off','غير مفعّل');
   if(item.kind==='seller_delivery_account') decision=deliveryAccountLabel(item.decision);
   if(item.kind==='shipment_collection') decision=t('Confirmed','تم التأكيد');
   if(item.kind==='seller_delivery_profile') decision=t('Changed · verify again','تغيّر · أعد التحقق');
@@ -2265,7 +2343,7 @@ function auditRow(item) {
   if(item.kind==='cancellation_support') decision=t('Requested','تم الطلب');
   const name=t(item.name_en,item.name_ar)||item.name_ar||item.name_en;
   const label=[item.shop_name,name,item.order_id?'#'+item.order_id.slice(0,8):''].filter(Boolean).map(html).join(' · ');
-  const note=item.kind==='seller_schedule'?'':html(item.note||'');
+  const note=['seller_schedule','basket_minimum'].includes(item.kind)?'':html(item.note||'');
   return '<li><div><strong>'+kind+' · '+decision+'</strong><small dir="auto">'+label+'</small><small>'+html(item.actor)+' · '+html(orderDate(item.created_at))+'</small>'+
     (note?'<p dir="auto">'+note+'</p>':'')+'<details><summary>'+t('Reference','المرجع')+'</summary><small dir="ltr">'+html(item.order_id||item.target)+'</small>'+
     (item.order_id?'<small dir="ltr">'+html(item.target)+'</small>':'')+'</details></div></li>';
@@ -2401,7 +2479,7 @@ async function adminPage() {
     ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{'event-services':t('Event service review','مراجعة خدمات المناسبات')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
-    ...(!tour&&!deliveryDemo?{campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
+    ...(!tour&&!deliveryDemo?{basket:t('Smart basket','السلة الذكية'),campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
     agreements:t('E-signatures','التوقيعات الإلكترونية'),commission:t('Commission','العمولة'),audit:t('Audit history','سجل القرارات')};
   const requested = pageUrl.searchParams.get('tab');
   const selected = Object.hasOwn(labels,requested) ? requested : labels.shipments?'shipments':'orders';
@@ -2415,6 +2493,7 @@ async function adminPage() {
       <button class="btn primary">${t('Create shop','إنشاء المتجر')}</button></form>`);
     return workArea('/admin',labels,selected,body);
   }
+  if(selected==='basket')return workArea('/admin',labels,selected,basketSettings(await api('admin/basket')));
   if (selected==='event-services') {
     const {adminEventServices}=await import('./event-services.js');
     const services=await api('admin/event-services');
@@ -2847,6 +2926,10 @@ async function render() {
   const surface=main.querySelector('.workspace-content')||main;
   surface.insertAdjacentHTML('afterbegin',backLink());
   bindDeliveryControls();
+  const settingsForm=main.querySelector('[data-form="basket-rule"]');
+  if(settingsForm)bindBasketSettings(settingsForm);
+  const progress=main.querySelector('[data-basket-progress]');
+  if(progress&&!tour&&!deliveryDemo)void showBasketProgress(progress);
   const menu=main.querySelector('.work-menu');
   if(menu){
     menu.onclick=()=>menu.setAttribute('aria-expanded',String(menu.getAttribute('aria-expanded')!=='true'));
@@ -2935,6 +3018,17 @@ async function update(control, task) {
     if (feedback && ['photo_invalid','listing_photo_count','three_photos_required'].includes(error.message)) {
       feedback.textContent=errorText(error.message);
       feedback.focus();
+    }
+    if(error.message==='basket_rule_changed'||error.message==='basket_minimum'){
+      if(route==='/bag'){
+        showCheckoutAddress();
+        const progress=main.querySelector('[data-basket-progress]');
+        if(progress){
+          progress.replaceChildren();
+          await showBasketProgress(progress);
+          progress.scrollIntoView({block:'center'});
+        }
+      }else if(route==='/admin')await render();
     }
     if(error.message==='checkout_paused' && route==='/bag'){
       checkoutQuote=null;
@@ -3330,6 +3424,9 @@ main.addEventListener('submit', event => {
         await api('admin/shipments/'+form.dataset.id,'PATCH',{
           state:fields.state==='cancellation_dismissed'?'dismiss_cancellation':fields.state,note:fields.note,tracking:fields.tracking
         });
+        break;
+      case 'basket-rule':
+        await api('admin/basket','PATCH',{revision:Number(form.dataset.revision),minimumSyp:Number(fields.minimumSyp),confirmed:fields.confirmed==='on'});
         break;
       case 'commission':
         await api('admin/commission','PATCH',{bps:Math.round(Number(fields.rate)*100)});

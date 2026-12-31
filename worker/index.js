@@ -514,6 +514,60 @@ async function sharedJoudQuote(db,items,destination,at=Date.now()) {
     tariff,quoteId:snapshot,verified,checkoutAvailable:false,routes:vendors,destination};
 }
 
+// Like seller schedules, each change is an immutable staff decision. Fixed-width
+// revision keys make concurrent saves conflict even within the same second.
+const latestBasketRule="SELECT id FROM marketplace_audit WHERE kind='basket_minimum' AND target='marketplace' ORDER BY id DESC LIMIT 1";
+const basketRevisionKey=revision=>'basket-minimum:'+String(revision).padStart(10,'0');
+
+async function basketRule(db) {
+  const row=await statement(db,`SELECT id,note FROM marketplace_audit WHERE id=(${latestBasketRule})`).first();
+  if(!row)return {revision:0,minimumSyp:0};
+  const revision=Number(row.id.split(':')[1]);
+  const minimumSyp=Number(row.note);
+  if(!Number.isSafeInteger(revision)||!Number.isSafeInteger(minimumSyp)||minimumSyp<0)fail(503,'service_unavailable');
+  return {revision,minimumSyp};
+}
+
+async function manageBasketRule(db,method,user,data) {
+  const rule=await basketRule(db);
+  if(method==='GET')return json(rule);
+  if(method!=='PATCH')fail(405,'method_not_allowed');
+  const minimumSyp=integer(data.minimumSyp,0,1000000000);
+  if(data.confirmed!==true)fail(400,'invalid_fields');
+  if(integer(data.revision,0,9999999998)!==rule.revision)fail(409,'basket_rule_changed');
+  if(minimumSyp===rule.minimumSyp)return json(rule);
+  const revision=rule.revision+1;
+  const result=await statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+    VALUES(?,?,'marketplace','basket_minimum',?,?) ON CONFLICT(id) DO NOTHING`,
+    basketRevisionKey(revision),user.email,minimumSyp?'activated':'disabled',String(minimumSyp)).run();
+  if(!result.meta.changes)fail(409,'basket_rule_changed');
+  return json({revision,minimumSyp});
+}
+
+function basketProgress(products,minimumSyp) {
+  const shops=new Map();
+  for(const [index,{product,price,quantity}] of products.entries()) {
+    if(!shops.has(product.seller_id))shops.set(product.seller_id,{seller:product.seller,lines:[],subtotal:0});
+    const group=shops.get(product.seller_id);
+    group.lines.push(index);
+    group.subtotal+=price*quantity;
+  }
+  return [...shops.values()].map(group=>({...group,remaining:Math.max(0,minimumSyp*100-group.subtotal)}));
+}
+
+async function previewBasket(db,request) {
+  if(request.headers.get('origin')!==new URL(request.url).origin)fail(403,'forbidden');
+  if(!request.headers.get('content-type')?.startsWith('application/json'))fail(415,'invalid_fields');
+  const body=await request.text();
+  if(body.length>8192)fail(413,'invalid_fields');
+  let data;
+  try { data=JSON.parse(body); } catch { fail(400,'invalid_fields'); }
+  const {minimumSyp}=await basketRule(db);
+  if(!minimumSyp)return json({minimumSyp:0,shops:[]});
+  const products=await quoteProducts(db,data?.items);
+  return json({minimumSyp,shops:basketProgress(products,minimumSyp)});
+}
+
 async function orderQuote(db,env,data,capturePhoto=false) {
   if (checkoutPaused(env)) fail(409,'checkout_paused');
   const mode = ['test','cod'].includes(env.MOMTY_CHECKOUT_MODE) ? env.MOMTY_CHECKOUT_MODE : 'request';
@@ -521,6 +575,8 @@ async function orderQuote(db,env,data,capturePhoto=false) {
   if (mode==='test' && env.MOMTY_PILOT_GOVERNORATE && address.governorate!==env.MOMTY_PILOT_GOVERNORATE) fail(409,'outside_delivery_area');
   const vendors = new Map(), items = [];
   const products=await quoteProducts(db,data.items,capturePhoto);
+  const rule=await basketRule(db);
+  if(rule.minimumSyp && basketProgress(products,rule.minimumSyp).some(shop=>shop.remaining>0))fail(409,'basket_minimum');
   let rate=0,joud=null;
   if (mode==='cod') {
     if (!address.name) fail(400,'invalid_fields');
@@ -552,7 +608,7 @@ async function orderQuote(db,env,data,capturePhoto=false) {
     items.push({product,id,variant,quantity,price,deliveryFee});
   }
   const fees=mode==='cod'?shipmentFees([...vendors].map(([seller_id,shipment])=>({seller_id,delivery_fee:shipment.delivery}))):undefined;
-  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees,joud};
+  return {mode,subtotal,delivery,total:subtotal+delivery,items,address,shipments:[...vendors.values()],fees,joud,basketRevision:rule.revision};
 }
 
 async function quoteProducts(db,requested,capturePhoto=false) {
@@ -564,19 +620,26 @@ async function quoteProducts(db,requested,capturePhoto=false) {
     if (seen.has(key)) fail(400,'invalid_fields');
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
-    const product=await statement(db,`SELECT p.seller_id,p.name_en,p.name_ar,p.photo,p.currency,s.name AS seller,s.seller_contact,
+    items.push({id:item.id,variant:item.variant||null,quantity,price});
+  }
+  // One catalog snapshot for every shop, in the same order as the buyer's lines.
+  const lines=items.map((_,i)=>`SELECT ${i} AS line_no,CAST(? AS TEXT) AS product_id,CAST(? AS TEXT) AS variant_id`).join(' UNION ALL ');
+  const products=await rows(db,`SELECT l.line_no,p.seller_id,p.currency,s.name AS seller,s.seller_contact,
       COALESCE(a.offer_price,v.price,p.price) AS price,a.commission_bps,a.campaign_id,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
-      ${capturePhoto?',v.attributes AS variant_attributes,v.photo_key,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS variant_gallery':''}
-      FROM products p JOIN sellers s ON s.id=p.seller_id
-      LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=?
+      ${capturePhoto?',p.name_en,p.name_ar,p.photo,v.attributes AS variant_attributes,v.photo_key,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS variant_gallery':''}
+      FROM (${lines}) l JOIN products p ON p.id=l.product_id JOIN sellers s ON s.id=p.seller_id
+      LEFT JOIN product_variants v ON v.product_id=p.id AND v.id=l.variant_id
       LEFT JOIN active_offers a ON a.product_id=p.id AND a.option_key=COALESCE(v.id,'')
-      WHERE p.id=? AND ${visible(db)} AND ((CAST(? AS TEXT) IS NOT NULL AND v.id IS NOT NULL)
-        OR (CAST(? AS TEXT) IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))`,
-      item.variant||null,item.id,item.variant||null,item.variant||null).first();
-    if (!product || product.stock<quantity || product.price!==price || product.currency!=='SYP') fail(409,'product_unavailable');
+      WHERE ${visible(db)} AND (v.id IS NOT NULL
+        OR (l.variant_id IS NULL AND NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id=p.id)))
+      ORDER BY l.line_no`,...items.flatMap(item=>[item.id,item.variant]));
+  if(products.length!==items.length)fail(409,'product_unavailable');
+  for(const [index,item] of items.entries()){
+    const product=products[index];
+    if (product.line_no!==index || product.stock<item.quantity || product.price!==item.price || product.currency!=='SYP') fail(409,'product_unavailable');
     if (product.photo_key) product.photo=await selectedListingPhoto(product.photo,product.variant_gallery,product.photo_key);
-    items.push({product,id:item.id,variant:item.variant||null,quantity,price});
+    item.product=product;
   }
   return items;
 }
@@ -645,7 +708,8 @@ async function placeOrder(db, env, user, data) {
   if ((quote.joud&&data.quoteId!==quote.joud.quoteId)||data.delivery!==quote.delivery || data.mode!==quote.mode ||
       (quote.mode==='cod'&&JSON.stringify(quote.fees)!==JSON.stringify(data.fees))) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
-    VALUES(?,?,?,'SYP',?,?)`,data.id,user.id,user.email,JSON.stringify(quote.address),quote.mode)];
+    SELECT ?,?,?,'SYP',?,? WHERE COALESCE((${latestBasketRule}),'')=?`,
+    data.id,user.id,user.email,JSON.stringify(quote.address),quote.mode,quote.basketRevision?basketRevisionKey(quote.basketRevision):'')];
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
       unit_price,commission_bps,variant_id,variant_label,variant_attributes,fulfillment,delivery_fee,purchased_photo,campaign_id)
@@ -697,6 +761,7 @@ async function placeOrder(db, env, user, data) {
     await db.batch(transactions);
   } catch (error) {
     if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
+    if ((await basketRule(db)).revision!==quote.basketRevision)fail(409,'basket_rule_changed');
     if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
     if((quote.joud||manualCOD(env))&&(error.code==='23503'||String(error).includes('FOREIGN KEY constraint failed')))fail(409,'quote_changed');
     throw error;
@@ -1635,6 +1700,7 @@ async function api(request, env, path) {
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (path.startsWith('/api/auth/')) return authentication(request, env, path);
+  if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: 'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
@@ -1812,6 +1878,7 @@ async function api(request, env, path) {
     if(path==='/api/admin/event-services'||path.startsWith('/api/admin/event-services/'))return eventServiceRoute(db,request,path,user,data,'admin');
     if(path.startsWith('/api/admin/delivery-accounts')) return deliveryLinkRoute(db,method,data,user,path,request);
     if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
+    if (path==='/api/admin/basket')return manageBasketRule(db,method,user,data);
     if (path==='/api/admin/schedule') {
       if (method==='GET') {
         const latest=(await scheduleHistory(db,true))[0]?.settings;

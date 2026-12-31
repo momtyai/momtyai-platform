@@ -2278,3 +2278,65 @@ test('photo listings remain usable before the video migration',async()=>{
   assert.equal((await own('products','POST',{...product,video:{content:'AAAA',position:'last'}}))[0],503);
   assert.equal((await own('products','POST',product))[0],201);
 });
+
+test('shop minimum is opt-in, scoped, auditable and rechecked on COD submission without changing replay',async()=>{
+  let env;
+  const request=await setup({env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod'},captureEnv:e=>env=e});
+  const rule='admin/basket';
+  const save=(revision,minimumSyp,confirmed=true)=>request(rule,'PATCH',admin,{revision,minimumSyp,confirmed});
+  assert.deepEqual(await request(rule,'GET',admin),[200,{revision:0,minimumSyp:0}]);
+  assert.equal((await request(rule))[0],401);
+  for(const user of [seller,buyer]) {
+    assert.equal((await request(rule,'GET',user))[0],403);
+    assert.equal((await request(rule,'PATCH',user,{revision:0,minimumSyp:1,confirmed:true}))[0],403);
+  }
+  for(const amount of [-1,1.1,'500',null,1000000001])assert.equal((await save(0,amount))[0],400);
+  assert.equal((await save(0,195,false))[0],400);
+  const attempts=await Promise.all([save(0,195),save(0,200)]);
+  assert.deepEqual(attempts.map(x=>x[0]).sort(),[200,409]);
+  assert.equal((await request('me'))[1].checkoutPaused,true);
+  const current=(await request(rule,'GET',admin))[1];
+  const active=(await save(current.revision,195))[1];
+  const items=[];
+  for(const shop of [seller,other]){
+    await request('seller/register','POST',shop,{name:shop[0]+' shop'});
+    await approveSeller(request,shop);
+    const [,listing]=await request('seller/products','POST',shop,product);
+    await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+    items.push({id:listing.id,price:product.price,quantity:items.length?2:1});
+  }
+  const progress=lines=>request('basket/progress','POST',null,{items:lines});
+  assert.equal((await request('basket/progress','POST',null,{items},'https://other.test'))[0],403);
+  assert.equal((await progress([{...items[0],price:1}]))[0],409);
+  assert.equal((await progress([items[0],items[0]]))[0],400);
+  assert.deepEqual((await progress(items))[1],{minimumSyp:195,shops:[
+    {seller:'seller shop',lines:[0],subtotal:19500,remaining:0},
+    {seller:'other shop',lines:[1],subtotal:39000,remaining:0}
+  ]});
+  const payload={items,address:{...address,name:'Local buyer',city:'Malki'}};
+  const quote=()=>request('checkout/quote','POST',buyer,payload);
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  const [,config]=await request('admin/delivery-rates','GET',admin);
+  Object.assign(config.zones[0],{enabled:true,price:500});
+  assert.equal((await request('admin/delivery-rates','PATCH',admin,{...config,confirmed:true}))[0],200);
+  const [status,fees]=await quote();
+  assert.equal(status,200);
+  assert.equal(fees.delivery,100000);
+  const order={...payload,mode:'cod',fees:fees.fees,delivery:fees.delivery,id:crypto.randomUUID()};
+  const submit=()=>request('orders','POST',buyer,order);
+  const raised=(await save(active.revision,300))[1];
+  assert.equal((await save(active.revision,0))[0],409);
+  assert.deepEqual((await progress(items))[1].shops.map(s=>s.remaining),[10500,0]);
+  assert.deepEqual(await quote(),[409,{error:'basket_minimum'}]);
+  assert.deepEqual(await submit(),[409,{error:'basket_minimum'}]);
+  assert.equal((await request('products/'+items[0].id))[1].stock,2);
+  const disabled=(await save(raised.revision,0))[1];
+  assert.deepEqual(await progress(items),[200,{minimumSyp:0,shops:[]}]);
+  assert.equal((await submit())[0],201);
+  await save(disabled.revision,500);
+  assert.equal((await submit())[0],200);
+  assert.equal((await request('products/'+items[0].id))[1].stock,1);
+  const audit=await env.DB.prepare("SELECT actor,note FROM marketplace_audit WHERE kind='basket_minimum' ORDER BY id DESC LIMIT 1").first();
+  assert.equal(audit.actor,admin[1]);
+  assert.equal(audit.note,'500');
+});
