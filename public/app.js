@@ -375,7 +375,7 @@ document.addEventListener('click',event=>{
 });
 function shell() {
   const testRoleLabel={buyer:t('Buyer','مشتري'),seller:t('Seller','بائع'),admin:t('Admin','إدارة')}[me.testRole];
-  const testBanner=me.catalogPreview?'<div class="test-mode-banner" role="status">'+t('TEST CATALOG · Browse and add items; sign in with the test buyer at checkout','كتالوج تجريبي · تصفّح وأضف للسلة، وسجّل دخول المشتري التجريبي عند الطلب')+'</div>':me.testMode?'<div class="test-mode-banner" role="status">'+t('TEST MODE','وضع الاختبار')+' · '+html(testRoleLabel)+' · '+t('Fictional orders, shipping and payment only','طلبات وتوصيل ومدفوعات افتراضية فقط')+'</div>':'';
+  const testBanner=me.testMode?'<div class="test-mode-banner" role="status">'+t('TEST MODE','وضع الاختبار')+' · '+html(testRoleLabel)+' · '+t('Fictional orders, shipping and payment only','طلبات وتوصيل ومدفوعات افتراضية فقط')+'</div>':'';
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
   const header = $('#header');
