@@ -624,8 +624,7 @@ test('catalog applies age, SYP budget and variant stock before limiting the resu
   assert.ok(home.every(p=>!('facts' in p)));
   const [,related] = await request('products?view=cards&feed=related&prefer=bath&exclude='+home[0].id);
   assert.equal(related.length,4);
-  assert.equal(related[0].id,'new-99');
-  assert.ok(related.every(p=>p.id!==home[0].id && p.id!=='hidden'));
+  assert.ok(related.every(p=>p.category===home[0].category && p.stock>0 && p.currency==='SYP' && p.id!==home[0].id && p.id!=='hidden'));
   assert.deepEqual((await request('products?view=cards&feed=home&age=6&max=120&stock=1'))[1].map(p=>p.id),['older']);
   assert.equal((await request('products?view=cards'))[1].length,120);
   const [status,filtered] = await request('products?category=feeding&age=6&max=120&stock=1');
@@ -2347,4 +2346,48 @@ test('shop minimum is opt-in, scoped, auditable and rechecked on COD submission 
   const audit=await env.DB.prepare("SELECT actor,note FROM marketplace_audit WHERE kind='basket_minimum' ORDER BY id DESC LIMIT 1").first();
   assert.equal(audit.actor,admin[1]);
   assert.equal(audit.note,'500');
+});
+
+test('recommendations expose only comparable, available approved SYP listings from signed shops',async()=>{
+  let db;
+  const request=await setup({captureEnv:env=>{db=env.DB;}});
+  for(const account of [seller,other]){
+    assert.equal((await request('seller/register','POST',account,{name:account[0]+' recommendation shop'}))[0],201);
+    assert.equal((await approveSeller(request,account))[0],200);
+  }
+  const listing=async(account,name_en,name_ar,extra={},publish=true)=>{
+    const [status,item]=await request('seller/products','POST',account,{...product,name_en,name_ar,...extra});
+    assert.equal(status,201,JSON.stringify(item));
+    if(publish)assert.equal((await request('admin/products/'+item.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+    return item.id;
+  };
+  const anchor=await listing(seller,'Red baby bottle','رضاعة حمراء',{brand:'Brand A',variants:[{label:'Red',price:20000,stock:1},{label:'Green',price:21000,stock:2}]});
+  const green=await listing(seller,'Green baby bottle','رضاعة خضراء',{brand:'Brand A'});
+  const alternate=await listing(other,'Blue feeding bottle','بيبرونة زرقاء',{brand:'Brand B'});
+  const unique=await listing(other,'Silicone soother','لهاية سيليكون');
+  const brush=await listing(other,'Baby bottle brush','فرشاة تنظيف رضاعة');
+  const bowl=await listing(other,'Baby bowl','وعاء طفل');
+  const hidden=await listing(other,'Hidden baby bottle','رضاعة مخفية');
+  const draft=await listing(other,'Pending baby bottle','رضاعة قيد المراجعة',{},false);
+  const sold=await listing(other,'Sold out baby bottle','رضاعة نفدت',{variants:[{label:'Red',price:19500,stock:0}]});
+  const legacy=await listing(other,'Legacy feeding bottle','رضاعة قديمة');
+  const paused=await listing(other,'Paused feeding bottle','رضاعة متوقفة');
+  await db.batch([
+    db.prepare("UPDATE products SET state='hidden' WHERE id=?").bind(hidden),
+    db.prepare("UPDATE products SET currency='TRY' WHERE id=?").bind(legacy),
+    db.prepare("UPDATE products SET paused=1 WHERE id=?").bind(paused)
+  ]);
+  const path='products/'+anchor+'/recommendations';
+  const [status,items]=await request(path);
+  assert.equal(status,200,JSON.stringify(items));
+  assert.deepEqual(items.map(item=>item.id),[alternate,green]);
+  assert.deepEqual(items.map(item=>item.brand),['Brand B','Brand A']);
+  assert.ok(items.every(item=>item.stock>0&&item.currency==='SYP'&&!('facts'in item)&&!('seller_id'in item)));
+  assert.deepEqual((await request('products?view=cards&feed=related&exclude='+anchor))[1],items);
+  for(const id of [unique,bowl,brush])assert.deepEqual(await request('products/'+id+'/recommendations'),[200,[]]);
+  for(const id of [hidden,draft])assert.deepEqual(await request('products/'+id+'/recommendations'),[404,{error:'not_found'}]);
+  assert.ok(!items.some(item=>[sold,legacy,paused].includes(item.id)));
+  const detail=(await request('products/'+anchor))[1];
+  assert.equal(JSON.parse(detail.facts).brand,'Brand A');
+  assert.equal(detail.variants.filter(v=>v.stock>0).length,2);
 });

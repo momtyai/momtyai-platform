@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {normalizeSearch,requestedFilters,listingReview,listingDraft} from '../public/market.js';
+import {normalizeSearch,requestedFilters,listingReview,listingDraft,recommendationMatch} from '../public/market.js';
 
 test('Arabic discovery uses explicit age, budget and availability without inferring safety',()=>{
   const filters=requestedFilters('هدية لبيبي ٦ شهور أقل من ١٢٬٠٠٠ وتكون متوفرة');
@@ -15,4 +15,18 @@ test('listing assistance uses seller facts and flags claims for review',()=>{
   const draft=listingDraft('Swaddle','لفافة','newborn',{size:'100 cm',material:'cotton'});
   assert.ok(draft.en.includes('100 cm')&&draft.ar.includes('لفافة'));
   assert.deepEqual(listingReview({age_months:0,material:'cotton'},'Guaranteed safe'),{missing:['size','care'],claims:true});
+});
+
+test('smart recommendations recognize bilingual product types without category fallback',()=>{
+  const source={id:'1',category:'feeding',name_en:'Red baby bottle',name_ar:'رضاعة حمراء'};
+  const candidate=(name_en,name_ar,category='feeding')=>({id:'2',category,name_en,name_ar});
+  assert.equal(recommendationMatch(source,candidate('Green feeding bottle','البيبرونة الخضراء')),'same_type');
+  assert.equal(recommendationMatch(source,candidate('BPA-free model','قنينة رضاعة زرقاء')),'same_type');
+  assert.equal(recommendationMatch(source,candidate('Baby bottle brush','فرشاة تنظيف رضاعة')),null);
+  assert.equal(recommendationMatch(source,candidate('Bowl and spoon','وعاء وملعقة')),null);
+  assert.equal(recommendationMatch(source,candidate('Bottle warmer','سخان رضاعة')),null);
+  assert.equal(recommendationMatch(source,candidate('Green bottle','رضاعة خضراء','bath')),null);
+  const unknown=candidate('Mystery model','نموذج خاص');
+  assert.equal(recommendationMatch({...unknown,id:'3'},unknown),'matching_title');
+  assert.equal(recommendationMatch({...unknown,id:'3'},candidate('Different model','نموذج مختلف')),null);
 });

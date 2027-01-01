@@ -123,7 +123,8 @@ const activeCategoryKeys=()=>activeTaxonomy().map(row=>row.key);
 let catalog = [];
 let catalogPending = route==='/' || route==='/shop';
 let catalogUnavailable = false;
-let initialProductRequest, initialReviewsRequest;
+let initialProductRequest, initialReviewsRequest, initialRecommendationsRequest;
+let selectedProductVariantId;
 const currentPath = pageUrl.pathname + pageUrl.search;
 const withLang = path => path + '?lang=' + lang;
 const signin = (returnTo = currentPath) => '/signin-with-chatgpt?return_to=' + encodeURIComponent(returnTo);
@@ -555,6 +556,7 @@ function cards(products) {
       <img data-product-photo src="${productPhotoSrc(product.photo)}" alt="${product.photo ? localized(product) : missingProductPhotoLabel}" loading="lazy">
       <span class="meta">${category(product.category)}${product.demo ? ' · ' + sampleLabel() : ''}</span>
       <h3>${localized(product)}</h3>
+      ${product.recommendation_reason?`<span class="meta">${product.brand?html(product.brand)+' · ':''}${product.age_months!=null?html(product.age_months)+' '+t('months','أشهر'):''}</span>`:''}
       ${product.original_price?'<span class="status">'+t('Special offer','عرض خاص')+'</span>':''}<strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
     </a>
     ${favoriteButton(product,true)}
@@ -736,7 +738,7 @@ function selectedProductPhoto(product,variant) {
 function showProductPhoto(photo) {
   const image=$('#product-main-photo');
   const player=$('#product-clip');
-  if(player){player.pause();player.hidden=true;main.querySelector('[data-start-clip]').hidden=true;image.hidden=false;main.querySelector('[data-show-clip]').setAttribute('aria-pressed','false');}
+  if(player){player.pause();player.hidden=true;main.querySelector('[data-start-clip]').hidden=true;image.hidden=false;main.querySelector('[data-show-clip]')?.setAttribute('aria-pressed','false');}
   image.alt=image.dataset.productName;
   image.src=photo||missingProductPhoto;
   for (const button of main.querySelectorAll('[data-gallery-photo]')) {
@@ -810,11 +812,41 @@ async function refreshProductEstimate(form) {
   }
 }
 
+function productVariantChoices(product,selected) {
+  const available=(product.variants||[]).filter(item=>item.stock>0);
+  if(product.demo||product.currency!=='SYP'||available.length<2)return '';
+  const photos=productPhotos(product);
+  return `<section class="variant-choices" aria-label="${t('Available colors and sizes','الألوان والمقاسات المتوفرة')}">
+    <h3>${t('Available colors and sizes','الألوان والمقاسات المتوفرة')}</h3>
+    <div class="variant-choice-list">${available.map(item=>`<button class="variant-choice" type="button" data-smart-variant="${html(item.id)}" aria-pressed="${item.id===selected?.id}">
+      ${Number.isInteger(item.photo_index)&&photos[item.photo_index]?`<img data-product-photo src="${productPhotoSrc(photos[item.photo_index])}" alt="" loading="lazy">`:''}
+      <span><strong>${optionName(item.label,item.attributes)}</strong><small>${money(item.price,product.currency)}</small></span></button>`).join('')}</div>
+    </section>`;
+}
+async function applyProductVariant(id) {
+  const variant=currentProduct?.variants?.find(item=>item.id===id);
+  if(!variant?.stock)return;
+  selectedProductVariantId=variant.id;
+  showProductPhoto(selectedProductPhoto(currentProduct,variant));
+  const form=main.querySelector('[data-form="bag-add"]');
+  if(form){
+    form.elements.variant.value=variant.id;
+    const quantity=form.elements.quantity;
+    quantity.max=Math.min(variant.stock,20);
+    quantity.value=Math.min(Number(quantity.value)||1,Number(quantity.max));
+  }
+  $('#product-price').textContent=money(variant.price,currentProduct.currency);
+  $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
+  for(const button of main.querySelectorAll('[data-smart-variant]'))
+    button.setAttribute('aria-pressed',String(button.dataset.smartVariant===id));
+  if(form&&productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
+}
 function details(product) {
   const facts=readFacts(product);
   const options=product.variants || [];
   const photos=productPhotos(product);
-  const selected=options.find(item=>item.stock>0);
+  const selected=options.find(item=>item.stock>0&&item.id===selectedProductVariantId)||options.find(item=>item.stock>0);
+  selectedProductVariantId=selected?.id;
   const featured=selectedProductPhoto(product,selected);
   const clip=readFacts(product).video;
   const first=clip?.position==='first';
@@ -834,6 +866,7 @@ function details(product) {
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
     ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
+    ${productVariantChoices(product,selected)}
     ${me.checkoutPaused?'':productDeliveryPanel(product)}
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
@@ -852,7 +885,7 @@ function details(product) {
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
       <p class="description">${localized(product,'description')}</p>
       ${product.demo ? '<ul class="product-specs">' + product['details_' + lang].map(detail => '<li>' + html(detail) + '</li>').join('') + '</ul>' : `<ul class="product-specs">${[
-        [t('Material','الخامة'),t(facts.material_en,facts.material)||facts.material],[t('Size','المقاس'),t(facts.size_en,facts.size)||facts.size],[t('Care','العناية'),t(facts.care_en,facts.care)||facts.care],
+        [t('Brand','الماركة'),facts.brand],[t('Material','الخامة'),t(facts.material_en,facts.material)||facts.material],[t('Size','المقاس'),t(facts.size_en,facts.size)||facts.size],[t('Care','العناية'),t(facts.care_en,facts.care)||facts.care],
         [t('Age in months','العمر بالأشهر'),facts.age_months]].filter(([,value])=>value!==undefined&&value!==null&&value!=='')
           .map(([label,value])=>'<li>'+label+' · '+html(value)+'</li>').join('')}</ul>`}
     </section>
@@ -1709,6 +1742,7 @@ function productForm(item,videoEnabled) {
     <div class="fields">
       ${field('name_en',t('Product name in English','اسم المنتج بالإنجليزية'),120)}
       ${field('name_ar',t('Product name in Arabic','اسم المنتج بالعربية'),120)}
+      <label>${t('Brand (optional)','الماركة (اختياري)')}<input name="brand" maxlength="100" value="${html(facts.brand)}"></label>
       ${field('description_en',t('Description in English','الوصف بالإنجليزية'),2400,true)}
       ${field('description_ar',t('Description in Arabic','الوصف بالعربية'),2400,true)}
       <label>${t('Category','القسم')}<select name="category" required>${categoryOptions(item?.category||(ownTab?'':me.seller?.shop_categories?.split(',')[0]),false,!ownTab&&!tour&&!deliveryDemo)}</select></label>
@@ -2591,7 +2625,7 @@ async function adminPage() {
             <span>${html(option.label)} · ${money(option.price,item.currency)} · ${option.stock}</span></div></li>`).join('')}</ul>`:''}
           ${warning.missing.length?'<p class="notice">'+t('Missing facts','مواصفات ناقصة')+' · '+warning.missing.map(key=>fieldLabels[key]).join(', ')+'</p>':''}
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
-          <p>${html(item.name_en)} · ${html(item.name_ar)}</p><p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
+          <p>${html(item.name_en)} · ${html(item.name_ar)}</p>${readFacts(item).brand?`<p>${t('Brand','الماركة')} · ${html(readFacts(item).brand)}</p>`:''}<p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
         ${pending && invalidCopy ? '<p class="notice">'+errorText('listing_placeholder')+'</p>':''}
         ${pending && !invalidCopy ? '<small role="status" data-review-status>'+t('Check the photos, names, descriptions and prices before publishing.','راجع الصور والاسم والوصف والأسعار قبل النشر.')+'</small>' : ''}
@@ -2883,7 +2917,7 @@ function loadReviews(id) {
 
 async function render() {
   shell();
-  let content;
+  let content,recommendations;
   if (route === '/tour' && publicDemos) content = workspace(t('Explore Momty','استكشف مومتي'),t('Walk through the actual marketplace screens with fictional data. Nothing here touches the live database.','تصفّح شاشات السوق الفعلية ببيانات نموذجية لا تؤثر على قاعدة البيانات.'),'<div class="account-grid">'+[
     ['buyer','/account',t('Buyer experience','تجربة المشتري'),t('Account, products, bag, checkout and orders.','الحساب والمنتجات والسلة والطلبات.')],
     ['applicant','/seller/signup',t('Seller application','طلب البائع'),t('Apply for a shop and see the review state.','قدّم طلباً وتابع حالة المراجعة.')],
@@ -2926,15 +2960,11 @@ async function render() {
       }
     }
     if (currentProduct) {
-      const [reviews, related] = await Promise.all([
-        initialReviewsRequest ?? (!currentProduct.demo && !tour ? loadReviews(id) : Promise.resolve(reviewData)),
-        currentProduct.demo ? Promise.resolve(demoProducts) : api(tour || deliveryDemo ? 'products' :
-          'products?'+new URLSearchParams({view:'cards',feed:'related',exclude:id,prefer:currentProduct.category})).catch(()=>[])
-      ]);
-      initialReviewsRequest=undefined;
-      reviewData=reviews;
-      const similar=related.filter(p=>p.id!==id).sort((a,b)=>Number(b.category===currentProduct.category)-Number(a.category===currentProduct.category)).slice(0,4);
-      content = details(currentProduct)+productReviews(currentProduct)+(similar.length?'<section class="section"><h2>'+t('You may also like','قد يعجبك أيضاً')+'</h2>'+cards(similar)+'</section>':'');
+      if(!currentProduct.demo&&!tour&&!deliveryDemo)
+        recommendations=initialRecommendationsRequest??api('products/'+encodeURIComponent(id)+'/recommendations').catch(()=>[]);
+      reviewData=await (initialReviewsRequest??(!currentProduct.demo&&!tour?loadReviews(id):Promise.resolve(reviewData)));
+      initialReviewsRequest=initialRecommendationsRequest=undefined;
+      content=details(currentProduct)+(recommendations?'<div data-recommendation-slot hidden></div>':'')+productReviews(currentProduct);
       document.title = currentProduct['name_' + lang] + ' | Momty';
     }
   }
@@ -2950,6 +2980,12 @@ async function render() {
     const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
     if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  const recommendationSlot=main.querySelector('[data-recommendation-slot]');
+  if(recommendationSlot&&recommendations)void recommendations.then(items=>{
+    if(!recommendationSlot.isConnected)return;
+    if(!Array.isArray(items)||!items.length){recommendationSlot.remove();return;}
+    recommendationSlot.outerHTML='<section class="section" data-smart-recommendations><h2>'+t('Smart recommendations','اقتراحات ذكية')+'</h2>'+cards(items)+'</section>';
+  });
   if (isEventPage) {
     const {loadEventServices}=await import('./event-services.js');
     await loadEventServices(main.querySelector('#event-service-results'),{api,html,t});
@@ -3121,15 +3157,7 @@ main.addEventListener('change',async event=>{
     return;
   }
   if(event.target.name !== 'variant')return;
-  const variant = currentProduct.variants.find(item=>item.id===event.target.value);
-  if (!variant?.stock) return;
-  showProductPhoto(selectedProductPhoto(currentProduct,variant));
-  const quantity = form.elements.quantity;
-  quantity.max = Math.min(variant.stock,20);
-  quantity.value = Math.min(Number(quantity.value) || 1,Number(quantity.max));
-  $('#product-price').textContent = money(variant.price,currentProduct.currency);
-  $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
-  if(productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
+  await applyProductVariant(event.target.value);
 });
 
 main.addEventListener('input',event=>{
@@ -3509,6 +3537,8 @@ function toggleBaseInventory(form) {
 }
 
 document.addEventListener('click', event => {
+  const variantButton=event.target.closest('[data-smart-variant]');
+  if(variantButton){void applyProductVariant(variantButton.dataset.smartVariant);return;}
   const costButton=event.target.closest('[data-cost-save],[data-cost-apply]');
   if(costButton){handleSellerCost(costButton);return;}
   const cover=event.target.closest('[data-start-clip]');
@@ -3727,6 +3757,7 @@ async function start() {
     // Product details are public. Start the read independently of account lookup.
     const id=route.split('/')[2];
     initialReviewsRequest=loadReviews(id);
+    initialRecommendationsRequest=api('products/'+encodeURIComponent(id)+'/recommendations').catch(()=>[]);
     initialProductRequest=api('products/'+encodeURIComponent(id))
       .then(product=>({product}),error=>({error}));
   }

@@ -220,3 +220,97 @@ export function deliveryDistrict(governorate,area) {
   }
   return null;
 }
+
+// Recommendation matching is intentionally conservative. A shared department
+// is not evidence of a substitute. Use title phrases (not descriptions, which
+// often mention accessories) and recognize overlapping accessory phrases
+// before their parent product. Titles with competing types are ambiguous.
+const recommendationFamilies = {
+  feeding: {
+    bottle:['baby bottle','feeding bottle','bottles','bottle','رضاعة','رضاعات','رضاعه','زجاجة رضاعة','زجاجات رضاعة','قنينة رضاعة','بيبرونة','بيبرونات','ببرونة','ممية','مميات'],
+    teat:['bottle nipple','bottle nipples','bottle teat','bottle teats','nipple','nipples','teat','teats','حلمة رضاعة','حلمات رضاعة','حلمة','حلمات'],
+    bottle_brush:['bottle brush','bottle brushes','bottle cleaning brush','فرشاة رضاعة','فرشاة تنظيف رضاعة','فرشاة زجاجات'],
+    bottle_warmer:['bottle warmer','bottle warmers','مسخن رضاعة','سخان رضاعة','جهاز تسخين رضاعة'],
+    sterilizer:['bottle sterilizer','sterilizer','sterilisers','steriliser','معقم رضاعات','معقم رضاعة','معقم'],
+    pacifier:['pacifier','pacifiers','soother','soothers','لهاية','لهايات','مصاصة','مصاصات'],
+    bib:['bib','bibs','bandana bib','مريلة','مرايل','مريلات','ميدعة'],
+    bowl:['bowl','bowls','وعاء','اوعية','زبدية','زبديات'],
+    plate:['plate','plates','طبق','اطباق','صحن','صحون'],
+    cup:['sippy cup','sippy cups','training cup','cups','cup','كوب تدريب','كوب','اكواب','كاسة'],
+    spoon:['spoon','spoons','ملعقة','ملاعق'],
+    pump:['breast pump','breast pumps','مضخة حليب','شفاط حليب','شفاطة حليب'],
+    milk_bag:['milk storage bag','milk storage bags','breast milk bag','اكياس حفظ الحليب','كيس حفظ الحليب'],
+    high_chair:['high chair','highchair','feeding chair','كرسي اطعام','كرسي طعام']
+  },
+  newborn:{
+    swaddle:['swaddle','swaddles','swaddling wrap','لفافة','لفافات','قماط','اقمطة','لفافه','لفه'],
+    blanket:['blanket','blankets','بطانية','بطانيات','حرام'],
+    sleep_sack:['sleep sack','sleeping bag','sleep sacks','كيس نوم','اكياس نوم']
+  },
+  bath:{
+    towel:['towel','towels','منشفة','مناشف','بشكير'],
+    tub:['bathtub','bathtubs','bath tub','bath tubs','حوض استحمام','احواض استحمام','بانيو'],
+    washcloth:['washcloth','washcloths','wash cloth','ليفة','ليف']
+  },
+  diapering:{
+    diaper:['diaper','diapers','nappy','nappies','حفاض','حفاضات','بامبرز'],
+    wipes:['wet wipes','baby wipes','wipes','مناديل مبللة','مناديل'],
+    changing_mat:['changing mat','changing mats','changing pad','فرشة تغيير','فرش تغيير','مفرش تغيير'],
+    diaper_bag:['diaper bag','diaper bags','nappy bag','حقيبة حفاضات','شنطة حفاضات']
+  },
+  clothing:{
+    bodysuit:['bodysuit','bodysuits','onesie','onesies','بودي','سالوبت'],
+    pajamas:['pajamas','pyjamas','بيجامة','بيجامات'],
+    dress:['dress','dresses','فستان','فساتين'],
+    hat:['hat','hats','cap','caps','قبعة','قبعات','طاقية'],
+    shoes:['shoes','shoe','حذاء','احذية'],
+    socks:['socks','sock','جوارب','جورب','كلسات'],
+    shirt:['shirt','shirts','t shirt','تيشيرت','قميص','قمصان']
+  },
+  nursery:{crib:['crib','cribs','cot','cots','سرير طفل','سرير اطفال','مهد','اسرة'],
+    mattress:['mattress','mattresses','مرتبة','مراتب','فرشة سرير'],
+    bassinet:['bassinet','bassinets','سلة نوم','سرير متنقل']},
+  travel:{stroller:['stroller','strollers','pushchair','pushchairs','عربة اطفال','عربات اطفال','عربة طفل'],
+    carrier:['baby carrier','baby carriers','حمالة طفل','حمالة اطفال','حمالة بيبي']},
+  car_seats:{car_seat:['car seat','car seats','كرسي سيارة','مقعد سيارة']},
+  toys:{rattle:['rattle','rattles','خشخيشة','خشخيشات'],teether:['teether','teethers','عضاضة','عضاضات'],
+    book:['book','books','كتاب','كتب'],blocks:['building blocks','blocks','مكعبات']},
+  safety:{monitor:['baby monitor','baby monitors','جهاز مراقبة الطفل','كاميرا مراقبة الطفل'],
+    gate:['safety gate','baby gate','بوابة امان','حاجز امان']},
+  maternity:{pump:['breast pump','breast pumps','مضخة حليب','شفاط حليب','شفاطة حليب'],
+    nursing_bra:['nursing bra','nursing bras','حمالة صدر رضاعة','حمالة رضاعة'],
+    nursing_pillow:['nursing pillow','nursing pillows','وسادة رضاعة','مخدة رضاعة']}
+};
+const recTokens = value => normalizeSearch(value??'').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/)
+  .filter(Boolean).map(token=>token.startsWith('ال')&&token.length>4?token.slice(2):token);
+
+export function recommendationProfile(product) {
+  const titles=[recTokens(product.name_en),recTokens(product.name_ar)];
+  const families=recommendationFamilies[product.category]||{};
+  const found=new Set();
+  for (const title of titles) {
+    const spans=[];
+    for(const [type,aliases] of Object.entries(families))for(const alias of aliases){
+      const words=recTokens(alias);
+      for(let start=0;start+words.length<=title.length;start++)if(words.every((word,i)=>title[start+i]===word))
+        spans.push({type,start,end:start+words.length});
+    }
+    for(const span of spans)if(!spans.some(other=>other.start<=span.start&&other.end>=span.end&&other.end-other.start>span.end-span.start))
+      found.add(span.type);
+  }
+  const type=found.size===1?[...found][0]:null;
+  const exact=titles.map(tokens=>tokens.join(' '));
+  const terms=type?families[type].map(alias=>recTokens(alias).sort((a,b)=>b.length-a.length)[0]):
+    titles.map(tokens=>tokens.slice().sort((a,b)=>b.length-a.length)[0]);
+  return {type,ambiguous:found.size>1,exact,terms:[...new Set(terms.filter(Boolean))]};
+}
+
+// Exact bilingual titles are a conservative fallback for unclassified titles.
+// Otherwise require a single recognized shared type, never a category fallback.
+export function recommendationMatch(source,candidate) {
+  if(source.category!==candidate.category||source.id===candidate.id)return null;
+  const a=recommendationProfile(source),b=recommendationProfile(candidate);
+  const exact=a.exact.every((title,i)=>title&&title===b.exact[i]&&title.split(' ').length>=2);
+  if(exact)return 'matching_title';
+  return a.type&&a.type===b.type?'same_type':null;
+}

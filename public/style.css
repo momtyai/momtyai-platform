@@ -667,3 +667,14 @@ main>.go-back+.section,main>.go-back+.workspace {padding-block-start:6px}
 .minimum-meter progress::-webkit-progress-value { background:currentColor; border-radius:12px; }
 .minimum-meter progress::-moz-progress-bar { background:currentColor; border-radius:12px; }
 .minimum-meter progress { color:inherit; }
+
+/* In-stock alternatives within this listing; the existing purchase selector stays synchronized. */
+.variant-choices{margin:1rem 0}
+.variant-choices h3{font-size:1rem;margin:0 0 .55rem}
+.variant-choice-list{display:flex;flex-wrap:wrap;gap:.5rem}
+.variant-choice{display:flex;align-items:center;gap:.55rem;text-align:start;color:inherit;background:#fff;border:1px solid #d8d2cd;border-radius:10px;padding:.55rem .7rem;max-width:100%;cursor:pointer}
+.variant-choice[aria-pressed="true"]{border-color:#ad694c;box-shadow:0 0 0 1px #ad694c;background:#fff8f4}
+.variant-choice img{width:44px;height:44px;object-fit:cover;border-radius:6px;flex:none}
+.variant-choice span{display:grid;gap:.15rem;min-width:0;overflow-wrap:anywhere}
+.variant-choice small{font-size:.8rem}
+.variant-choice:focus-visible{outline:2px solid currentColor;outline-offset:2px}

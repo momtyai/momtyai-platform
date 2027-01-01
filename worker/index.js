@@ -1,6 +1,6 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing, recommendationProfile, recommendationMatch } from '../public/market.js';
 import { joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate, customerTariff } from '../server/tariff.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
@@ -82,6 +82,47 @@ function visible(db) {
     AND (s.id='${houseId}' OR EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL))
     AND (${ready})`;
 }
+// Authoritative product recommendations. Scan narrow, visible category rows in
+// bounded batches and load full cards only for the final four.
+function recommendationFact(db,key) {
+  return db.dialect==='postgres'
+    ? `CASE WHEN p.facts IS JSON OBJECT THEN (p.facts::jsonb)->>'${key}' END`
+    : `CASE WHEN json_valid(p.facts) THEN json_extract(p.facts,'$.${key}') END`;
+}
+async function productRecommendations(db,id) {
+  const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand`;
+  const scope=`FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
+  const source=await statement(db,`SELECT ${columns} ${scope} AND p.id=?`,id).first();
+  if(!source)return null;
+  const profile=recommendationProfile(source);
+  if(!profile.terms.length)return [];
+  const rank=(a,b)=>Number(b.reason==='matching_title')-Number(a.reason==='matching_title')||
+    Number(b.ageMatch)-Number(a.ageMatch)||Number(b.differentBrand)-Number(a.differentBrand)||
+    Number(b.differentShop)-Number(a.differentShop)||a.priceDifference-b.priceDifference||a.id.localeCompare(b.id);
+  let ranked=[],cursor='';
+  for(;;){
+    const candidates=await rows(db,`SELECT ${columns} ${scope} AND p.id>? AND p.id<>? AND p.category=? AND p.currency='SYP'
+      AND ${publicStock}>0 ORDER BY p.id LIMIT 160`,cursor,source.id,source.category);
+    for(const candidate of candidates){
+      const reason=recommendationMatch(source,candidate);
+      if(!reason)continue;
+      const sourceBrand=normalizeSearch(source.brand||''),brand=normalizeSearch(candidate.brand||'');
+      const ageMatch=String(source.age_months)===String(candidate.age_months);
+      const priceDifference=source.currency==='SYP'?Math.abs(Number(candidate.price)-Number(source.price)):0;
+      ranked.push({id:candidate.id,reason,ageMatch,differentBrand:Boolean(sourceBrand&&brand&&sourceBrand!==brand),
+        differentShop:source.seller_id!==candidate.seller_id,priceDifference});
+    }
+    ranked.sort(rank);ranked=ranked.slice(0,4);
+    if(candidates.length<160)break;
+    cursor=candidates[candidates.length-1].id;
+  }
+  if(!ranked.length)return [];
+  const cards=await rows(db,`SELECT ${cardColumns},${recommendationFact(db,'age_months')} AS age_months,
+    ${recommendationFact(db,'brand')} AS brand ${scope} AND p.currency='SYP' AND ${publicStock}>0 AND p.id IN (${ranked.map(()=>'?').join(',')})`,...ranked.map(item=>item.id));
+  const indexed=new Map(cards.map(card=>[card.id,card]));
+  return ranked.flatMap(item=>{const card=indexed.get(item.id);const reason=card&&recommendationMatch(source,card);return reason?[{...card,recommendation_reason:reason}]:[];});
+}
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 class RequestError extends Error {
@@ -277,14 +318,14 @@ async function serveClip(db,request,env,token) {
   return new Response(bytes.subarray(start,end+1),{status:206,headers});
 }
 
-async function productFields(db,data,previous) {
+async function productFields(db,data,previous,previousBrand) {
   if (placeholderListing(data)) fail(400,'listing_placeholder');
   const photos = await listingPhotos(data.photos);
   if (!await isActiveCategory(db,data.category)) fail(400, 'invalid_fields');
   return [
     text(data.name_en, 2, 120), text(data.name_ar, 2, 120),
     text(data.description_en, 10, 2400), text(data.description_ar, 10, 2400),
-    data.category, photos[0], integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts(data,photos,await listingVideo(db,data,previous))
+    data.category, photos[0], integer(data.price, 1, 1000000000), integer(data.stock, 0, 100000), sellerFacts({...data,brand:data.brand===undefined?previousBrand:data.brand},photos,await listingVideo(db,data,previous))
   ];
 }
 
@@ -314,7 +355,7 @@ async function shopImage(value) {
 function sellerFacts(data,photos,video) {
   const optional = (key,max) => data[key] ? text(data[key],1,max) : '';
   const age = data.age_months === '' || data.age_months === undefined ? null : integer(Number(data.age_months),0,144);
-  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),material_en:optional('material_en',120),size_en:optional('size_en',100),care_en:optional('care_en',240),photos,video});
+  return JSON.stringify({age_months:age,material:optional('material',120),size:optional('size',100),care:optional('care',240),material_en:optional('material_en',120),size_en:optional('size_en',100),care_en:optional('care_en',240),brand:optional('brand',100),photos,video});
 }
 
 const deliveryOperations=env=>env.MOMTY_DELIVERY_OPERATIONS==='1'||env.MOMTY_CHECKOUT_MODE==='cod';
@@ -1725,6 +1766,12 @@ async function api(request, env, path) {
   if (method==='GET' && publicPhotoId) return catalogItemPhoto(db,request,publicPhotoId);
   const clip=path.match(/^\/api\/clips\/([a-f0-9-]{36})$/i);
   if(method==='GET'&&clip)return serveClip(db,request,env,clip[1]);
+  const recommendationId=path.match(/^\/api\/products\/([a-f0-9-]+)\/recommendations$/i)?.[1];
+  if(method==='GET'&&recommendationId){
+    const recommendations=await productRecommendations(db,recommendationId);
+    if(recommendations===null)fail(404,'not_found');
+    return json(recommendations);
+  }
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
@@ -1754,9 +1801,8 @@ async function api(request, env, path) {
       const feed=search.get('view')==='cards' ? search.get('feed') : null;
       const newest='p.created_at DESC,p.id';
       if (feed==='related') {
-        return json(await rows(db,projection + where +
-          ' AND p.id<>? ORDER BY CASE WHEN p.category=? THEN 0 ELSE 1 END,' + newest + ' LIMIT 4',
-          ...args,search.get('exclude') || '',search.get('prefer') || ''));
+        // Legacy web clients use the same source-based rules as the app endpoint.
+        return json(await productRecommendations(db,search.get('exclude')||'')||[]);
       }
       const limit=feed==='home' ? 8 : 120;
       return json(await rows(db,projection + where + ' ORDER BY ' + newest + ' LIMIT ' + limit,...args));
@@ -2504,8 +2550,9 @@ async function api(request, env, path) {
         result = await statement(db,`UPDATE products SET price=?,stock=?,${reviewUpdate} ${scope} AND stock=? AND price=?`,
           integer(data.price,1,1000000000),integer(data.stock,0,100000),...args,...expected).run();
       } else {
-        const previous=JSON.parse(current.facts||'{}').video;
-        const fields=await productFields(db,data,previous);
+        const previousFacts=JSON.parse(current.facts||'{}');
+        const previous=previousFacts.video;
+        const fields=await productFields(db,data,previous,previousFacts.brand);
         [result] = await db.batch([statement(db,`UPDATE products SET name_en=?,name_ar=?,description_en=?,description_ar=?,category=?,photo=?,price=?,stock=?,facts=?,
           ${reviewUpdate} ${scope} AND stock=? AND price=?`,...fields,...args,...expected),...videoWrites(db,sellerProduct,fields.at(-1),data,previous)]);
       }

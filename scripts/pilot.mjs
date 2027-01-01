@@ -21,7 +21,8 @@ const DB=postgresDatabase(run=>pg.transaction(async tx=>{
     return {...result,rowCount:result.affectedRows};
   }});
 }));
-const manualJourney=process.argv.includes('--manual-journey');
+const pausedJourney=process.argv.includes('--manual-journey-paused');
+const manualJourney=pausedJourney||process.argv.includes('--manual-journey');
 const joudRun=process.argv.includes('--joud-local');
 const rehearse=process.argv.includes('--rehearse')||joudRun;
 const deliveryDemo=!manualJourney&&(process.argv.includes('--delivery-demo')||rehearse);
@@ -63,7 +64,7 @@ async function publishPilotListings() {
   for(const role of ['seller-a','seller-b','staff','buyer']) sessions[role]=await pilotSession(role);
   const call=async(role,path,method,body)=>(await pilotRequest(path,method,body,sessions[role])).json();
   const listings=await seedPilotCatalog(call,{deliveryDemo});
-  if(manualJourney){
+  if(manualJourney&&!pausedJourney){
     const config=await call('staff','admin/delivery-rates','GET');
     config.zones.forEach((zone,index)=>{zone.enabled=index===0;zone.price=index===0?5000:null;});
     await call('staff','admin/delivery-rates','PATCH',{...config,confirmed:true});
