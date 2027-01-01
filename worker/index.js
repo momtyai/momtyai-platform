@@ -262,7 +262,7 @@ const pendingReview = "state='draft',review_state='pending',review_revision=revi
 
 async function videoStorageReady(db) {
   const sql=db.dialect==='postgres'
-    ? "SELECT to_regclass('momty.product_videos') IS NOT NULL AS ready"
+    ? "SELECT to_regclass('product_videos') IS NOT NULL AS ready"
     : "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_videos') AS ready";
   return Boolean((await statement(db,sql).first()).ready);
 }
@@ -449,8 +449,8 @@ const recordedPayouts = 'COALESCE((SELECT SUM(p.amount) FROM seller_payout_recei
 const financeScope = env => env.VERCEL_ENV==='production' ? " AND o.payment_mode<>'test'" : '';
 // Explicit COD mode and a newly published manual price are both required.
 const manualCOD=env=>manualZoneAdmin(env)&&env.MOMTY_CHECKOUT_MODE==='cod';
-const manualZoneAdmin=env=>env.VERCEL_ENV==='production' &&
-  !env.MOMTY_DEMO_CARRIER && env.MOMTY_HOSTED_PILOT!=='1';
+const manualZoneAdmin=env=>env.MOMTY_TEST_MODE===true || (env.VERCEL_ENV==='production' &&
+  !env.MOMTY_DEMO_CARRIER && env.MOMTY_HOSTED_PILOT!=='1');
 const districtKey=value=>normalizeSearch(value).replace(/\s+/g,' ');
 function checkedZones(input){
   if(!Array.isArray(input)||input.length<3||input.length>100)fail(400,'invalid_fields');
@@ -521,6 +521,7 @@ function regionPrice(zones,governorate,city){
 // Only an owner-controlled deployment setting can authorize live checkout.
 // A rate edit in the admin panel is not authorization. No policy is fabricated.
 function buyerPolicies(env) {
+  if(env.MOMTY_TEST_MODE===true)return null;
   const version=String(env.MOMTY_POLICY_VERSION||'').trim();
   const validUrl=value=>{
     try { const u=new URL(value); return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&u.href.length<=500?u.href:null; }
@@ -531,7 +532,7 @@ function buyerPolicies(env) {
   return {version,terms,privacy,revision:JSON.stringify([version,terms,privacy])};
 }
 const ownerApproved=env=>env.MOMTY_LIVE_CHECKOUT_APPROVED==='1';
-const checkoutPaused = env => env.VERCEL_ENV === 'production' && !(manualCOD(env)&&env.activeRegions?.length&&ownerApproved(env)&&buyerPolicies(env)&&(supportContact(env).email||supportContact(env).whatsapp));
+const checkoutPaused = env => env.MOMTY_TEST_MODE===true ? !env.activeRegions?.length : env.VERCEL_ENV === 'production' && !(manualCOD(env)&&env.activeRegions?.length&&ownerApproved(env)&&buyerPolicies(env)&&(supportContact(env).email||supportContact(env).whatsapp));
 const deliveryPricingAvailable=()=>joudTariffState()==='current' && joudTariff.currencyDenomination==='new-syp' && joudTariff.effectiveDateConfirmed===true;
 const shipmentTracking=env=>deliveryOperations(env)||checkoutPaused(env);
 
@@ -958,6 +959,7 @@ function authRedirect(location, cookies = []) {
 }
 
 async function accountIdentity(request,env,mobile=false) {
+  if(Object.hasOwn(env,'RESOLVED_NATIVE_IDENTITY'))return env.RESOLVED_NATIVE_IDENTITY;
   const token = mobile?mobileToken(request):fromCookie(request,authCookie);
   if (!isToken(token)) return null;
   const account = await statement(env.DB,`SELECT a.id,a.email FROM momty_sessions s JOIN momty_accounts a
@@ -1828,6 +1830,22 @@ async function categoryRequestRoute(db,request,user,data){
   return json(existingRequest);
 }
 
+async function scopedEnvironment(request,env,path) {
+  if(!env.MOMTY_TEST_ROUTING || /^\/api\/(?:v1\/)?auth\//.test(path))return env;
+  const identity=await accountIdentity(request,env,path.startsWith('/api/v1/'));
+  if(!identity)return {...env,RESOLVED_NATIVE_IDENTITY:null};
+  // Only a database-managed membership bound to the verified native account may
+  // select the shared test schema. Never trust headers, URL flags or metadata.
+  const membership=await statement(env.DB,'SELECT role FROM test_mode_accounts WHERE account_id=?',identity.id).first();
+  if(!membership)return {...env,RESOLVED_NATIVE_IDENTITY:identity};
+  if(!['buyer','seller','admin'].includes(membership.role)||!env.MOMTY_TEST_DB||
+    typeof env.MOMTY_TEST_SIMULATOR!=='function')fail(503,'service_unavailable');
+  const testIdentity={...identity,admin:membership.role==='admin',testRole:membership.role};
+  return {...env,DB:env.MOMTY_TEST_DB,RESOLVED_NATIVE_IDENTITY:testIdentity,MOMTY_TEST_MODE:true,
+    MOMTY_CHECKOUT_MODE:'cod',MOMTY_LIVE_CHECKOUT_APPROVED:'0',MOMTY_DEMO_CARRIER:env.MOMTY_TEST_SIMULATOR,
+    MOMTY_SUPPORT_EMAIL:'',MOMTY_SUPPORT_WHATSAPP:'',MOMTY_PUBLIC_DEMOS:'0'};
+}
+
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
@@ -1846,12 +1864,12 @@ async function api(request, env, path) {
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (mobile&&path==='/api/config')return json({api_version:1,catalog:{pagination:'cursor',max_page_size:50},
     auth:{password:supabaseEnabled(env),transport:'bearer',session_seconds:86400},notifications:{inbox:true,poll_seconds:45,push:false},
-    checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},languages:['ar','en']});
+    checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},...(env.MOMTY_TEST_MODE===true?{test_mode:true}:{}),languages:['ar','en']});
   if (path.startsWith('/api/auth/')) return authentication(request, env, path,mobile);
   if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
-    return json({ status: 'ok', database: 'connected', schema: 'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
+    return json({ status: 'ok', database: 'connected', schema: env.MOMTY_TEST_MODE===true?'momty_test':'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
   }
   const estimateProduct=path.match(/^\/api\/products\/([a-f0-9-]+)\/delivery-estimate$/i)?.[1];
   if(estimateProduct&&method==='GET')return json(await productDeliveryEstimate(db,request,estimateProduct,env));
@@ -1950,6 +1968,8 @@ async function api(request, env, path) {
   if (method === 'GET' && path === '/api/me' && !user) return json(manualCOD(env)?{signedIn:false,manualCOD:true,activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),cashOnDelivery:true}:checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
   if(user.id===houseId)fail(403,'forbidden');
+  if(user.testRole && path.startsWith('/api/seller/') && user.testRole!=='seller')fail(403,'forbidden');
+  if(user.testRole && user.testRole!=='buyer' && (path==='/api/orders'||path.startsWith('/api/orders/')||path.startsWith('/api/checkout/')))fail(403,'forbidden');
   const returnItem=path.match(/^\/api\/order-items\/([a-f0-9-]+)\/return-transport$/i)?.[1];
   if (method==='GET' && returnItem && uuid.test(returnItem)) return returnTransportTimeline(db,user,returnItem);
   const purchasedPhoto = path.match(/^\/api\/order-items\/([a-f0-9-]+)\/photo$/i)?.[1];
@@ -2536,6 +2556,7 @@ async function api(request, env, path) {
   if (method === 'GET' && path === '/api/me') {
     if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,pickup_active:link.pickup_active,dispatch_enabled:false};}
     return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
+    ...(user.testRole?{testMode:true,testRole:user.testRole}:{}),
     manualZoneAdmin:Boolean(user.admin&&manualZoneAdmin(env)),manualCOD:manualCOD(env),activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),deliveryPricingAvailable:deliveryPricingAvailable(),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
   }
   if (method === 'POST' && path === '/api/seller/register') {
@@ -2766,7 +2787,7 @@ export default {
     const url = new URL(request.url);
     const {pathname} = url;
     if (pathname.startsWith('/api/')) {
-      try { return await api(request, env, pathname); }
+      try { return await api(request, await scopedEnvironment(request,env,pathname), pathname); }
       catch (error) {
         if (error instanceof RequestError) return json({ error: error.message }, error.status);
         if(String(error).includes('category_unavailable'))return json({error:'category_unavailable'},409);

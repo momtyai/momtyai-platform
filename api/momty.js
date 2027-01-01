@@ -4,7 +4,7 @@ import { openPostgres, usePostgres } from '../server/postgres.js';
 import { pilotPreviewConfiguration } from '../server/pilot-preview.js';
 import { simulateJoudUpdate } from '../scripts/joud-demo.mjs';
 
-let adapter;
+let adapter, testAdapter, pool;
 
 async function handle(request) {
   const url=new URL(request.url);
@@ -37,13 +37,14 @@ async function handle(request) {
     }
     if (url.pathname.startsWith('/api/') && url.pathname!=='/api/auth/options') {
       adapter ||= (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.MOMTY_POSTGRES_URL)
-        ? usePostgres(openPostgres(process.env))
+        ? usePostgres(pool ||= openPostgres(process.env))
         : database(openDatabase(process.env));
     }
     const production=process.env.VERCEL_ENV==='production';
+    if (production && pool) testAdapter ||= usePostgres(pool,"momty_test");
     return await worker.fetch(sanitized,{
       ...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'0',
-      ...(production ? {MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:process.env.MOMTY_CHECKOUT_MODE==='cod' ? 'cod' : 'request'} : {})
+      ...(production ? {MOMTY_TEST_ROUTING:true,MOMTY_TEST_DB:testAdapter,MOMTY_TEST_SIMULATOR:simulateJoudUpdate,MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:process.env.MOMTY_CHECKOUT_MODE==='cod' ? 'cod' : 'request'} : {})
     });
   } catch (error) {
     console.error(error.message);

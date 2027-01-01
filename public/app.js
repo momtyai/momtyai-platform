@@ -373,6 +373,8 @@ document.addEventListener('click',event=>{
   }catch{/* Standard parent link remains usable. */}
 });
 function shell() {
+  const testRoleLabel={buyer:t('Buyer','مشتري'),seller:t('Seller','بائع'),admin:t('Admin','إدارة')}[me.testRole];
+  const testBanner=me.testMode?'<div class="test-mode-banner" role="status">'+t('TEST MODE','وضع الاختبار')+' · '+html(testRoleLabel)+' · '+t('Fictional orders, shipping and payment only','طلبات وتوصيل ومدفوعات افتراضية فقط')+'</div>':'';
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
   const header = $('#header');
@@ -399,6 +401,7 @@ function shell() {
     header.innerHTML = `<div class="workspace-brand">${brand(withLang(workspacePath))}<span>${label}</span></div>
       <div class="tools">${languageLink}${notificationBell()}${profileLink()}</div>`;
     footer.innerHTML = '';
+    header.insertAdjacentHTML('beforeend',testBanner);
     scopeTourLinks(header);
     return;
   }
@@ -421,8 +424,9 @@ function shell() {
   footer.innerHTML = `${brand()}<nav class="nav" aria-label="${t('Help and account links','روابط المساعدة والحساب')}">
     ${helpLink()}
     <a href="/stores">${t('Our shops','متاجرنا')}</a>
-    ${!me.seller?'<a href="'+withLang('/seller/signup')+'">'+t('Sell on Momty','بِع على مومتي')+'</a>':''}
+    ${!me.seller&&!me.testMode?'<a href="'+withLang('/seller/signup')+'">'+t('Sell on Momty','بِع على مومتي')+'</a>':''}
   </nav>`;
+  header.insertAdjacentHTML('beforeend',testBanner);
   if (tour) header.querySelector('.header-search').insertAdjacentHTML('beforeend',`<input type="hidden" name="tour" value="${tour}">`);
   scopeTourLinks(header);
   scopeTourLinks(footer);
@@ -3111,12 +3115,13 @@ async function render() {
 }
 
 let requestId = read('momty-request-id', null);
+function testStorageKey(key) {return me.testMode?'momty-test-'+me.testRole+'-'+key:key;}
 function saveBag() {
-  write('momty-market-bag',bag);
+  write(testStorageKey('momty-market-bag'),bag);
   requestId = null;
   checkoutQuote = null;
   deliveryEstimate=null;
-  write('momty-request-id',null);
+  write(testStorageKey('momty-request-id'),null);
 }
 
 async function addToBag(id,variantId,quantity) {
@@ -3372,7 +3377,7 @@ main.addEventListener('submit', event => {
       case 'checkout': {
         if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
-        write('momty-request-id',requestId);
+        write(testStorageKey('momty-request-id'),requestId);
         await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId,...(checkoutQuote.policies?{acceptedPolicies:fields.acceptedPolicies==='on',policyRevision:checkoutQuote.policies.revision}:{})});
         bag=[];
         saveBag();
@@ -3825,11 +3830,12 @@ async function start() {
       .then(product=>({product}),error=>({error}));
   }
   try {
-    const tasks = [loadTaxonomy(),api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; me.checkoutPaused=true; })];
+    const tasks = [loadTaxonomy(),api('me').then(value => { me = value; if(me.testMode){bag=read(testStorageKey('momty-market-bag'),[]);requestId=read(testStorageKey('momty-request-id'),null);} authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; me.checkoutPaused=true; })];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
       catalogUnavailable = true;
     }).finally(()=>{catalogPending=false;}));
     await Promise.all(tasks);
+    if(me.testMode&&route==='/account'&&me.testRole!=='buyer'){location.replace(withLang(me.testRole==='admin'?'/admin':'/seller'));return;}
     await Promise.all([
       me.signedIn && !workspacePath ? api('favorite-ids').catch(()=>[]).then(ids=>{for (const id of ids) favoriteIds.add(id);}) : Promise.resolve(),
       loadSavedProfileAddress()

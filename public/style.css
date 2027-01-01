@@ -729,3 +729,5 @@ main>.go-back+.section,main>.go-back+.workspace {padding-block-start:6px}
   .catalog-main .grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
   .catalog-empty { min-height:252px; }
 }
+
+.test-mode-banner{grid-column:1/-1;flex-basis:100%;width:100%;text-align:center;padding:8px 12px;border-radius:6px;background:#fff1cc;color:#7d4512;font-size:13px;font-weight:700;line-height:1.4;}

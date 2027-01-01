@@ -56,13 +56,14 @@ export function postgresDatabase(transaction) {
   };
 }
 
-export function usePostgres(pool) {
+export function usePostgres(pool, schema = "momty") {
+  if (!["momty","momty_test"].includes(schema)) throw new Error("Invalid DB scope");
   return postgresDatabase(async run => {
     const client = await pool.connect();
     let failure;
     try {
       await client.query('BEGIN');
-      await client.query('SET LOCAL search_path = momty, pg_catalog');
+      await client.query(schema==='momty_test'?'SET LOCAL search_path = momty_test, pg_catalog':'SET LOCAL search_path = momty, pg_catalog');
       const result = await run(client);
       await client.query('COMMIT');
       return result;
