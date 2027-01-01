@@ -339,8 +339,8 @@ function backLink(){
   else if(ownTab&&(tab==='own-new'||pageUrl.searchParams.has('edit')||pageUrl.searchParams.has('archive')))target=tabLink('/admin','own-listings');
   else if(route==='/seller'&&(tab==='new'||pageUrl.searchParams.has('edit')||pageUrl.searchParams.has('archive')))target=tabLink('/seller','listings');
   else if(workspacePath&&tab)target=pageUrl.searchParams.has('shipment')||pageUrl.searchParams.has('ref')?tabLink(workspacePath,tab):workspacePath;
-  else if(['/account','/shop','/stores','/favorites','/bag','/help','/orders','/seller/signup','/login','/signup'].includes(route))
-    target=route==='/orders'&&pageUrl.searchParams.has('ref')?'/orders':route==='/shop'?'/':'/shop';
+  else if(['/account','/stores','/favorites','/bag','/help','/orders','/seller/signup','/login','/signup'].includes(route))
+    target=route==='/orders'&&pageUrl.searchParams.has('ref')?'/orders':'/shop';
   if(!target)return '';
   return `<a data-go-back class="go-back" href="${html(target.includes('?')?target:withLang(target))}"><span aria-hidden="true">${t('←','→')}</span> ${t('Back','رجوع')}</a>`;
 }
@@ -728,7 +728,7 @@ function shop() {
   const matches = tour || deliveryDemo ? catalog.filter(matchesSearch) : catalog;
   const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
   const activeGroup=department||productDepartments.find(group=>activeTaxonomy().some(row=>row.key===selected&&row.department===group.key));
-  const title=selected?category(selected):activeGroup?t(activeGroup.en,activeGroup.ar):t('Shop all','تسوّق الكل');
+  const title=selected?category(selected):activeGroup?html(t(activeGroup.en,activeGroup.ar)):'';
   const clean=new URLSearchParams({lang});
   if(activeGroup)clean.set('department',activeGroup.key);
   if(categoryFilter&&!retired)clean.set('category',categoryFilter);
@@ -737,23 +737,17 @@ function shop() {
   const all='/shop?'+new URLSearchParams({lang,...(tour?{tour}:{})});
   const refinements=Number(age!==null)+Number(max!==null)+Number(onlyStock);
   const fmt=new Intl.NumberFormat(lang,{maximumFractionDigits:0});
-  const categories=activeGroup?activeTaxonomy().filter(row=>row.department===activeGroup.key):[];
-  const categoryNav=activeGroup&&categories.length>1
-    ? '<a href="'+html(catalogLink(activeGroup.key))+'" '+(!selected&&!retired?'aria-current="page"':'')+'>'+t('All in this department','كل منتجات القسم')+'</a>'+categories.map(row=>'<a href="'+html(catalogLink(activeGroup.key,row.key))+'" '+(selected===row.key?'aria-current="page"':'')+'>'+category(row.key)+'</a>').join('')
-    : productDepartments.filter(group=>activeTaxonomy().some(row=>row.department===group.key)).map(group=>'<a href="'+html(catalogLink(group.key))+'" '+(group.key===activeGroup?.key?'aria-current="page"':'')+'>'+html(t(group.en,group.ar))+'</a>').join('');
   const filters=Boolean(q||refinements);
   const noResults=retired
     ? [t('This category is no longer available','هذا القسم لم يعد متاحاً'),t('Choose another department to keep shopping.','اختر قسماً آخر لمتابعة التسوق.'),all,t('Browse all products','تصفّح كل المنتجات')]
     : filters
       ? [t('No matching products','لا توجد منتجات مطابقة'),t('Try a different price or age, or clear your search and filters.','جرّب سعراً أو عمراً مختلفاً، أو امسح البحث والفلاتر.'),clear,t('Clear search and filters','امسح البحث والفلاتر')]
       : [t('No products in this view yet','لا توجد منتجات في هذا القسم حالياً'),t('Explore the other departments while new products are being added.','تصفّح الأقسام الأخرى ريثما تُضاف منتجات جديدة.'),all,t('Browse all products','تصفّح كل المنتجات')];
-  const results=catalogStatus()||`<div class="catalog-results-bar"><strong>${fmt.format(matches.length)} ${t('products displayed','منتج معروض')}</strong>${q?'<span class="catalog-search-term">'+t('Search: ','البحث: ')+html(q)+'</span>':''}</div>`+
-    (matches.length&&!retired?cards(matches):`<div class="catalog-empty"><span class="catalog-empty-icon">${icon('search')}</span><h3>${noResults[0]}</h3><p>${noResults[1]}</p>${button(noResults[3],noResults[2],true)}</div>`);
+  const count=fmt.format(matches.length)+' '+t(matches.length===1?'product':'products','منتج');
+  const heading=q?t('Results for','نتائج البحث عن')+' «'+html(q)+'»':title;
+  const results=(taxonomyUnavailable?'<p class="notice">'+t('Categories unavailable. Try again.','تعذّر تحميل الأقسام. حاول مجدداً.')+'</p>':'')+(catalogStatus()||`<div class="catalog-results-bar"><h1>${heading||count}</h1>${heading?'<span>'+count+'</span>':''}</div>`+
+    (matches.length&&!retired?cards(matches):`<div class="catalog-empty"><span class="catalog-empty-icon">${icon('search')}</span><h3>${noResults[0]}</h3><p>${noResults[1]}</p>${button(noResults[3],noResults[2],true)}</div>`));
   return `<section class="section catalog-page">
-    <div class="catalog-heading"><nav aria-label="${t('Catalog location','موقعك في المتجر')}" class="catalog-crumb"><a href="${html(all)}">${t('All products','كل المنتجات')}</a>${activeGroup?' <span aria-hidden="true"> / </span> '+(selected?'<a href="'+html(catalogLink(activeGroup.key))+'">'+html(t(activeGroup.en,activeGroup.ar))+'</a>':'<span aria-current="page">'+html(t(activeGroup.en,activeGroup.ar))+'</span>'):''}${selected?' <span aria-hidden="true"> / </span> <span aria-current="page">'+category(selected)+'</span>':''}</nav>
-      <div class="heading-row"><h2>${title}</h2></div>
-      <div class="catalog-subcategories" data-inline-categories>${taxonomyUnavailable?'<p class="notice">'+t('Categories unavailable. Try again.','تعذّر تحميل الأقسام. حاول مجدداً.')+'</p>':categoryNav}</div>
-    </div>
     <div class="catalog-layout">
       <aside class="catalog-sidebar" aria-label="${t('Product filters','فلاتر المنتجات')}">
         <details class="catalog-filter-panel" ${window.matchMedia('(min-width: 820px)').matches||refinements?'open':''}>
@@ -3141,10 +3135,6 @@ async function render() {
     if(currentSelect&&freshSelect){const oldValue=currentSelect.dataset.taxonomyLoaded?currentSelect.value:null;currentSelect.innerHTML=freshSelect.innerHTML;if(oldValue&&[...currentSelect.options].some(option=>option.value===oldValue))currentSelect.value=oldValue;currentSelect.dataset.taxonomyLoaded='1';}
     const currentInline=main.querySelector('[data-inline-categories]'),newInline=template.content.querySelector('[data-inline-categories]');
     if(currentInline&&newInline)currentInline.innerHTML=newInline.innerHTML;
-    const currentCrumb=main.querySelector('.catalog-crumb'),freshCrumb=template.content.querySelector('.catalog-crumb');
-    if(currentCrumb&&freshCrumb)currentCrumb.innerHTML=freshCrumb.innerHTML;
-    const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
-    if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
   const homeGrid=main.querySelector('[data-home-picks]');
   const recent=lastChoice('product');

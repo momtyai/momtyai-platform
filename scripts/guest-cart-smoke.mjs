@@ -101,6 +101,19 @@ try {
   assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
   await page.goto(origin+'/shop?lang=ar&department=feeding');
   await page.locator('.card-product').first().waitFor();
+  for(const view of [390,1440]){
+    await page.setViewportSize({width:view,height:844});
+    for(const path of ['/shop?lang=ar','/shop?lang=ar&department=feeding']){
+      await page.goto(origin+path);
+      await page.locator('.card-product').first().waitFor();
+      assert.equal(await page.locator('[data-go-back],.catalog-heading,.catalog-subcategories,.catalog-crumb').count(),0);
+      assert.equal(await page.locator('.catalog-results-bar h1').count(),1);
+      assert.equal(await page.locator('.catalog-nav .catalog-trigger').count()>0,true);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      if(process.env.CATALOG_CAPTURE)await page.screenshot({path:process.env.CATALOG_CAPTURE+view+(path.includes('feeding')?'feeding':'all')+'.png'});
+    }
+  }
+  await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>localStorage.setItem('momty-market-bag',JSON.stringify([{id:'stale-product',quantity:2,price:10}])));
   await page.reload();
   await page.locator('.card-product').first().waitFor();
