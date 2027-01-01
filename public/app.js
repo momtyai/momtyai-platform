@@ -1542,12 +1542,26 @@ function bagSummary(total,remembered){
 
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
-  const lines=list(bag.map(item=>`<li><div class="order-line">
+  const line=item=>`<li><div class="order-line">
     ${tour||deliveryDemo?'':`<img class="order-thumb" data-product-photo src="/api/products/${encodeURIComponent(item.id)}/photo${item.variant?'?variant='+encodeURIComponent(item.variant):''}" alt="${t('Product photo','صورة المنتج')}" loading="lazy">`}
     <div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
     <small>${item.variant_label?optionName(item.variant_label,item.variant_attributes)+' · ':''}${t('Unit price','سعر القطعة')} <bdi>${money(item.price)}</bdi> × ${item.quantity} = <bdi>${money(item.price*item.quantity)}</bdi></small></div></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
-    <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
+    <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`;
+  const groups=new Map();
+  for(const [index,item] of bag.entries()){
+    const key=item.shop_slug;
+    if(!groups.has(key))groups.set(key,{seller:item.seller,indices:[],subtotal:0});
+    const shop=groups.get(key);
+    shop.indices.push(index);
+    shop.subtotal+=item.price*item.quantity;
+  }
+  const lines=groups.size>1&&!checkoutQuote?[...groups.values()].map(shop=>`
+    <section class="bag-shop">
+      <h2>${html(shop.seller)}</h2>
+      ${list(shop.indices.map(i=>line(bag[i])))}
+      <div data-shop-costs="${shop.indices.join(',')}" data-amount="${shop.subtotal}">${costRows(shop.subtotal,null)}</div>
+    </section>`).join(''):list(bag.map(line));
   const remembered=lastChoice('area');
   const district=remembered&&remembered!=='other'?selectedEstimateDestination(remembered):null;
   const address=checkoutAddress||savedProfileAddress||(district&&me.testMode?{governorate:district.governorate,city:district.area}:null)||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
@@ -2987,12 +3001,17 @@ function bindDeliveryControls(){
     if(!costs)return;
     const current=++revision;
     const subtotal=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
+    const shops=[...main.querySelectorAll('[data-shop-costs]')];
+    for(const node of shops)node.innerHTML=costRows(Number(node.dataset.amount),null);
     costs.innerHTML=costRows(subtotal,null);
     if(!destination)return;
     try{
       const result=await api('basket/progress','POST',{items:bagPayload(),destination});
       if(!costs.isConnected||current!==revision)return;
       if(!Number.isSafeInteger(result.delivery))throw Error();
+      const quotes=shops.map(node=>result.shipments.find(shop=>shop.lines.join(',')===node.dataset.shopCosts));
+      if(quotes.some(shop=>!shop))throw Error();
+      shops.forEach((node,i)=>{node.innerHTML=costRows(quotes[i].subtotal,quotes[i].delivery);});
       costs.innerHTML=costRows(result.subtotal,result.delivery);
     }catch{
       if(costs.isConnected&&current===revision)costs.querySelector('[data-delivery]').textContent=t('Price unavailable','السعر غير متاح');
@@ -3238,7 +3257,7 @@ async function validateCart(items) {
     try{
       const product=await api('products/'+encodeURIComponent(item.id));
       const entry=item.variant?product.variants?.find(v=>v.id===item.variant):product.variants?.length?null:product;
-      return product.currency==='SYP'&&entry?.stock>0?{...item,name_en:product.name_en,name_ar:product.name_ar,price:entry.price,quantity:Math.min(item.quantity,entry.stock,20),variant_label:item.variant?entry.label:undefined,variant_attributes:entry.attributes}:null;
+      return product.currency==='SYP'&&entry?.stock>0?{...item,seller:product.seller,shop_slug:product.shop_slug,name_en:product.name_en,name_ar:product.name_ar,price:entry.price,quantity:Math.min(item.quantity,entry.stock,20),variant_label:item.variant?entry.label:undefined,variant_attributes:entry.attributes}:null;
     }catch(error){if(error.message==='not_found')return null;throw error;}
   }));
   return result.filter(Boolean);
@@ -3280,7 +3299,7 @@ async function addToBag(id,variantId,quantity) {
   const next=(existing?.quantity||0)+quantity;
   if (!Number.isSafeInteger(quantity)||quantity<1||next>Math.min(variant?.stock??product.stock,20)||(!existing&&bag.length>=20)) throw new Error('product_unavailable');
   const price=variant?.price??product.price;
-  const selection={variant_label:variant?.label,variant_attributes:variant?.attributes};
+  const selection={seller:product.seller,shop_slug:product.shop_slug,variant_label:variant?.label,variant_attributes:variant?.attributes};
   if (existing) Object.assign(existing,selection,{quantity:next,price});
   else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,...selection});
   saveBag();

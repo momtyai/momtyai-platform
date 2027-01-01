@@ -57,6 +57,10 @@ try {
   const origin='http://localhost:'+server.address().port;
   const executablePath=process.env.CHROMIUM_PATH||(await (await import(pathToFileURL(require.resolve('@sparticuz/chromium')).href)).default.executablePath());
   browser=await chromium.launch({executablePath,args:['--no-sandbox','--disable-dev-shm-usage']});
+  if(process.argv.includes("--multi-shop")){
+    const {checkShops}=await import("./multi-shop-smoke.mjs");
+    await checkShops({browser,origin,pg});
+  }else{
   const context=await browser.newContext({viewport:{width:390,height:844}});
   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   const page=await context.newPage();
@@ -129,6 +133,7 @@ try {
   assert.equal(await other.locator('.card-product').count(),16);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   console.log('PASS: guest catalog, category, detail, stale cart discarded, guest add, real native sign-in flow with local mock provider, cart retained, checkout, fresh browser cart empty; mobile and desktop.');
+  }
 }finally{
   globalThis.fetch=realFetch;
   if(browser)await browser.close();

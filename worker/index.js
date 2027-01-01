@@ -625,10 +625,10 @@ async function manualBasketEstimate(db,data){
   const rate=regionPrice((await manualRates(db)).zones,dest?.governorate,dest?.area||dest?.city);
   if(rate==null)fail(409,'delivery_quote_unavailable');
   const items=await quoteProducts(db,data.items);
-  const vendors=new Map(items.map(({product})=>[product.seller_id,{seller:product.seller,delivery:rate*100}]));
-  const subtotal=items.reduce((total,item)=>total+item.quantity*item.price,0);
-  const delivery=vendors.size*rate*100;
-  return {subtotal,delivery,total:subtotal+delivery,currency:'SYP',shipments:[...vendors.values()]};
+  const shipments=basketProgress(items,0).map(({seller,lines,subtotal})=>({seller,lines,subtotal,delivery:rate*100}));
+  const subtotal=shipments.reduce((sum,shop)=>sum+shop.subtotal,0);
+  const delivery=shipments.reduce((sum,shop)=>sum+shop.delivery,0);
+  return {subtotal,delivery,total:subtotal+delivery,currency:'SYP',shipments};
 }
 
 async function previewBasket(db,request,env) {

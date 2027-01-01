@@ -737,3 +737,6 @@ main>.go-back+.section,main>.go-back+.workspace {padding-block-start:6px}
 .cost-lines dd{margin:0;font-weight:600}
 .cost-lines>div:last-child:not(:only-child){border-top:1px solid var(--line);margin-top:6px;padding-top:10px;font-size:1.15rem;font-weight:700;color:var(--accent)}
 [data-bag-area]{width:100%;min-width:0}
+.bag-shop h2{overflow-wrap:anywhere;margin:12px 0}
+.bag-shop+.bag-shop{border-top:2px solid var(--line);padding-top:12px;margin-top:18px}
+.bag-shop .cost-lines{background:var(--paper);padding:8px 12px;border:1px solid var(--line);border-radius:12px}
