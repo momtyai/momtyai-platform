@@ -28,7 +28,7 @@ try {
     return run({async query(sql,args){const r=await tx.query(sql,args);return {...r,rowCount:r.affectedRows}}});
   }));
   const env={DB:db('momty'),MOMTY_TEST_DB:db('momty_test'),MOMTY_TEST_ROUTING:true,MOMTY_PUBLIC_TEST_CATALOG:true,
-    MOMTY_TEST_SIMULATOR:simulateJoudUpdate,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PUBLIC_DEMOS:'0',VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'request',
+    MOMTY_ADDITIONAL_ADMIN_IDS:ids.admin,MOMTY_TEST_SIMULATOR:simulateJoudUpdate,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PUBLIC_DEMOS:'0',VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'request',
     SUPABASE_URL:'https://mock-auth.momty.test',SUPABASE_PUBLISHABLE_KEY:'mock-test-only'};
   globalThis.fetch=async(url,options)=>{
     const target=new URL(url);
@@ -44,6 +44,7 @@ try {
   };
   server=createServer(async(req,res)=>{
     try{
+      if(process.argv.includes('--bundles')&&req.headers['x-fixture-session'])req.headers.cookie=req.headers['x-fixture-session'];
       const parts=[];for await(const chunk of req)parts.push(chunk);
       const request=new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(parts.length?{body:Buffer.concat(parts),duplex:'half'}:{})});
       const response=await worker.fetch(request,env);
@@ -57,7 +58,10 @@ try {
   const origin='http://localhost:'+server.address().port;
   const executablePath=process.env.CHROMIUM_PATH||(await (await import(pathToFileURL(require.resolve('@sparticuz/chromium')).href)).default.executablePath());
   browser=await chromium.launch({executablePath,args:['--no-sandbox','--disable-dev-shm-usage']});
-  if(process.argv.includes("--multi-shop")){
+  if(process.argv.includes("--bundles")){
+    const {checkBundles}=await import("./bundle-smoke.mjs");
+    await checkBundles({browser,origin,pg,ids});
+  }else if(process.argv.includes("--multi-shop")){
     const {checkShops}=await import("./multi-shop-smoke.mjs");
     await checkShops({browser,origin,pg});
   }else{

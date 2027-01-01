@@ -11,7 +11,9 @@ const publicPrice = `COALESCE(
 const offerPrice=`COALESCE(
   (SELECT MIN(COALESCE(a.offer_price,v.price)) FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(offer_price) FROM active_offers WHERE product_id=p.id),${publicPrice})`;
-const publicStock = 'COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock)';
+const heldUnits=`COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE p.id IN (h.first_id,h.second_id)),0)`;
+const freeStock=`(CASE WHEN p.stock>${heldUnits} THEN p.stock-${heldUnits} ELSE 0 END)`;
+const publicStock = `COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),${freeStock})`;
 // A catalog feed must not embed base64 image bodies in JSON. Keep the private
 // snapshot and product detail unchanged; the visibility-checked photo route
 // handles inline covers and still fails closed when the listing is withdrawn.
@@ -106,11 +108,94 @@ const pairings={
   nursery:['newborn','toys','clothing'],toys:['nursery','travel','clothing'],
   safety:['nursery','travel'],travel:['car_seats','diapering','toys'],car_seats:['travel','toys']
 };
-async function productSuggestions(db,source,similar,scope){
+const bundleEligible=`p.currency='SYP' AND p.stock>0
+  AND NOT EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id)
+  `;
+const features=db=>statement(db,'SELECT bundles,show_similar AS "similar",complements FROM shopping_features WHERE id=1').first();
+async function bundleRoute(db,method,data,user,admin){
+  if(method==='GET'){
+    const offers=await rows(db,`SELECT b.*,a.stock-COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE h.id<>b.id AND a.id IN (h.first_id,h.second_id)),0) AS first_stock,z.stock-COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE h.id<>b.id AND z.id IN (h.first_id,h.second_id)),0) AS second_stock,s.name AS seller,a.name_ar AS first_ar,a.name_en AS first_en,
+      z.name_ar AS second_ar,z.name_en AS second_en
+      FROM shop_bundles b JOIN sellers s ON s.id=b.seller_id JOIN products a ON a.id=b.first_id JOIN products z ON z.id=b.second_id
+      ${admin?'':'WHERE b.seller_id=?'} ORDER BY b.remaining DESC,b.id`,...admin?[]:[user.id]);
+    const eligible=admin?[]:await rows(db,`SELECT p.id,p.name_en,p.name_ar,p.price,${cardPhoto},${freeStock} AS stock FROM products p JOIN sellers s ON s.id=p.seller_id
+      WHERE p.seller_id=? AND ${visible(db)} AND ${bundleEligible} AND ${freeStock}>0 ORDER BY p.name_en`,user.id);
+    return json({offers,eligible,settings:await features(db)});
+  }
+  if(method==='PATCH'){
+    const value=integer(data.value,0,1);
+    if(data.feature){
+      if(!admin)fail(403,'forbidden');
+      if(!['bundles','similar','complements'].includes(data.feature))fail(400,'invalid_fields');
+      await statement(db,'UPDATE shopping_features SET '+(data.feature==='similar'?'show_similar':data.feature)+'=? WHERE id=1',value).run();
+    }else{
+      if(!uuid.test(data.id))fail(400,'invalid_fields');
+      const result=await statement(db,admin?'UPDATE shop_bundles SET blocked=? WHERE id=?':
+        'UPDATE shop_bundles SET enabled=? WHERE id=? AND seller_id=? AND blocked=0',value,data.id,...admin?[]:[user.id]).run();
+      if(!result.meta.changes)fail(403,'forbidden');
+    }
+    return json({ok:true});
+  }
+  if(method!=='POST'||admin)fail(403,'forbidden');
+  if(!(await features(db)).bundles)fail(403,'forbidden');
+  const {first,second}=data;
+  if(!uuid.test(first)||!uuid.test(second)||first===second)fail(400,'invalid_fields');
+
+  const pair=await rows(db,`SELECT p.id,p.price,${freeStock} AS stock FROM products p JOIN sellers s ON s.id=p.seller_id
+    WHERE p.seller_id=? AND p.id IN (?,?) AND ${visible(db)} AND ${bundleEligible}`,user.id,first,second);
+  if(pair.length!==2)fail(409,'product_unavailable');
+  const max=Math.min(...pair.map(p=>p.stock));
+  const limit=integer(data.all===true?max:data.limit,1,max);
+  const [a,b]=[first,second].map(id=>pair.find(p=>p.id===id).price);
+  const net=integer(data.syp,2,Math.floor((a+b-1)/100))*100;
+  const left=Math.max(1,Math.min(a,net-1,Math.round(net*a/(a+b)/100)*100));
+  if(net-left>b)fail(400,'invalid_fields');
+  const id=crypto.randomUUID();
+  await statement(db,`INSERT INTO shop_bundles(id,seller_id,first_id,second_id,first_base,second_base,first_net,second_net,quantity_limit,remaining,exclusive_stock)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`,id,user.id,first,second,a,b,left,net-left,limit,limit,Number(data.reserve===true)).run();
+  return json({id},201);
+}
+const liveBundle='b.enabled=1 AND b.blocked=0 AND b.remaining>0 AND (SELECT bundles FROM shopping_features WHERE id=1)=1';
+async function publicBundles(db,id){
+  const result=await rows(db,`SELECT b.id AS offer_id,b.first_id,b.first_net+b.second_net AS regular,b.effective_first,b.effective_second,b.title,b.ends_at,b.remaining,
+      p.stock-COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE p.id IN (h.first_id,h.second_id) AND h.id<>b.id),0) AS usable,${cardColumns}
+    FROM priced_bundles b JOIN products p ON p.id IN (b.first_id,b.second_id) AND p.seller_id=b.seller_id
+    JOIN sellers s ON s.id=p.seller_id
+    WHERE ? IN (b.first_id,b.second_id) AND ${liveBundle} AND ${visible(db)} AND ${bundleEligible}
+    AND p.price=CASE WHEN p.id=b.first_id THEN b.first_base ELSE b.second_base END
+    ORDER BY b.remaining DESC,b.id`,id);
+  const groups=new Map();
+  for(const {offer_id,first_id,regular,effective_first,effective_second,title,ends_at,remaining,usable,...card} of result){
+    if(!groups.has(offer_id))groups.set(offer_id,{id:offer_id,remaining,regular,title,ends_at,items:[]});
+    groups.get(offer_id).remaining=Math.min(groups.get(offer_id).remaining,usable);
+    groups.get(offer_id).items.push({...card,net:card.id===first_id?effective_first:effective_second});
+  }
+  return [...groups.values()].filter(g=>g.remaining>0&&g.items.length===2&&g.items.reduce((n,i)=>n+i.price-i.net,0)>0).slice(0,4);
+}
+async function checkBundles(db,items){
+  const ids=[...new Set(items.map(i=>i.bundle).filter(Boolean))];
+  if(!ids.length)return;
+  const offers=await rows(db,`SELECT b.* FROM priced_bundles b WHERE ${liveBundle} AND b.id IN (${ids.map(()=>'?')})`,...ids);
+  for(const id of ids){
+    const pair=items.filter(i=>i.bundle===id),offer=offers.find(o=>o.id===id);
+    if(!offer||pair.length!==2||pair[0].quantity>offer.remaining||pair[0].quantity!==pair[1].quantity)fail(409,'quote_changed');
+    if(pair.reduce((n,i)=>n+i.product.price-i.price,0)<=0)fail(409,'quote_changed');
+    for(const side of ['first','second']){
+      const line=pair.find(i=>i.id===offer[side+'_id']);
+      if(!line||line.variant||line.product.seller_id!==offer.seller_id||
+        line.product.catalog_price!==offer[side+'_base']||line.price!==offer['effective_'+side])fail(409,'quote_changed');
+      line.product.bundle=id;
+      line.product.campaign_id=offer.campaign_id;
+      line.product.commission_bps=offer.commission_bps;
+    }
+  }
+}
+
+async function productSuggestions(db,source,similar,scope,storefront){
   // Count each buyer once per pair, even with repeat orders or multiple variants.
   // Return public cards only. No buyer identifiers or purchase counts leave the query.
   const delivered=alias=>`${alias}.state='completed' AND ${alias}.fulfillment='delivered' AND ${alias}.return_state IS NULL`;
-  const together=await rows(db,`WITH pairs AS (
+  const together=storefront?[]:await rows(db,`WITH pairs AS (
     SELECT b.product_id,COUNT(DISTINCT o.buyer_id) AS buyers
     FROM order_items a JOIN orders o ON o.id=a.order_id
     JOIN order_items b ON b.order_id=a.order_id AND b.product_id<>a.product_id
@@ -122,8 +207,14 @@ async function productSuggestions(db,source,similar,scope){
   WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0
   ORDER BY pairs.buyers DESC,p.id LIMIT 4`,source.id);
   similar=similar.filter(card=>!together.some(p=>p.id===card.id));
+  const settings=await features(db);
+  const bundles=settings.bundles?await publicBundles(db,source.id):[];
+  if(!settings.similar)similar=[];
   const preferred=Object.hasOwn(pairings,source.category)?pairings[source.category]:[];
-  const excluded=[source.id,...similar.map(item=>item.id),...together.map(item=>item.id)];
+  const bundled=bundles.flatMap(b=>b.items.map(i=>i.id));
+  similar=similar.filter(p=>!bundled.includes(p.id));
+  if(!settings.complements)return {similar,together,bundles,complements:[],discover:[]};
+  const excluded=[source.id,...similar.map(item=>item.id),...together.map(item=>item.id),...bundled];
   const priority=preferred.length?'CASE p.category '+preferred.map((_,i)=>'WHEN ? THEN '+i).join(' ')+' ELSE 20 END':'20';
   const picks=await rows(db,`WITH candidates AS (
     SELECT p.id,p.category,${priority} AS priority,
@@ -137,7 +228,7 @@ async function productSuggestions(db,source,similar,scope){
   ORDER BY c.position_in_category,c.priority,c.id`,...preferred,source.seller_id,source.age_months,...excluded);
   const paired=picks.filter(item=>item.priority<20);
   const strip=({priority,...card})=>card;
-  return {similar,together,complements:paired.map(strip),discover:paired.length||together.length?[]:picks.map(strip)};
+  return {similar,together,bundles,complements:paired.map(strip),discover:paired.length||together.length?[]:picks.map(strip)};
 }
 async function productRecommendations(db,id,includeSuggestions=false) {
   const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en`;
@@ -145,7 +236,8 @@ async function productRecommendations(db,id,includeSuggestions=false) {
   const source=await statement(db,`SELECT ${columns} ${scope} AND p.id=?`,id).first();
   if(!source)return null;
   const profile=recommendationProfile(source);
-  const finish=similar=>includeSuggestions?productSuggestions(db,source,similar,scope):similar;
+  const finish=async similar=>includeSuggestions?productSuggestions(db,source,similar,scope,includeSuggestions==='storefront'):
+    (await features(db)).similar?similar:[];
   if(!profile.terms.length)return finish([]);
   const rank=(a,b)=>Number(b.materialMatch)-Number(a.materialMatch)||
     (a.materialMatch&&b.materialMatch?Number(b.differentShop)-Number(a.differentShop):0)||Number(b.reason==='matching_title')-Number(a.reason==='matching_title')||
@@ -739,11 +831,12 @@ async function quoteProducts(db,requested,capturePhoto=false) {
     if (seen.has(key)) fail(400,'invalid_fields');
     seen.add(key);
     const quantity=integer(item.quantity,1,20), price=integer(item.price,1,1000000000);
-    items.push({id:item.id,variant:item.variant||null,quantity,price});
+    if(item.bundle&&!uuid.test(item.bundle))fail(400,'invalid_fields');
+    items.push({id:item.id,variant:item.variant||null,quantity,price,bundle:item.bundle||null});
   }
   // One catalog snapshot for every shop, in the same order as the buyer's lines.
   const lines=items.map((_,i)=>`SELECT ${i} AS line_no,CAST(? AS TEXT) AS product_id,CAST(? AS TEXT) AS variant_id`).join(' UNION ALL ');
-  const products=await rows(db,`SELECT l.line_no,p.seller_id,p.currency,s.name AS seller,s.seller_contact,
+  const products=await rows(db,`SELECT l.line_no,p.seller_id,p.currency,p.price AS catalog_price,${freeStock} AS free_stock,s.name AS seller,s.seller_contact,
       COALESCE(a.offer_price,v.price,p.price) AS price,a.commission_bps,a.campaign_id,
       CASE WHEN v.id IS NULL THEN p.stock ELSE v.stock END AS stock,v.label AS variant_label
       ${capturePhoto?',p.name_en,p.name_ar,p.photo,v.attributes AS variant_attributes,v.photo_key,CASE WHEN v.photo_key IS NOT NULL THEN p.facts END AS variant_gallery':''}
@@ -756,10 +849,11 @@ async function quoteProducts(db,requested,capturePhoto=false) {
   if(products.length!==items.length)fail(409,'product_unavailable');
   for(const [index,item] of items.entries()){
     const product=products[index];
-    if (product.line_no!==index || product.stock<item.quantity || product.price!==item.price || product.currency!=='SYP') fail(409,'product_unavailable');
+    if (product.line_no!==index || product.stock<item.quantity || (!item.bundle&&!item.variant&&product.free_stock<item.quantity) || (!item.bundle&&product.price!==item.price) || product.currency!=='SYP') fail(409,'product_unavailable');
     if (product.photo_key) product.photo=await selectedListingPhoto(product.photo,product.variant_gallery,product.photo_key);
     item.product=product;
   }
+  await checkBundles(db,items);
   return items;
 }
 
@@ -834,11 +928,19 @@ async function placeOrder(db, env, user, data) {
   if(policies)transactions.push(statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
     VALUES(?,?,?,'buyer_policy_acceptance','accepted',?)`,'buyer-policy:'+data.id,user.email,data.id,
     JSON.stringify({account_id:user.id,version:policies.version,terms:policies.terms,privacy:policies.privacy})));
+  // Charge the pair once. A conflicting last-unit purchase fails the CHECK
+  // and rolls the order, both stock reservations and all other quotas back.
+  const quantities=new Map(quote.items.filter(i=>i.product.bundle).map(i=>[i.product.bundle,i.quantity]));
+  for(const id of [...quantities.keys()].sort()){
+    transactions.push(statement(db,'UPDATE shop_bundles SET remaining=remaining-? WHERE id=?',quantities.get(id),id));
+  }
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
+    const lineId=crypto.randomUUID();
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
-      unit_price,commission_bps,variant_id,variant_label,variant_attributes,fulfillment,delivery_fee,purchased_photo,campaign_id)
-      VALUES(?,?,?,?,?,?,?, ?, COALESCE(CAST(? AS INTEGER),(SELECT commission_bps FROM marketplace_settings WHERE id=1)),?,?,?,'requested',?,?,?)`,
-      crypto.randomUUID(),data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,product.seller_id===houseId?0:product.commission_bps??null,variant,product.variant_label,product.variant_attributes??null,deliveryFee,product.photo||null,product.campaign_id??null));
+      unit_price,commission_bps,variant_id,variant_label,variant_attributes,fulfillment,delivery_fee,purchased_photo,campaign_id,bundle_id)
+      VALUES(?,?,?,?,?,?,?, ?, COALESCE(CAST(? AS INTEGER),(SELECT commission_bps FROM marketplace_settings WHERE id=1)),?,?,?,'requested',?,?,?,?)`,
+      lineId,data.id,id,product.seller_id,product.name_en,product.name_ar,quantity,price,product.seller_id===houseId?0:product.commission_bps??null,variant,product.variant_label,product.variant_attributes??null,deliveryFee,product.photo||null,product.campaign_id??null,product.bundle??null));
+
   }
   if (quote.mode==='cod') {
     const subtotals=new Map();
@@ -886,6 +988,7 @@ async function placeOrder(db, env, user, data) {
   } catch (error) {
     if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
     if ((await basketRule(db)).revision!==quote.basketRevision)fail(409,'basket_rule_changed');
+    if (quote.items.some(i=>i.product.bundle)&&(error.code==='23514'||String(error).includes('CHECK constraint')))fail(409,'quote_changed');
     if (String(error).includes('product_unavailable')) fail(409,'product_unavailable');
     if((quote.joud||manualCOD(env))&&(error.code==='23503'||String(error).includes('FOREIGN KEY constraint failed')))fail(409,'quote_changed');
     throw error;
@@ -1655,7 +1758,11 @@ async function campaignRoute(db,method,data,user,staff) {
       JOIN products p ON p.id=cp.product_id JOIN sellers s ON s.id=p.seller_id LEFT JOIN product_variants v ON v.id=cp.option_key AND v.product_id=p.id
       WHERE cp.campaign_id IN (SELECT id FROM campaigns ORDER BY starts_at DESC LIMIT 50) ${staff?'':'AND p.seller_id=?'}`,...(staff?[]:[user.id]));
     const prices=await Promise.all(entries.map(async ({cover,facts,photo_key,...entry})=>({...entry,photo:await selectedListingPhoto(cover,facts,photo_key)})));
-    return json({campaigns,prices,rate});
+    const bundlePrices=await rows(db,`SELECT bc.*,s.name AS shop, a.name_ar AS first_ar,a.name_en AS first_en,
+      z.name_ar AS second_ar,z.name_en AS second_en,b.first_net+b.second_net AS regular FROM bundle_campaigns bc JOIN shop_bundles b ON b.id=bc.bundle_id
+      JOIN sellers s ON s.id=b.seller_id JOIN products a ON a.id=b.first_id JOIN products z ON z.id=b.second_id
+      WHERE bc.campaign_id IN (SELECT id FROM campaigns ORDER BY starts_at DESC LIMIT 50) ${staff?'':'AND b.seller_id=?'}`,...staff?[]:[user.id]);
+    return json({campaigns,prices,rate,bundlePrices});
   }
   if(staff&&method==='POST'){
     const start=integer(data.start,1,4102444800000),end=integer(data.end,start+60000,4102444800000);
@@ -1676,9 +1783,21 @@ async function campaignRoute(db,method,data,user,staff) {
     return json({ok:true});
   }
   if(!staff&&method==='POST'){
-    const id=text(data.id,36,36),productId=text(data.product,36,36);
+    const id=text(data.id,36,36);
     const campaign=await statement(db,'SELECT * FROM campaigns WHERE id=? AND cancelled=0 AND ends_at>?',id,Date.now()).first();
     if(!campaign||rate==null||campaign.commission_bps>=rate)fail(409,'campaign_terms');
+    if(data.bundle){
+      const b=await statement(db,`SELECT b.* FROM shop_bundles b JOIN products a ON a.id=b.first_id JOIN products z ON z.id=b.second_id
+        WHERE b.id=? AND b.seller_id=? AND a.price=b.first_base AND z.price=b.second_base AND a.stock>0 AND z.stock>0 AND ${liveBundle}`,data.bundle,user.id).first();
+      if(!b)fail(409,'campaign_terms');
+      const base=b.first_net+b.second_net;
+      const net=integer(data.syp,2,Math.floor(base*(10000-campaign.discount_bps)/1000000))*100;
+      const first=Math.max(1,Math.min(net-1,Math.round(net*b.first_net/base)));
+      await statement(db,`INSERT INTO bundle_campaigns(bundle_id,campaign_id,first_price,second_price) VALUES(?,?,?,?)
+        ON CONFLICT(bundle_id,campaign_id) DO UPDATE SET first_price=excluded.first_price,second_price=excluded.second_price`,b.id,id,first,net-first).run();
+      return json({ok:true});
+    }
+    const productId=text(data.product,36,36);
     const product=await statement(db,`SELECT id,price,review_revision FROM products WHERE id=? AND seller_id=? AND state='active' AND review_state='approved' AND paused=0 AND archived=0 AND currency='SYP'`,productId,user.id).first();
     if(!product||product.review_revision!==data.revision)fail(409,'listing_changed');
     const options=await rows(db,'SELECT id,price FROM product_variants WHERE product_id=?',productId);
@@ -1959,7 +2078,8 @@ async function api(request, env, path) {
   if(method==='GET'&&clip)return serveClip(db,request,env,clip[1]);
   const recommendationId=path.match(/^\/api\/products\/([a-f0-9-]+)\/recommendations$/i)?.[1];
   if(method==='GET'&&recommendationId){
-    const recommendations=await productRecommendations(db,recommendationId,new URL(request.url).searchParams.get('include')==='suggestions');
+    const include=new URL(request.url).searchParams.get('include');
+    const recommendations=await productRecommendations(db,recommendationId,['storefront','suggestions'].includes(include)?include:false);
     if(recommendations===null)fail(404,'not_found');
     return json(recommendations);
   }
@@ -2045,7 +2165,7 @@ async function api(request, env, path) {
   if(owned){
     if(!user.admin)fail(403,'forbidden');
     const resource=path.slice('/api/admin/own/'.length);
-    if(!/^(?:setup|dashboard|finance|order-history|products(?:\/[a-f0-9-]+(?:\/variants(?:\/[a-f0-9-]+)?)?)?|shipments(?:\/[a-f0-9-]+(?:\/events)?)?)$/.test(resource))fail(404,'not_found');
+    if(!/^(?:setup|dashboard|bundles|finance|order-history|products(?:\/[a-f0-9-]+(?:\/variants(?:\/[a-f0-9-]+)?)?)?|shipments(?:\/[a-f0-9-]+(?:\/events)?)?)$/.test(resource))fail(404,'not_found');
     path='/api/seller/'+resource;
   }
   let data;
@@ -2139,6 +2259,7 @@ async function api(request, env, path) {
     if(path.startsWith('/api/admin/categories')||path.startsWith('/api/admin/category-requests'))return taxonomyAdminRoute(db,request,path,user,data);
     if(path==='/api/admin/event-services'||path.startsWith('/api/admin/event-services/'))return eventServiceRoute(db,request,path,user,data,'admin');
     if(path.startsWith('/api/admin/delivery-accounts')) return deliveryLinkRoute(db,method,data,user,path,request);
+    if(path==='/api/admin/bundles')return bundleRoute(db,method,data,user,true);
     if(path==='/api/admin/campaigns') return campaignRoute(db,method,data,user,true);
     if (path==='/api/admin/basket')return manageBasketRule(db,method,user,data);
     if (path==='/api/admin/schedule') {
@@ -2679,6 +2800,7 @@ async function api(request, env, path) {
   if (!owned&&!seller.agreement_signed) fail(403,'agreement_required');
   if(path==='/api/seller/category-requests')return categoryRequestRoute(db,request,user,data);
   if(path==='/api/seller/event-services'||path.startsWith('/api/seller/event-services/'))return eventServiceRoute(db,request,path,user,data,'seller');
+  if(path==='/api/seller/bundles')return bundleRoute(db,method,data,user,false);
   if(path==='/api/seller/campaigns') return campaignRoute(db,method,data,user,false);
   if (path === '/api/seller/shop' && method === 'PATCH') {
     const name=text(data.name,2,100), [contact,shopCategories]=await shopFields(db,data,seller);
@@ -2755,6 +2877,8 @@ async function api(request, env, path) {
       result = await statement(db,`UPDATE products SET paused=0,state='draft',review_state='draft',review_revision=review_revision+1,review_note='' ${scope}`,...args).run();
     } else {
       const expected=[integer(data.expected_stock,0,100000),integer(data.expected_price,1,1000000000)];
+      const held=await statement(db,'SELECT COALESCE(SUM(remaining),0) AS units FROM bundle_holds WHERE ? IN (first_id,second_id)',sellerProduct).first();
+      if(data.stock<held.units)fail(409,'bundle_reserved');
       if(data.inventory===true && data.price===expected[1]){
         const saved=await statement(db,`UPDATE products SET stock=? ${scope} AND stock=? AND price=? AND state='active' AND review_state='approved'`,integer(data.stock,0,100000),...args,...expected).run();
         if(saved.meta.changes) return json({ok:true});
@@ -2850,6 +2974,7 @@ export default {
     if (pathname.startsWith('/api/')) {
       try { return await api(request, await scopedEnvironment(request,env,pathname), pathname); }
       catch (error) {
+        if (String(error).includes('bundle_stock'))return json({error:'product_unavailable'},409);
         if (error instanceof RequestError) return json({ error: error.message }, error.status);
         if(String(error).includes('category_unavailable'))return json({error:'category_unavailable'},409);
         if(String(error).includes('catalog_categories_normalized_')||String(error).includes('catalog_categories.normalized_'))return json({error:'category_duplicate'},409);
