@@ -3155,9 +3155,10 @@ async function render() {
   const recommendationSlot=main.querySelector('[data-recommendation-slot]');
   if(recommendationSlot&&recommendations)void recommendations.then(items=>{
     if(!recommendationSlot.isConnected)return;
-    const {similar=[],complements=[],discover=[]}=Array.isArray(items)?{similar:items}:items;
+    const {similar=[],together=[],complements=[],discover=[]}=Array.isArray(items)?{similar:items}:items;
     const section=(key,title,products)=>products.length?`<section class="section" data-${key}><h2>${title}</h2>${cards(products)}</section>`:'';
-    recommendationSlot.outerHTML=section('complements',t('Pairs well with','منتجات بتكمّل اختيارك'),complements)
+    recommendationSlot.outerHTML=section('bought-together',t('Frequently bought together','غالباً ما تُشترى معاً'),together)
+      +section('complements',t('Pairs well with','منتجات بتكمّل اختيارك'),complements)
       +section('smart-recommendations',t('Similar products','منتجات مشابهة'),similar)
       +section('discover',t('You may also like','قد يعجبك أيضاً'),discover);
   });

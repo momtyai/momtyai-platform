@@ -122,6 +122,25 @@ test('owner test accounts share a private order, never use live checkout or carr
     assert.equal((await pg.query('SELECT count(*)::int AS n FROM momty.orders')).rows[0].n,0);
     assert.equal((await pg.query('SELECT count(*)::int AS n FROM momty.shipments')).rows[0].n,0);
     assert.equal((await pg.query('SELECT count(*)::int AS n FROM momty_test.orders')).rows[0].n,1);
+    // Disposable schema only. Two buyers and one repeat must not pass the threshold.
+    const nursing=guestProducts.find(p=>p.category==='maternity');
+    const bib=guestProducts.find(p=>p.category==='feeding');
+    const suggestions=()=>call(null,'products/'+nursing.id+'/recommendations?include=suggestions');
+    for(const customer of ['A','B','A','C']){
+      const key=randomUUID();
+      await pg.query("INSERT INTO momty_test.orders(id,buyer_id,buyer_email,currency,payment_mode) VALUES($1,$2,'fixture@momty.test','SYP','cod')",[key,customer]);
+      for(const item of [nursing,bib])await pg.query(`INSERT INTO momty_test.order_items
+        (id,order_id,product_id,seller_id,name_en,name_ar,quantity,unit_price,state,fulfillment)
+        SELECT $1,$2,id,seller_id,name_en,name_ar,1,price,'completed','delivered' FROM momty_test.products WHERE id=$3`,[randomUUID(),key,item.id]);
+      const result=await suggestions();
+      assert.deepEqual(result.together.map(p=>p.id),customer==='C'?[bib.id]:[]);
+      if(customer==='C'){
+        assert.ok(![...result.complements,...result.similar,...result.discover].some(p=>p.id===bib.id));
+        assert.ok(!('buyers' in result.together[0]));
+        await pg.query("UPDATE momty_test.order_items SET return_state='requested' WHERE order_id=$1 AND product_id=$2",[key,bib.id]);
+        assert.deepEqual((await suggestions()).together,[]);
+      }
+    }
     await call('buyer','auth/logout','POST',{});
     assert.equal((await call('buyer','me')).signedIn,false);
   }finally{await pg.close();}

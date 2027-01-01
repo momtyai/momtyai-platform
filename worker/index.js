@@ -107,8 +107,23 @@ const pairings={
   safety:['nursery','travel'],travel:['car_seats','diapering','toys'],car_seats:['travel','toys']
 };
 async function productSuggestions(db,source,similar,scope){
+  // Count each buyer once per pair, even with repeat orders or multiple variants.
+  // Return public cards only. No buyer identifiers or purchase counts leave the query.
+  const delivered=alias=>`${alias}.state='completed' AND ${alias}.fulfillment='delivered' AND ${alias}.return_state IS NULL`;
+  const together=await rows(db,`WITH pairs AS (
+    SELECT b.product_id,COUNT(DISTINCT o.buyer_id) AS buyers
+    FROM order_items a JOIN orders o ON o.id=a.order_id
+    JOIN order_items b ON b.order_id=a.order_id AND b.product_id<>a.product_id
+    WHERE a.product_id=? AND o.payment_mode='cod' AND o.currency='SYP'
+      AND ${delivered('a')} AND ${delivered('b')}
+    GROUP BY b.product_id HAVING COUNT(DISTINCT o.buyer_id)>=3
+  )
+  SELECT ${cardColumns} FROM pairs JOIN products p ON p.id=pairs.product_id JOIN sellers s ON s.id=p.seller_id
+  WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0
+  ORDER BY pairs.buyers DESC,p.id LIMIT 4`,source.id);
+  similar=similar.filter(card=>!together.some(p=>p.id===card.id));
   const preferred=Object.hasOwn(pairings,source.category)?pairings[source.category]:[];
-  const excluded=[source.id,...similar.map(item=>item.id)];
+  const excluded=[source.id,...similar.map(item=>item.id),...together.map(item=>item.id)];
   const priority=preferred.length?'CASE p.category '+preferred.map((_,i)=>'WHEN ? THEN '+i).join(' ')+' ELSE 20 END':'20';
   const picks=await rows(db,`WITH candidates AS (
     SELECT p.id,p.category,${priority} AS priority,
@@ -122,7 +137,7 @@ async function productSuggestions(db,source,similar,scope){
   ORDER BY c.position_in_category,c.priority,c.id`,...preferred,source.seller_id,source.age_months,...excluded);
   const paired=picks.filter(item=>item.priority<20);
   const strip=({priority,...card})=>card;
-  return {similar,complements:paired.map(strip),discover:paired.length?[]:picks.map(strip)};
+  return {similar,together,complements:paired.map(strip),discover:paired.length||together.length?[]:picks.map(strip)};
 }
 async function productRecommendations(db,id,includeSuggestions=false) {
   const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en`;
