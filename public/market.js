@@ -170,8 +170,8 @@ export function listingDraft(nameEn,nameAr,category,facts) {
 
 // Block obvious placeholders at submission and again at moderation.
 export function placeholderListing(item) {
-  if (!/[\p{Script=Arabic}]/u.test(String(item.name_ar??'')) &&
-      !/[\p{Script=Arabic}]/u.test(String(item.description_ar??''))) return true;
+  if (['name_ar','description_ar'].some(key=>!/[ء-ي]/u.test(String(item[key]??''))) ||
+      ['name_en','description_en'].some(key=>!/[A-Za-z]/.test(String(item[key]??'')))) return true;
   return ['name_en','name_ar','description_en','description_ar'].some(key=>{
     const value=String(item[key]??'').trim().normalize('NFKC');
     return !/\p{L}/u.test(value) || /^(?:test|demo|sample|placeholder|lorem ipsum|تجربة|اختبار|منتج تجريبي)[\s\d._-]*$/iu.test(value)

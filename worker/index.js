@@ -12,12 +12,16 @@ const offerPrice=`COALESCE(
   (SELECT MIN(COALESCE(a.offer_price,v.price)) FROM product_variants v LEFT JOIN active_offers a ON a.product_id=v.product_id AND a.option_key=v.id WHERE v.product_id=p.id AND v.stock>0),
   (SELECT MIN(offer_price) FROM active_offers WHERE product_id=p.id),${publicPrice})`;
 const publicStock = 'COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id=p.id),p.stock)';
-const cardColumns = `p.id,p.name_en,p.name_ar,p.category,p.photo,
+// A catalog feed must not embed base64 image bodies in JSON. Keep the private
+// snapshot and product detail unchanged; the visibility-checked photo route
+// handles inline covers and still fails closed when the listing is withdrawn.
+const cardPhoto = "CASE WHEN p.photo LIKE 'data:image/%' THEN '/api/products/' || p.id || '/photo' ELSE p.photo END AS photo";
+const cardColumns = `p.id,p.name_en,p.name_ar,p.category,${cardPhoto},
   ${offerPrice} AS price,(SELECT MIN(base_price) FROM active_offers WHERE product_id=p.id) AS original_price,${publicStock} AS stock,p.currency,s.name AS seller,s.shop_slug,
   (SELECT COUNT(*) FROM product_reviews r WHERE r.product_id=p.id) AS review_count,
   (SELECT SUM(r.rating) FROM product_reviews r WHERE r.product_id=p.id) AS rating_total,
   EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AS has_variants`;
-const publicColumns = cardColumns + ',p.description_en,p.description_ar,p.facts';
+const publicColumns = cardColumns.replace(cardPhoto,'p.photo') + ',p.description_en,p.description_ar,p.facts';
 const catalogColumns = request => new URL(request.url).searchParams.get('view')==='cards' ? cardColumns : publicColumns;
 const purchasedPhotoColumns = `CASE WHEN i.purchased_photo LIKE 'https://%' THEN i.purchased_photo END AS photo,
   CASE WHEN i.purchased_photo LIKE 'data:image/%' THEN 1 ELSE 0 END AS has_inline_photo`;
@@ -59,6 +63,11 @@ const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
   `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
 // Reserved stock owner only. No authentication identity, registration or contract.
 const houseId='momty:owned';
+function bilingualListingSql(db) {
+  const letter=(field,range)=>db.dialect==='postgres'?`${field} ~ '[${range}]'`:`${field} GLOB '*[${range}]*'`;
+  return ['name_ar','description_ar'].map(field=>letter('p.'+field,'ء-ي')).concat(
+    ['name_en','description_en'].map(field=>letter('p.'+field,'A-Za-z'))).map(test=>'('+test+')').join(' AND ');
+}
 function visible(db) {
   const ready = db.dialect === 'postgres'
     ? `CASE WHEN p.facts IS JSON OBJECT THEN
@@ -80,7 +89,7 @@ function visible(db) {
       ELSE 0 END`;
   return `EXISTS (SELECT 1 FROM catalog_categories c WHERE c.key=p.category AND c.active=1) AND p.archived=0 AND p.paused=0 AND p.state='active' AND p.review_state='approved' AND s.state='approved'
     AND (s.id='${houseId}' OR EXISTS (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL))
-    AND (${ready})`;
+    AND (${ready}) AND (${bilingualListingSql(db)})`;
 }
 // Authoritative product recommendations. Scan narrow, visible category rows in
 // bounded batches and load full cards only for the final four.
@@ -508,7 +517,20 @@ function regionPrice(zones,governorate,city){
     (!z.areas.length||z.areas.some(labels=>labels.some(label=>districtKey(label)===key))));
   return match?.price??null;
 }
-const checkoutPaused = env => env.VERCEL_ENV === 'production' && !(manualCOD(env)&&env.activeRegions?.length);
+// Only an owner-controlled deployment setting can authorize live checkout.
+// A rate edit in the admin panel is not authorization. No policy is fabricated.
+function buyerPolicies(env) {
+  const version=String(env.MOMTY_POLICY_VERSION||'').trim();
+  const validUrl=value=>{
+    try { const u=new URL(value); return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&u.href.length<=500?u.href:null; }
+    catch { return null; }
+  };
+  const terms=validUrl(env.MOMTY_TERMS_URL),privacy=validUrl(env.MOMTY_PRIVACY_URL);
+  if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(version)||!terms||!privacy||terms===privacy)return null;
+  return {version,terms,privacy,revision:JSON.stringify([version,terms,privacy])};
+}
+const ownerApproved=env=>env.MOMTY_LIVE_CHECKOUT_APPROVED==='1';
+const checkoutPaused = env => env.VERCEL_ENV === 'production' && !(manualCOD(env)&&env.activeRegions?.length&&ownerApproved(env)&&buyerPolicies(env)&&(supportContact(env).email||supportContact(env).whatsapp));
 const deliveryPricingAvailable=()=>joudTariffState()==='current' && joudTariff.currencyDenomination==='new-syp' && joudTariff.effectiveDateConfirmed===true;
 const shipmentTracking=env=>deliveryOperations(env)||checkoutPaused(env);
 
@@ -746,11 +768,16 @@ async function placeOrder(db, env, user, data) {
   const address=deliveryAddress(data.address);
   if (await matchesExistingOrder(db,user,data,address)) return json({id:data.id});
   const quote=await orderQuote(db,env,data,true);
+  const policies=env.VERCEL_ENV==='production'?buyerPolicies(env):null;
+  if(policies&&(data.acceptedPolicies!==true||data.policyRevision!==policies.revision))fail(409,'policies_required');
   if ((quote.joud&&data.quoteId!==quote.joud.quoteId)||data.delivery!==quote.delivery || data.mode!==quote.mode ||
       (quote.mode==='cod'&&JSON.stringify(quote.fees)!==JSON.stringify(data.fees))) fail(409,'quote_changed');
   const transactions=[statement(db,`INSERT INTO orders(id,buyer_id,buyer_email,currency,shipping_address,payment_mode)
     SELECT ?,?,?,'SYP',?,? WHERE COALESCE((${latestBasketRule}),'')=?`,
     data.id,user.id,user.email,JSON.stringify(quote.address),quote.mode,quote.basketRevision?basketRevisionKey(quote.basketRevision):'')];
+  if(policies)transactions.push(statement(db,`INSERT INTO marketplace_audit(id,actor,target,kind,decision,note)
+    VALUES(?,?,?,'buyer_policy_acceptance','accepted',?)`,'buyer-policy:'+data.id,user.email,data.id,
+    JSON.stringify({account_id:user.id,version:policies.version,terms:policies.terms,privacy:policies.privacy})));
   for (const {product,id,variant,quantity,price,deliveryFee} of quote.items) {
     transactions.push(statement(db,`INSERT INTO order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,
       unit_price,commission_bps,variant_id,variant_label,variant_attributes,fulfillment,delivery_fee,purchased_photo,campaign_id)
@@ -827,10 +854,13 @@ async function supabaseAuth(env, path, body, token, method = 'POST') {
   const url = new URL(supabaseUrl(env));
   if (url.protocol !== 'https:') fail(503,'auth_unavailable');
   const key = env.SUPABASE_PUBLISHABLE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY;
-  const response = await fetch(new URL('/auth/v1/'+path,url), {
-    method,headers:{apikey:key,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
-    ...(body===undefined?{}:{body:JSON.stringify(body)})
-  });
+  let response;
+  try {
+    response=await fetch(new URL('/auth/v1/'+path,url),{
+      method,headers:{apikey:key,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
+      signal:AbortSignal.timeout(12000),...(body===undefined?{}:{body:JSON.stringify(body)})
+    });
+  } catch { fail(503,'auth_unavailable'); }
   const result = await response.json().catch(()=>({}));
   if (!response.ok) {
     if (response.status===429) fail(429,'too_many_attempts');
@@ -969,7 +999,7 @@ async function authentication(request,env,path) {
     if (path===base+'password/reset') {
       if (typeof data.token!=='string'||data.token.length>3000||!/^[-\w.]+$/.test(data.token)) fail(400,'invalid_link');
       const user=await supabaseAuth(env,'user',undefined,data.token,'GET');
-      if (!user.email_confirmed_at || !user.email) fail(403,'email_not_confirmed');
+      if (!user.email_confirmed_at || !user.email || user.is_anonymous) fail(403,'email_not_confirmed');
       await supabaseAuth(env,'user',{password:accountPassword(data.password)},data.token,'PUT');
       // A reset invalidates Momty sessions issued for this identity.
       await statement(db,'DELETE FROM momty_sessions WHERE account_id IN (SELECT id FROM momty_accounts WHERE email=?)',user.email.toLowerCase()).run();
@@ -1047,6 +1077,14 @@ async function authentication(request,env,path) {
     if (!record) fail(400,'invalid_link');
     const response = json({next:record.destination});
     response.headers.append('Set-Cookie',await startSession(db,record.email));
+    return response;
+  }
+  if (path === base+'logout-all') {
+    const account=await accountIdentity(request,env);
+    if(!account)fail(401,'sign_in_required');
+    await statement(db,'DELETE FROM momty_sessions WHERE account_id=?',account.id).run();
+    const response=json({ok:true});
+    response.headers.append('Set-Cookie',cookie(authCookie,'',0));
     return response;
   }
   if (path === base+'logout') {
@@ -1828,6 +1866,7 @@ async function api(request, env, path) {
     return json({ store, products });
   }
   if (method==='GET' && path==='/api/support') return json(supportContact(env));
+  if (method==='GET' && path==='/api/policies') return json({policies:buyerPolicies(env)});
   let user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if (method === 'GET' && path === '/api/me' && !user) return json(manualCOD(env)?{signedIn:false,manualCOD:true,activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),cashOnDelivery:true}:checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
@@ -1949,6 +1988,7 @@ async function api(request, env, path) {
           (SELECT 1 FROM seller_agreements a WHERE a.seller_id=s.id AND a.signed_at IS NOT NULL AND a.withdrawn_at IS NULL)) AS signed_sellers,
         (SELECT COUNT(*) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_products,
         (SELECT COUNT(DISTINCT p.seller_id) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_sellers,
+        (SELECT COUNT(*) FROM products p WHERE p.state='active' AND p.review_state='approved' AND p.archived=0 AND NOT (${bilingualListingSql(db)})) AS language_review_products,
         (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
         (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
       // Prepared manual zones must remain visible to staff while checkout is off.
@@ -1958,7 +1998,9 @@ async function api(request, env, path) {
       return json({counts,rates,manualCOD:manualCOD(env),support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',
-        checkoutPaused:checkoutPaused(env),liveCarrierVerified:false,settlementVerified:false,
+        checkoutPaused:checkoutPaused(env),ownerApprovalConfigured:ownerApproved(env),policies:buyerPolicies(env),
+        auth:{password:supabaseEnabled(env),emailLink:emailEnabled(env),emailOtp:emailOtpEnabled(env),google:googleEnabled(env),nativeRequired:env.MOMTY_REQUIRE_NATIVE_AUTH==='1'},
+        liveCarrierVerified:false,settlementVerified:false,
         carrierApiValidation:env.MOMTY_DEMO_CARRIER?'simulation':'unverified',
         liveDeliveryStatus:'pending',joudTariff:{pricingConfirmed:deliveryPricingAvailable(),reference:joudTariff.reference,version:joudTariff.version,source:joudTariff.source,receivedOn:joudTariff.receivedOn,effectiveDateConfirmed:joudTariff.effectiveDateConfirmed,validThrough:joudTariff.validThrough,status:joudTariffState()}});
     }
@@ -2283,7 +2325,7 @@ async function api(request, env, path) {
   }
   if (method === 'POST' && path === '/api/checkout/quote') {
     const {mode,subtotal,delivery,total,shipments,fees,joud} = await orderQuote(db,env,data);
-    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees,...(joud?{quoteId:joud.quoteId,tariff:customerTariff(joud.tariff)}: {})});
+    return json({mode,subtotal,delivery,total,currency:'SYP',...(mode!=='request'?{shipments}:{}),fees,...(env.VERCEL_ENV==='production'?{policies:buyerPolicies(env)}:{}),...(joud?{quoteId:joud.quoteId,tariff:customerTariff(joud.tariff)}: {})});
   }
   if (method === 'POST' && path === '/api/orders') return placeOrder(db,env,user,data);
   const buyerShipment=shipmentTracking(env)&&path.match(/^\/api\/shipments\/([a-f0-9-]+)(\/events)?$/i);

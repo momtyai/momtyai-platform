@@ -33,7 +33,8 @@ const env={
   // Exercise the production manual-COD code path without a production database,
   // credentials, real carrier or any payment service. Only this localhost runner
   // owns the disposable PGlite instance.
-  ...(manualJourney?{VERCEL_ENV:'production',MOMTY_PUBLIC_DEMOS:'0'}:{})
+  ...(manualJourney?{VERCEL_ENV:'production',MOMTY_PUBLIC_DEMOS:'0',MOMTY_LIVE_CHECKOUT_APPROVED:pausedJourney?'0':'1',
+    MOMTY_POLICY_VERSION:'qa-1',MOMTY_TERMS_URL:'https://momty.test/qa-terms',MOMTY_PRIVACY_URL:'https://momty.test/qa-privacy',MOMTY_SUPPORT_EMAIL:'qa-support@momty.test'}:{})
 };
 const destinations={buyer:'/shop','buyer-two':'/shop','seller-a':'/seller/signup','seller-b':'/seller/signup',staff:'/admin'};
 async function signInToken(role, path) {
@@ -113,3 +114,33 @@ server.listen(4173,'127.0.0.1',()=>{
   for (const [role,link] of links) console.log(role+' '+link);
 });
 
+
+// An IPC-only bridge for the local acceptance runner. Never a public endpoint,
+// never accepts a remote URL, database credentials or a user-supplied path.
+if(manualJourney&&process.send){
+  const fingerprint=async database=>{
+    const {rows:tables}=await database.query("SELECT tablename FROM pg_tables WHERE schemaname='momty' ORDER BY tablename");
+    const checks=[];
+    for(const {tablename} of tables){
+      if(!/^[a-z_][a-z0-9_]*$/.test(tablename))throw Error('Unexpected test table name');
+      const {rows:[record]}=await database.query(`SELECT COUNT(*)::integer AS rows,
+        md5(COALESCE(string_agg(md5(row_to_json(t)::text),'' ORDER BY md5(row_to_json(t)::text)),'')) AS checksum
+        FROM momty."${tablename}" AS t`);
+      checks.push({table:tablename,...record});
+    }
+    return checks;
+  };
+  process.once('message',async message=>{
+    if(message?.kind!=='verify-backup')return;
+    let restored;
+    try{
+      const before=await fingerprint(pg);
+      const snapshot=await pg.dumpDataDir('gzip');
+      restored=new PGlite({loadDataDir:snapshot});
+      const after=await fingerprint(restored);
+      if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Snapshot restore checksums differ');
+      process.send({kind:'backup-result',ok:true,tables:before.length,rows:before.reduce((sum,x)=>sum+x.rows,0)});
+    }catch(e){process.send({kind:'backup-result',ok:false,error:String(e?.message||e).slice(0,200)});}
+    finally{await restored?.close();}
+  });
+}

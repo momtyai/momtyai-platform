@@ -168,6 +168,7 @@ function errorText(code) {
     zone_overlap:['This area already belongs to another zone.','هذه البلدة مشمولة بمنطقة أخرى.'],
     zones_changed:['Rates changed. Reload the page before saving.','تغيّرت الأسعار. حدّث الصفحة قبل الحفظ.'],
     zone_price_required:['Enter a fee for each active zone.','أدخل أجرة لكل منطقة نشطة.'],
+    policies_required: ['Read and accept the current terms and privacy notice, then request a fresh order review.','اقرأ الشروط وإشعار الخصوصية الحاليين ووافق عليهما، ثم أعد مراجعة الطلب.'],
     listing_placeholder: ['Enter real product names and descriptions in both languages.','أدخل اسم المنتج ووصفه الفعلي باللغتين.'],
     listing_facts_required: ['Add material, size, care instructions and age range before submitting this listing for approval.','أضف الخامة والمقاس وتعليمات العناية والعمر قبل إرسال المنتج للموافقة.'],
     request_timeout: ['This section took too long to respond. No change was confirmed. Please retry.','استغرق هذا القسم وقتاً طويلاً في الاستجابة. لم يتم تأكيد أي تغيير. حاول مجدداً.'],
@@ -1024,7 +1025,7 @@ function buyerAccount() {
     [t('Favorites','المفضّلة'),t('Revisit your saved products.','راجع المنتجات المحفوظة.'),'/favorites'],
     [t('Shopping bag','سلة التسوق'),t('Review items and submit your request.','راجع المنتجات وأرسل طلبك.'),'/bag']]);
   return workspace(t('My account','حسابي'),html(me.email||t('You’re signed in','تم تسجيل الدخول')),
-    shopping+(!tour&&!deliveryDemo?'<div id="delivery-address">'+(addressBack?button(t('Back to shopping','العودة إلى التسوّق'),withLang(addressBack)):'')+profileAddressPanel()+'</div>':''));
+    shopping+(me.native&&!tour&&!deliveryDemo?panel(t('Account security','أمان الحساب'),`<p>${t('End all Momty sessions on your devices, including this one.','أنه جميع جلسات مومتي على أجهزتك، بما فيها هذه الجلسة.')}</p><form data-form="logout-all"><label class="check"><input name="confirmed" type="checkbox" required> ${t('Sign out of all devices','تسجيل الخروج من جميع الأجهزة')}</label><button class="btn">${t('Confirm sign out','أكّد تسجيل الخروج')}</button></form>`):'')+(!tour&&!deliveryDemo?'<div id="delivery-address">'+(addressBack?button(t('Back to shopping','العودة إلى التسوّق'),withLang(addressBack)):'')+profileAddressPanel()+'</div>':''));
 }
 
 const action = (label, route, state, revision) => `<button type="button" class="btn small" data-action="${html(route)}" data-state="${state}"${revision !== undefined ? ' data-revision="'+revision+'"' : ''}>${label}</button>`;
@@ -1270,9 +1271,9 @@ const bagPayload=()=>bag.map(({id,variant,quantity,price})=>({id,variant,quantit
 
 const helpLink = () => '<a class="link" href="'+withLang('/help')+'">'+t('Delivery, returns and support','التوصيل والإرجاع والدعم')+'</a>';
 async function helpPage() {
-  let contact={}, failed=false;
+  let contact={}, policies=null, failed=false;
   if (!tour && !deliveryDemo) {
-    try { contact=await api('support'); } catch { failed=true; }
+    try { [contact,{policies}]=await Promise.all([api('support'),api('policies').catch(()=>({policies:null}))]); } catch { failed=true; }
   }
   const links=[];
   if(contact.email) links.push('<a class="link" dir="ltr" href="mailto:'+html(contact.email)+'">'+html(contact.email)+'</a>');
@@ -1280,6 +1281,7 @@ async function helpPage() {
   return workspace(t('Shopping help','دليل التسوّق'),me.checkoutPaused?errorText('checkout_paused'):t('Keep your order number handy.','احتفظ برقم طلبك.'),
     panel(t('Delivery and payment','التوصيل والدفع'),me.checkoutPaused?t('Planned coverage is Damascus and Rif Dimashq. Fees will be shown before you confirm an order.','نخطّط للتوصيل في دمشق وريف دمشق. ستظهر الأجرة قبل تأكيد الطلب.'):me.manualCOD?manualDeliverySummary()+t('Pay on delivery.','الدفع عند الاستلام.'):t('Our initial delivery area is Damascus and Rif Dimashq. Each shop ships separately. Check delivery fees and the total before confirming. Pay on delivery.','نطاق التوصيل الأولي هو دمشق وريف دمشق. لكل متجر شحنة وأجرة توصيل مستقلة. راجع الأجور والمجموع قبل التأكيد. الدفع عند الاستلام.'))+
     panel(t('Orders and returns','الطلبات والإرجاع'),'<p>'+t('Open My orders to check each shipment. After delivery, select the item and request a return.','افتح طلباتي لمتابعة كل شحنة. بعد التسليم اختر المنتج واطلب إرجاعه.')+'</p><p>'+returnPolicy()+'</p>'+button(t('My orders','طلباتي'),withLang('/orders')))+
+    (policies?panel(t('Policies','السياسات'),`<div class="actions"><a class="link" href="${html(policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a><a class="link" href="${html(policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a></div>`):'')+
     (failed||links.length?panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p><div class="actions">'+links.join(' ')+'</div>'):''));
 }
 
@@ -1478,6 +1480,7 @@ function bagPage() {
      ${checkoutQuote.shipments?.length>1&&shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
     <p><b>${(hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
     <p>${(hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
+    ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I have read and accept the terms of purchase and acknowledge the privacy notice.','قرأت شروط الشراء ووافقت عليها واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
     <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
@@ -2502,7 +2505,7 @@ function adminCategoryPanel({categories,requests}){
 // Read-only operations evidence. A configured setting or a database count is
 // not a provider confirmation or authorization to launch.
 function launchReadiness(report) {
-  const {counts, support, joudTariff:tariff}=report;
+  const {counts, support, auth={}, joudTariff:tariff}=report;
   const verified=value=>value===true?t('Verified','تم التحقق'):t('Not verified','لم يتم التحقق');
   const row=(label,value,tab)=>'<li><div><strong>'+label+'</strong><small>'+value+'</small></div>'+
     (tab?button(t('Review','راجع'),tabLink('/admin',tab)):'')+'</li>';
@@ -2515,14 +2518,25 @@ function launchReadiness(report) {
       [t('Buyable products','منتجات قابلة للشراء'),html(counts.buyable_products)],
       [t('Shops with buyable stock','متاجر لديها مخزون متاح'),html(counts.buyable_sellers)],
       [t('COD orders','طلبات الدفع عند الاستلام'),html(counts.cod_orders)],
+      [t('Active listings needing bilingual correction','منتجات نشطة تحتاج تصحيح اللغة'),html(counts.language_review_products??0)],
       [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),html(counts.unconfirmed_collections)]])+
     panel(t('Operational gates','ضوابط التشغيل'),list([
+      row(t('Founder deployment authorization','تفويض الإطلاق من المؤسس'),report.ownerApprovalConfigured?t('Configured; verify operational approval','مُعدّ؛ تحقّق من اعتماد التشغيل'):t('Not granted','غير ممنوح')),
+      row(t('Buyer terms and privacy','شروط الشراء والخصوصية'),report.policies?t('Configured version','النسخة المُعدّة')+' · '+html(report.policies.version):t('Approved documents required','المستندات المعتمدة مطلوبة')),
       row(t('Checkout','إتمام الطلب'),report.checkoutPaused?t('Paused','متوقف'):report.manualCOD?t('Manual COD configured','الدفع اليدوي عند الاستلام مُعدّ'):t('Not a live COD checkout','ليس دفعًا حقيقيًا عند الاستلام'),'delivery'),
       row(t('Delivery prices','أسعار التوصيل'),rates.length?t('Configured — verify commercial approval','مُعدّة — تحقّق من الاعتماد التجاري'):t('No active rates','لا توجد أسعار مفعّلة'),'delivery'),
       row(t('Commission','العمولة'),report.commissionConfigured?html(report.commissionBps/100)+'% · '+t('Configured, not commercial sign-off','مُعدّة وليست اعتمادًا تجاريًا'):t('Not configured','غير مُعدّة'),'commission'),
       row(t('Public support contact','جهة الدعم العامة'),support.email||support.whatsapp?t('Configured — test response','مُعدّة — اختبر الاستجابة'):t('Not configured','غير مُعدّة')),
       row(t('Live carrier integration','تكامل شركة التوصيل الحقيقي'),verified(report.liveCarrierVerified),'delivery-accounts'),
       row(t('Settlement sign-off','اعتماد التسوية المالية'),verified(report.settlementVerified),'finance')
+    ]))+
+    panel(t('Account and launch evidence','أدلة الحساب والإطلاق'),list([
+      row(t('Email and password','البريد وكلمة المرور'),auth.password?t('Configured — verify email delivery and recovery','مُعدّ — اختبر وصول البريد والاستعادة'):t('Not configured','غير مُعدّ')),
+      row(t('Google sign-in','دخول Google'),auth.google?t('Configured — test a real account','مُعدّ — اختبر حساباً حقيقياً'):t('Not configured','غير مُعدّ')),
+      row(t('Native Momty sessions','جلسات مومتي الأصلية'),auth.nativeRequired?t('Required','إلزامية'):t('Not enforced','غير إلزامية')),
+      row(t('Legacy listing language review','مراجعة لغة المنتجات القديمة'),counts.language_review_products?t('Hidden from public listings until corrected','مخفية من الكتالوج العام حتى التصحيح'):t('No language exceptions found','لا مشاكل لغوية مكتشفة'),'products'),
+      row(t('Backup restore and support rehearsal','اختبار استعادة النسخ الاحتياطي والدعم'),t('Independent confirmation required','يتطلب تأكيداً مستقلاً')),
+      row(t('Real merchant inventory and first COD order','مخزون المتاجر الحقيقي وأول طلب عند الاستلام'),t('Independent confirmation required','يتطلب تأكيداً مستقلاً'))
     ]))+
     panel(t('Joud tariff evidence','أدلة تسعيرة جود'),list([
       row(t('Source tariff','التسعيرة المصدرية'),tariffStatus+' · '+t('Valid through','صالحة حتى')+' <bdi>'+html(tariff.validThrough||'—')+'</bdi>','delivery'),
@@ -2627,7 +2641,7 @@ async function adminPage() {
           ${warning.claims?'<p class="notice">'+t('Review evidence for the product claims.','راجع أدلّة الادعاءات الواردة في الوصف.')+'</p>':''}
           <p>${html(item.name_en)} · ${html(item.name_ar)}</p>${readFacts(item).brand?`<p>${t('Brand','الماركة')} · ${html(readFacts(item).brand)}</p>`:''}<p>${html(item.description_en)}</p><p lang="ar" dir="rtl">${html(item.description_ar)}</p>
         </details></div><div class="actions">${listingStatus(item)}
-        ${pending && invalidCopy ? '<p class="notice">'+errorText('listing_placeholder')+'</p>':''}
+        ${invalidCopy ? '<p class="notice">'+errorText('listing_placeholder')+(item.state==='active'?' · '+t('Correct the listing and resubmit it for review.','صحّح المنتج وأعد إرساله للمراجعة.'):'')+'</p>':''}
         ${pending && !invalidCopy ? '<small role="status" data-review-status>'+t('Check the photos, names, descriptions and prices before publishing.','راجع الصور والاسم والوصف والأسعار قبل النشر.')+'</small>' : ''}
         ${pending && !invalidCopy && (tour || (photos.length>=MIN_LISTING_PHOTOS && warning.missing.length===0)) ? action(t('Approve and publish','وافق وانشر'),path,'approve',item.review_revision) : ''}
         ${item.state === 'hidden' ? action(t('Restore to draft','أعد إلى المسودة'),path,'draft') : action(t('Hide','أخفِ'),path,'hidden')}</div>
@@ -3104,7 +3118,7 @@ async function update(control, task) {
       await render();
     }
     const refresh = $('#refresh-bag');
-    if (['product_unavailable','quote_changed','delivery_quote_unavailable'].includes(error.message) && refresh) {
+    if (['product_unavailable','quote_changed','delivery_quote_unavailable','policies_required'].includes(error.message) && refresh) {
       checkoutQuote = null;
       deliveryEstimate=null;
       main.querySelector('[data-estimate-result]')?.remove();
@@ -3315,7 +3329,7 @@ main.addEventListener('submit', event => {
         if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
         write('momty-request-id',requestId);
-        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId});
+        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId,...(checkoutQuote.policies?{acceptedPolicies:fields.acceptedPolicies==='on',policyRevision:checkoutQuote.policies.revision}:{})});
         bag=[];
         saveBag();
         location.assign(tourPath(withLang('/orders')));
@@ -3491,6 +3505,11 @@ main.addEventListener('submit', event => {
       case 'commission':
         await api('admin/commission','PATCH',{bps:Math.round(Number(fields.rate)*100)});
         break;
+      case 'logout-all':
+        if(!fields.confirmed)return;
+        await api('auth/logout-all','POST',{});
+        location.assign(withLang('/login'));
+        return;
       case 'password-signup':
       case 'password-login':
       case 'password-recover':

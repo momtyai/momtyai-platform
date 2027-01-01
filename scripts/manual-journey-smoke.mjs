@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 const require=createRequire(process.env.MOMTY_BROWSER_MODULES?resolve(process.env.MOMTY_BROWSER_MODULES,'package.json'):import.meta.url);
 const {chromium}=require('playwright-core');
 const origin='http://localhost:4173';
-const pilot=spawn(process.execPath,['scripts/pilot.mjs','--manual-journey'],{stdio:['ignore','pipe','inherit']});
+const pilot=spawn(process.execPath,['scripts/pilot.mjs','--manual-journey'],{stdio:['ignore','pipe','inherit','ipc']});
 let browser;
 const date=new Date().toISOString().slice(0,10);
 const reference='QA-RECEIPT-1';
@@ -163,6 +163,8 @@ try{
   assert.equal(quote.total,subtotal+quote.delivery);
   const orderForm=buyer.locator('[data-form=checkout]');
   await orderForm.waitFor();
+  assert.equal(quote.policies.version,'qa-1');
+  await orderForm.locator('[name=acceptedPolicies]').check();
   await submit(buyer,orderForm,'POST','orders');
   await buyer.waitForURL(url=>url.pathname==='/orders',{waitUntil:'domcontentloaded'});
   const rows=await api('buyer','orders');
@@ -272,7 +274,7 @@ try{
     const items=[{id:p.detail.id,variant:p.variant.id,quantity:1,price:p.variant.price}];
     const address={name:'Fictional QA buyer',governorate:'Damascus',city:'Malki',address:'QA only - no actual delivery',phone:'+963000000000'};
     const q=await api('buyer','checkout/quote','POST',{address,items});
-    const data={id:crypto.randomUUID(),items,address,mode:q.mode,delivery:q.delivery,fees:q.fees};
+    const data={id:crypto.randomUUID(),items,address,mode:q.mode,delivery:q.delivery,fees:q.fees,acceptedPolicies:true,policyRevision:q.policies.revision};
     await api('buyer','orders','POST',data);
     await api('buyer','orders','POST',data,200);
     const sh=await findShipment(p.role,data.id);
@@ -328,6 +330,25 @@ try{
   await buyer.locator('[data-form=bag-add]').waitFor();
   await fit(buyer);
   log('Seller application form, signed agreement, staff approval, real local photo upload, rejection, correction and public product approval');
+  const accountPage=await go('buyer-two','/account?lang=ar');
+  const logout=accountPage.locator('[data-form=logout-all]');
+  await logout.waitFor();await logout.locator('[name=confirmed]').check();
+  await submit(accountPage,logout,'POST','auth/logout-all');
+  await accountPage.waitForURL(url=>url.pathname==='/login',{waitUntil:'domcontentloaded'});
+  assert.equal((await api('buyer-two','me')).signedIn,false);
+  assert.equal((await api('buyer','me')).signedIn,true);
+  assert.equal((await api('staff','me')).admin,true);
+  log('Arabic account security: all-device logout revoked only the selected native account');
+  const snapshotResult=new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>reject(Error('Local backup rehearsal timed out')),45000);
+    const receive=result=>{if(result?.kind==='backup-result'){clearTimeout(timeout);pilot.off('message',receive);resolve(result);}};
+    pilot.on('message',receive);
+  });
+  pilot.send({kind:'verify-backup'});
+  const backup=await snapshotResult;
+  assert.equal(backup.ok,true,backup.error);
+  assert.ok(backup.tables>=29&&backup.rows>0);
+  log('Disposable PostgreSQL snapshot restored and all '+backup.tables+' table checksums matched ('+backup.rows+' fixture rows)');
   console.log('MANUAL JOURNEY PASSED '+JSON.stringify({order,shipments:shipments.length,subtotalSyp:subtotal/100,deliverySyp:quote.delivery/100,collectedSyp:quote.total/100,refundSyp:returned.refund_amount/100,returnFeeSyp:returned.return_delivery_fee/100,commissionSyp:finance.commission/100,payoutSyp:finance.sellerPayouts/100,balanceAfterPayoutsSyp:finance.balanceAfterPayouts/100}));
 }finally{
   await browser?.close();

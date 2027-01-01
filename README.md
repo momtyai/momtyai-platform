@@ -54,9 +54,7 @@ per shop and enable each covered zone. Zero means free delivery. New configurati
 rows from the 27 Dec Joud workbook. Confirm denomination and validity before enabling.
 Existing rates stay intact. The Joud preset restores the three rates and town assignments
 only after Save. It does not change switches, custom areas or the carrier API tariff. Add a governorate or individual towns initially disabled.
-With `MOMTY_CHECKOUT_MODE=cod`, only enabled zones accept orders. Disabling a zone
-preserves existing fulfilment.
-Set `MOMTY_SUPPORT_EMAIL` or `MOMTY_SUPPORT_WHATSAPP` for the public help link.
+Publishing zones alone never opens production checkout. With `MOMTY_CHECKOUT_MODE=cod`, production also requires the founder's explicit server-only `MOMTY_LIVE_CHECKOUT_APPROVED=1`, a valid public support channel (`MOMTY_SUPPORT_EMAIL` or `MOMTY_SUPPORT_WHATSAPP`), and approved public HTTPS documents (`MOMTY_TERMS_URL`, `MOMTY_PRIVACY_URL`, `MOMTY_POLICY_VERSION`). Use distinct, immutable versioned document URLs and change the version when either document changes. Set approval only after operational sign-off. New orders require affirmative confirmation of the exact quoted policy revision; the acceptance is recorded transactionally with the order. Clearing approval, removing required configuration or disabling a zone pauses new orders while preserving existing fulfilment. Never publish draft legal text as approved.
 
 The seller accepts and prepares each shipment. Staff arrange delivery with the selected
 carrier, enter tracking and record updates in **Shipments**. Delivery and confirmation of

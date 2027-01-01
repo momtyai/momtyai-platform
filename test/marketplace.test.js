@@ -67,11 +67,16 @@ function sqliteFixture() {
   return {prepare, batch};
 }
 
+// Fixture-only commercial approval; never used by the hosted worker.
+const testPolicies={MOMTY_LIVE_CHECKOUT_APPROVED:'1',MOMTY_POLICY_VERSION:'qa-1',
+  MOMTY_TERMS_URL:'https://momty.test/qa-terms',MOMTY_PRIVACY_URL:'https://momty.test/qa-privacy',
+  MOMTY_SUPPORT_EMAIL:'qa-support@momty.test'};
+const testPolicyRevision=JSON.stringify([testPolicies.MOMTY_POLICY_VERSION,testPolicies.MOMTY_TERMS_URL,testPolicies.MOMTY_PRIVACY_URL]);
 async function setup(options = {}) {
   const postgres = process.argv.includes('--postgres');
   const db = postgres ? await postgresFixture() : sqliteFixture();
   await options.seed?.(db);
-  const env = { DB:db,MOMTY_ADMIN_EMAIL:admin[1], ...options.env };
+  const env = { DB:db,MOMTY_ADMIN_EMAIL:admin[1], ...testPolicies, ...options.env };
   options.captureEnv?.(env);
   return async (path, method='GET', user, body, requestOrigin=origin, session) => {
     const headers = { origin:requestOrigin };
@@ -80,6 +85,8 @@ async function setup(options = {}) {
       headers['oai-authenticated-user-id'] = user[0];
       headers['oai-authenticated-user-email'] = user[1];
     }
+    if(path==='orders'&&method==='POST'&&body&&env.VERCEL_ENV==='production'&&!options.explicitConsent&&body.acceptedPolicies===undefined)
+      body={...body,acceptedPolicies:true,policyRevision:testPolicyRevision};
     if (body) headers['content-type'] = 'application/json';
     const response = await worker.fetch(new Request(origin + '/api/' + path, {
       method, headers, body:body ? JSON.stringify(body) : undefined
@@ -835,7 +842,7 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
 
 test('Supabase password registration requires verified email and issues only a server session', async () => {
   const previous = globalThis.fetch;
-  let confirmed = false, autoConfirm = false;
+  let confirmed = false, autoConfirm = false, resetPassword=false;
   const calls=[];
   globalThis.fetch=async (input,opts)=>{
     const url=new URL(input);
@@ -844,8 +851,12 @@ test('Supabase password registration requires verified email and issues only a s
     assert.equal(opts.headers.apikey,'publishable-for-test');
     if(url.pathname.endsWith('/settings'))return Response.json({external:{email:true},mailer_autoconfirm:autoConfirm});
     if(url.pathname.endsWith('/signup'))return Response.json({user:{email:buyer[1]}});
+    if(url.pathname.endsWith('/recover'))return Response.json({});
     if(url.pathname.endsWith('/token'))return confirmed?Response.json({access_token:'mock-access-token'}):Response.json({error_code:'email_not_confirmed'},{status:400});
-    if(url.pathname.endsWith('/user'))return Response.json({email:buyer[1],email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
+    if(url.pathname.endsWith('/user')){
+      if(opts.method==='PUT'){assert.equal(JSON.parse(opts.body).password,'new-qa-password');resetPassword=true;}
+      return Response.json({email:buyer[1],email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
+    }
     throw new Error('Unexpected authentication call');
   };
   try {
@@ -864,6 +875,10 @@ test('Supabase password registration requires verified email and issues only a s
     assert.equal((await request('me','GET',null,null,origin,session))[1].email,buyer[1]);
     assert.equal((await request('admin','GET',null,null,origin,session))[0],403);
     assert.equal((await request('auth/password/login','POST',null,credentials,'https://foreign.test'))[0],403);
+    assert.equal((await request('auth/password/recover','POST',null,{email:buyer[1]}))[0],200);
+    assert.equal((await request('auth/password/reset','POST',null,{token:'mock-recovery-token',password:'new-qa-password'}))[0],200);
+    assert.equal(resetPassword,true);
+    assert.equal((await request('me','GET',null,null,origin,session))[1].signedIn,false);
     autoConfirm=true;
     assert.equal((await request('auth/password/login','POST',null,credentials))[0],503);
     assert.ok(calls.includes('/auth/v1/user'));
@@ -2390,4 +2405,95 @@ test('recommendations expose only comparable, available approved SYP listings fr
   const detail=(await request('products/'+anchor))[1];
   assert.equal(JSON.parse(detail.facts).brand,'Brand A');
   assert.equal(detail.variants.filter(v=>v.stock>0).length,2);
+});
+
+test('live checkout requires owner authorization, public support and current policy consent; acceptance is recorded once with the order',async()=>{
+  let runtime;
+  const request=await setup({explicitConsent:true,captureEnv:e=>{runtime=e;},
+    env:{VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'cod',MOMTY_LIVE_CHECKOUT_APPROVED:'0'}});
+  await request('seller/register','POST',seller,{name:'QA readiness shop'});
+  await approveSeller(request,seller);
+  const [,listing]=await request('seller/products','POST',seller,product);
+  await request('admin/products/'+listing.id,'PATCH',admin,{state:'approve',revision:1});
+  const [,config]=await request('admin/delivery-rates','GET',admin);
+  config.zones.forEach((z,i)=>{z.enabled=i===0;z.price=i===0?5000:null;});
+  assert.equal((await request('admin/delivery-rates','PATCH',admin,{...config,confirmed:true}))[0],200);
+  const payload={items:[{id:listing.id,price:product.price,quantity:1}],address:{...address,name:'QA only',city:'Malki'}};
+  const quote=()=>request('checkout/quote','POST',buyer,payload);
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  assert.equal((await request('admin/readiness','GET',admin))[1].ownerApprovalConfigured,false);
+  runtime.MOMTY_LIVE_CHECKOUT_APPROVED='1';
+  runtime.MOMTY_SUPPORT_EMAIL='';
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  runtime.MOMTY_SUPPORT_EMAIL=testPolicies.MOMTY_SUPPORT_EMAIL;
+  runtime.MOMTY_TERMS_URL='javascript:alert(1)';
+  assert.deepEqual(await request('policies'),[200,{policies:null}]);
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  runtime.MOMTY_TERMS_URL=testPolicies.MOMTY_TERMS_URL;
+  const [quoted,q]=await quote();assert.equal(quoted,200);
+  assert.equal(q.policies.revision,testPolicyRevision);
+  const order={...payload,id:crypto.randomUUID(),mode:q.mode,delivery:q.delivery,fees:q.fees};
+  const accept={...order,acceptedPolicies:true,policyRevision:q.policies.revision};
+  assert.deepEqual(await request('orders','POST',buyer,order),[409,{error:'policies_required'}]);
+  assert.deepEqual(await request('orders','POST',buyer,{...accept,policyRevision:'expired'}),[409,{error:'policies_required'}]);
+  runtime.MOMTY_POLICY_VERSION='qa-2';
+  assert.deepEqual(await request('orders','POST',buyer,accept),[409,{error:'policies_required'}]);
+  assert.equal((await request('products/'+listing.id))[1].stock,product.stock);
+  const [,fresh]=await quote();
+  const accepted={...accept,policyRevision:fresh.policies.revision};
+  assert.equal((await request('orders','POST',buyer,accepted))[0],201);
+  assert.equal((await request('orders','POST',buyer,accepted))[0],200);
+  const evidence=await runtime.DB.prepare("SELECT actor,target,note FROM marketplace_audit WHERE kind='buyer_policy_acceptance' AND target=?").bind(order.id).all();
+  assert.equal(evidence.results.length,1);
+  assert.equal(evidence.results[0].actor,buyer[1]);
+  assert.deepEqual(JSON.parse(evidence.results[0].note),{account_id:buyer[0],version:'qa-2',terms:testPolicies.MOMTY_TERMS_URL,privacy:testPolicies.MOMTY_PRIVACY_URL});
+  runtime.MOMTY_LIVE_CHECKOUT_APPROVED='0';
+  assert.deepEqual(await quote(),[409,{error:'checkout_paused'}]);
+  assert.equal((await request('orders','GET',buyer))[1].length,1);
+  assert.equal((await request('orders','POST',buyer,accepted))[0],200);
+});
+
+test('legacy untranslated listings are quarantined from public reads and inline covers are not embedded in card feeds',async()=>{
+  let db;
+  const request=await setup({captureEnv:env=>{db=env.DB;}});
+  await request('seller/register','POST',seller,{name:'Bilingual QA shop'});
+  await approveSeller(request,seller);
+  const cover='data:image/webp;base64,'+readFileSync('public/assets/sample-bibs.webp').toString('base64');
+  const [,valid]=await request('seller/products','POST',seller,{...product,photos:[cover,product.photos[1],product.photos[2]]});
+  assert.equal((await request('admin/products/'+valid.id,'PATCH',admin,{state:'approve',revision:1}))[0],200);
+  const [,cards]=await request('products?view=cards');
+  assert.equal(cards[0].photo,'/api/products/'+valid.id+'/photo');
+  assert.equal((await request('products/'+valid.id))[1].photo,cover);
+  assert.equal((await request('products/'+valid.id+'/photo'))[0],200);
+  // Recreate an old approved listing whose purported Arabic title is not Arabic.
+  await db.prepare("UPDATE products SET name_ar='jnkjnkjn',description_ar='invalid untranslated copy' WHERE id=?").bind(valid.id).run();
+  assert.deepEqual(await request('products?view=cards'),[200,[]]);
+  for(const suffix of ['', '/photo','/recommendations','/reviews'])
+    assert.equal((await request('products/'+valid.id+suffix))[0],404);
+  const readiness=(await request('admin/readiness','GET',admin))[1];
+  assert.equal(readiness.counts.language_review_products,1);
+  assert.equal(readiness.counts.buyable_products,0);
+  const own=(await request('seller/dashboard','GET',seller))[1];
+  assert.ok(own.products.some(p=>p.id===valid.id));
+  assert.equal((await request('admin/readiness','GET',buyer))[0],403);
+});
+
+test('sign out all devices revokes only the authenticated native account sessions',async()=>{
+  const tokens=['a','b','c'].map(ch=>ch.repeat(43));
+  const request=await setup({headers:true,env:{MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'1'},seed:async db=>{
+    for(const [i,token] of tokens.entries()){
+      const hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('base64url');
+      await db.prepare('INSERT INTO momty_email_links(token,email,destination,expires) VALUES(?,?,?,?)').bind(hash,i===2?admin[1]:buyer[1],'/account',Math.floor(Date.now()/1000)+300).run();
+    }
+  }});
+  const sessions=[];
+  for(const token of tokens){
+    const [code,,h]=await request('auth/verify','POST',null,{token});
+    assert.equal(code,200);sessions.push(h.get('set-cookie').split(';')[0]);
+  }
+  assert.equal((await request('auth/logout-all','POST',null,{},'https://foreign.test',sessions[0]))[0],403);
+  assert.equal((await request('auth/logout-all','POST',null,{},origin,sessions[0]))[0],200);
+  for(const session of sessions.slice(0,2))assert.equal((await request('me','GET',null,null,origin,session))[1].signedIn,false);
+  assert.equal((await request('me','GET',null,null,origin,sessions[2]))[1].admin,true);
+  assert.equal((await request('auth/logout-all','POST',null,{}))[0],401);
 });
