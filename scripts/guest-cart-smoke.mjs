@@ -142,7 +142,48 @@ try {
   assert.equal(await page.locator('#header [data-bag-count]').textContent(),'1');
   assert.equal(await page.locator('.bag-items .order-line').count(),1);
   assert.match(await page.locator('.test-mode-banner').textContent(),/مشتري/);
+  const url=origin+'/product/6ef6ccfb-273a-4375-bad7-9cf7e86dbf03?lang=ar';
+  await page.goto(url);
+  const panel=page.locator('.product-delivery');
+  await panel.locator('[data-book=new]').waitFor({timeout:5000});
+  assert.equal(await panel.locator('select').count(),0);
+  async function capture(loc,file){
+    if(!process.env.BOOK_CAPTURE)return;
+    await loc.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));
+    await page.waitForTimeout(250);
+    await loc.screenshot({path:'/mnt/data/Momty-Address-'+file+'.png'});
+  }
+  await capture(panel,'Add');
+  async function add(label,province,city,street){
+    await page.locator('[data-book=new]').click();
+    const form=page.locator('[data-form=address-add]');
+    await form.locator('[name=governorate]').selectOption(province);
+    for(const [key,value] of Object.entries({label,name:'مشتري تجريبي',city,address:street,phone:'0999999999'}))await form.locator('[name='+key+']').fill(value);
+    await form.locator('button').click();
+    await panel.getByText(label,{exact:true}).waitFor({timeout:6000});
+  }
+  await add('المنزل','Damascus','Malki','شارع المالكي، بناء ١٢');
+  await total(32000,5000);
+  await capture(panel,'Home');
+  await panel.locator('[data-book=open]').click();
+  await add('العمل','Rif Dimashq','Jaramana','شارع البلدية، بناء ٨');
+  await total(32000,7000);
+  await panel.locator('[data-book=open]').click();
+  await capture(page.locator('[data-address-book]'),'Select');
+  await page.locator('[data-book="select:1"]').click();
+  await total(32000,5000);
+  await page.reload();
+  await total(32000,5000);
+  assert.equal(await panel.locator('select').count(),0);
+  await page.goto(origin+'/bag?lang=ar');
+  await page.locator('.delivery-selected').getByText('المنزل').waitFor({timeout:6000});
+  await page.waitForFunction(()=>document.querySelector('[data-bag-costs] [data-delivery]')?.textContent.includes('5,000'),null,{timeout:6500});
+  await page.locator('.delivery-selected [data-book=open]').click();
+  await page.locator('[data-book="select:1"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-bag-costs] [data-delivery]')?.textContent.includes('7,000'),null,{timeout:6500});
   await page.goto(origin+'/account?lang=ar#delivery-address');
+
+
   const profile=page.locator('[data-form=profile-address]');
   await profile.locator('[name=name]').fill('Fixture Buyer');
   await profile.locator('[name=governorate]').selectOption('Damascus');
@@ -151,14 +192,14 @@ try {
   await profile.locator('[name=phone]').fill('0999999999');
   await profile.locator('[name=notes]').fill('Door B');
   await profile.locator('button').click();
-  await page.locator('[data-form=remove-profile-address]').waitFor({timeout:6500});
+  await page.waitForResponse(r=>r.url().includes('account/address?book=1')&&r.status()===200,{timeout:6500});
   await page.goto(origin+'/product/6ef6ccfb-273a-4375-bad7-9cf7e86dbf09?lang=ar');
   await total(65000,5000);
   await page.locator('.detail-copy .card-rating').click();
   await page.locator('dialog[open] #reviews').waitFor({timeout:6000});
   await page.locator('[data-close-reviews]').click();
   await page.goto(origin+'/bag?lang=ar');
-  await page.locator('.saved-address-summary').waitFor({timeout:6500});
+  await page.locator('.delivery-selected').waitFor({timeout:6500});
   await page.waitForFunction(()=>document.querySelector('[data-bag-costs] [data-delivery]')?.textContent.includes('5,000'),null,{timeout:6500});
   assert.equal(await page.locator('[data-form=quote] textarea').inputValue(),'Door B');
   await page.locator('[data-form=quote] button.primary').click();

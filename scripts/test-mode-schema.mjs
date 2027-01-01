@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 export function testModeSchema() {
   const directory=new URL('../supabase/migrations/',import.meta.url);
-  const migrations=readdirSync(directory).filter(name=>name.endsWith('.sql')&&name<='20270102020000_buyer_profile_reviews.sql'&&name!=='20270101103538_restrict_rls_event_trigger_execute.sql').sort();
+  const migrations=readdirSync(directory).filter(name=>name.endsWith('.sql')&&name<='20270102030000_address_book.sql'&&name!=='20270101103538_restrict_rls_event_trigger_execute.sql').sort();
   const sandbox=migrations.map(name=>{
     const sql=readFileSync(new URL(name,directory),'utf8').replace(/\bmomty\b/g,'momty_test');
     if(/\b(?:public|auth)\./i.test(sql))throw new Error('Cross-schema reference: '+name);

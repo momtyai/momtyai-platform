@@ -808,23 +808,26 @@ let zoneConfig;
 function manualDeliverySummary(){return zoneUI.summary(me.manualPrices||[]);}
 
 function productDeliveryPanel(product) {
-  if(me.manualCOD&&!product.demo&&savedProfileAddress) {
-    const saved=Boolean(me.signedIn&&savedProfileAddress);
-    const zone=saved&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
-    return saved?`<section class="product-delivery"><div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong><b>${zone?money(zone.price*100):t('Price unavailable','السعر غير متاح')}</b></div>${savedAddressSummary()}<small>${zone?t('Confirmed at checkout','يؤكّد عند الطلب'):t('Delivery to this district requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')}</small></section>`:manualDeliverySummary();
-  }
   if(product.demo||tour||deliveryDemo||product.currency!=='SYP'||!product.stock)return '';
-  const saved=Boolean(me.signedIn&&savedProfileAddress);
-  const initial=saved?(productEstimateArea?t('Estimate pending','بانتظار التقدير'):t('Price unavailable','السعر غير متاح')):t('Choose your area','اختر منطقتك');
+  if(me.signedIn){
+    const a=savedProfileAddress;
+    if(!a)return `<section class="product-delivery delivery-selected"><strong>${t('Delivery','التوصيل')}</strong>${savedAddressSummary()}</section>`;
+    const zone=me.manualCOD&&zoneUI.find(me.manualPrices||[],a.governorate,a.city);
+    const estimate=!me.manualCOD&&productEstimateArea;
+    return `<section class="product-delivery">
+      <div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong>
+      <b ${estimate?'data-product-delivery-price':''}>${zone?money(zone.price*100):estimate?t('Calculating…','جارٍ الحساب…'):t('Price unavailable','السعر غير متاح')}</b></div>
+      ${savedAddressSummary()}
+      ${estimate?`<form data-form="product-delivery-estimate" hidden><input type="hidden" name="area" value="${html(productEstimateArea)}"></form><small hidden data-product-delivery-status></small>`:''}</section>`;
+  }
   return `<section class="product-delivery" aria-label="${t('Delivery estimate','تقدير أجرة التوصيل')}">
-    <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price>${initial}</b></div>
-    ${saved?savedAddressSummary():me.signedIn?'<p class="muted">'+(profileAddressUnavailable?t('Saved address unavailable.','تعذّر تحميل العنوان المحفوظ.'):t('Save your address once for automatic delivery estimates.','احفظي عنوانك مرة واحدة لتقدير التوصيل تلقائياً.'))+' '+button(t('My address','عنواني'),savedAddressEditorLink())+'</p>':''}
-    <form data-form="product-delivery-estimate" class="product-delivery-form" ${saved&&productEstimateArea?'hidden':''}>
+    <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price></b></div>
+    <form data-form="product-delivery-estimate" class="product-delivery-form">
       <label class="field">${t('Delivery area','منطقة التوصيل')}
         <select name="area" required><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(productEstimateArea)}<option value="other" ${productEstimateArea==='other'?'selected':''}>${t('Other / not listed','أخرى / غير مدرجة')}</option></select></label>
       <button class="btn small" type="submit">${t('Estimate','احسب')}</button>
     </form>
-    <small data-product-delivery-status aria-live="polite">${saved&&!productEstimateArea?t('Your address is saved; delivery pricing for this district requires confirmation.','عنوانك محفوظ؛ سعر التوصيل لهذه المنطقة يحتاج إلى تأكيد.'):t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.')}</small>
+    <small data-product-delivery-status aria-live="polite"></small>
   </section>`;
 }
 let productDeliveryFee=null;
@@ -1091,13 +1094,78 @@ function savedAddressEditorLink() {
   const back=addressReturnPath(route);
   return withLang('/account')+(back?'&return='+encodeURIComponent(back):'')+'#delivery-address';
 }
-function savedAddressSummary({compact=false}={}) {
-  if(!savedProfileAddress) return '';
-  const province=syria.find(([key])=>key===savedProfileAddress.governorate);
-  const place=province?t(province[0],province[1]):savedProfileAddress.governorate;
-  const parts=[place,savedProfileAddress.city,...(compact?[]:[savedProfileAddress.address])].filter(Boolean);
-  return '<div class="saved-address-summary"><div><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html([...new Set(parts)].join(' · '))+'</p></div>'+button(t('Change address','تغيير العنوان'),savedAddressEditorLink())+'</div>';
+let addressBook={list:[],revision:''};
+const bookPath='account/address?book=1';
+const addressAction=(text,action='open',kind='')=>`<button type="button" class="btn small ${kind}" data-book="${action}">${text}</button>`;
+function savedAddressSummary(){
+  if(profileAddressUnavailable)return addressAction(t('Retry loading addresses','أعد تحميل العناوين'),'retry');
+  const a=savedProfileAddress;
+  if(!a)return addressAction(t('Add delivery address','أضف عنوان التوصيل'),'new','primary');
+  return `<div class="delivery-selected"><div><strong>${html(a.label||t('Delivery address','عنوان التوصيل'))}</strong>
+    <p>${html(a.city)} · ${html(a.address)}</p></div>${addressAction(t('Change','تغيير'))}</div>`;
 }
+function bookDialog(adding){
+  const entries=addressBook.list.map((a,index)=>{
+    const zone=me.manualCOD&&zoneUI.find(me.manualPrices||[],a.governorate,a.city);
+    return `<div class="book-entry ${!index?'chosen':''}">
+      <div class="book-row"><strong>${html(a.label||a.city)}</strong>${!index?`<small>${t('Default','الافتراضي')}</small>`:''}</div>
+      <p>${html(a.city)} · ${html(a.address)}</p>
+      <div class="book-row">${zone?`<b>${money(zone.price*100)} ${t('per shop','لكل متجر')}</b>`:''}
+        ${index?addressAction(t('Set as default','اجعله الافتراضي'),'select:'+index):''}
+        ${addressAction(t('Delete','حذف'),'remove:'+index,'book-delete')}</div></div>`;
+  }).join('');
+  return `<div class="book-row"><h2 id="book-title">${adding?t('Add delivery address','أضف عنوان التوصيل'):t('My addresses','عناويني')}</h2>
+    ${addressAction(t('Close','إغلاق'),'close')}</div>
+    ${adding?`<form data-form="address-add"><label class="field">${t('Address label (optional)','اسم العنوان (اختياري)')}<input name="label" maxlength="40" placeholder="${t('Home or work','المنزل أو العمل')}"></label>
+       ${deliveryFields()}<button class="btn primary">${t('Save as default','حفظ كعنوان افتراضي')}</button></form>`:
+       entries+addressAction(t('Add delivery address','أضف عنوان التوصيل'),'new','primary')}
+       <p role="alert" data-book-error></p>`;
+}
+function showBook(adding){
+  let dialog=main.querySelector('[data-address-book]');
+  if(!dialog){
+    dialog=document.createElement('dialog');
+    dialog.dataset.addressBook='';
+    dialog.setAttribute('aria-labelledby','book-title');
+    main.append(dialog);
+  }
+  dialog.innerHTML=bookDialog(adding);
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+}
+async function changeBook(action,control,payload={}){
+  const dialog=main.querySelector('[data-address-book]');
+  if(dialog?.hasAttribute('aria-busy'))return;
+  const qty=main.querySelector('#qty')?.value;
+  try{
+    dialog?.setAttribute('aria-busy','true');
+    control.disabled=true;
+    if(action!=='retry')await api(bookPath,'POST',{action,revision:addressBook.revision,...payload});
+    checkoutAddress=checkoutQuote=null;
+    savedProfileAddress=null;
+    productEstimateArea=estimateArea=defaultEstimateArea='';
+    deliveryEstimate=null;
+    profileAddressUnavailable=false;
+    await loadSavedProfileAddress();
+    dialog?.close();
+    await render();
+    const input=main.querySelector('#qty');
+    if(input&&qty){input.value=qty;updateProductTotal();}
+  }catch(error){
+    const target=dialog?.querySelector('[data-book-error]');
+    const message=error.message==='address_changed'?t('Address changed. Reload this page.','تغيّر العنوان. حدّث الصفحة.'):errorText(error.message);
+    if(target&&dialog.open)target.textContent=message;else toast(message);
+  }finally{control.disabled=false;dialog?.removeAttribute('aria-busy');}
+}
+main.addEventListener('click',event=>{
+  const btn=event.target.closest('[data-book]');
+  if(!btn)return;
+  const [action,index]=btn.dataset.book.split(':');
+  if(action==='close')return btn.closest('dialog').close();
+  if(action==='open'||action==='new')return showBook(action==='new');
+  if(action==='remove'&&!confirm(t('Delete this address?','حذف هذا العنوان؟')))return;
+  void changeBook(action,btn,{index:Number(index)});
+});
 let profileAddressUnavailable=false;
 let deliveryEstimateProblem=null;
 
@@ -1115,6 +1183,7 @@ function deliveryFields(address={}) {
 function profileAddressPanel(){
   if (profileAddressUnavailable) return panel(t('Delivery address','عنوان التوصيل'),'<p class="notice">'+t('We could not load your saved address. Retry before making changes.','تعذّر تحميل عنوانك المحفوظ. أعد المحاولة قبل أي تعديل.')+'</p>'+button(t('Retry','أعد المحاولة'),withLang('/account')));
   return panel(t('My delivery address','عنوان التوصيل الخاص بي'),'<p>'+t('Save a default Syrian delivery address. Your bag will use its district automatically when the route is covered. Only your signed-in account can access this saved address.','احفظ عنوان توصيل افتراضياً في سوريا. تستخدم السلة منطقته تلقائياً إذا كانت مشمولة بالتوصيل. عنوانك المحفوظ خاص بحسابك.')+'</p>'+
+    (savedProfileAddress?addressAction(t('My addresses','عناويني')+' ('+addressBook.list.length+')'):'')+
     '<form data-form="profile-address">'+deliveryFields(savedProfileAddress||{})+
     '<button class="btn primary">'+t('Save default address','احفظ العنوان الافتراضي')+'</button></form>'+
     (savedProfileAddress?'<form data-form="remove-profile-address"><button class="btn small">'+t('Remove saved address','احذف العنوان المحفوظ')+'</button></form>':''));
@@ -1418,7 +1487,8 @@ async function refreshDeliveryEstimate() {
 async function loadSavedProfileAddress() {
   if (!me.signedIn||tour||deliveryDemo||(!['/account','/bag'].includes(route)&&!route.startsWith('/product/'))) return;
   try {
-    savedProfileAddress=(await api('account/address')).address||null;
+    addressBook=await api(bookPath);
+    savedProfileAddress=addressBook.list[0]||null;
   } catch {
     profileAddressUnavailable=true;
     return;
@@ -1564,9 +1634,9 @@ function costRows(subtotal,delivery,quantity=null){
 }
 
 function bagSummary(total,remembered){
-  const choose=(!me.signedIn||me.catalogPreview)&&!tour&&!deliveryDemo;
+  const choose=!me.signedIn&&!tour&&!deliveryDemo;
   return `<div class="panel"><h2>${t('Order summary','ملخص الطلب')}</h2>
-    ${savedProfileAddress&&!checkoutQuote?savedAddressSummary():me.signedIn&&!savedProfileAddress&&me.checkoutPaused?button(t('Save default address','حفظ عنوان افتراضي'),savedAddressEditorLink()):''}
+    ${me.signedIn&&!checkoutQuote&&!tour&&!deliveryDemo&&(savedProfileAddress||me.catalogPreview)?savedAddressSummary():''}
     ${choose?`<label class="field">${t('Delivery area','منطقة التوصيل')}<select data-bag-area><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(remembered)}</select></label>`:''}
     <div data-bag-costs aria-live="polite">${costRows(total,null)}</div></div>`;
 }
@@ -3176,7 +3246,7 @@ function bindDeliveryControls(){
   }
   main.querySelector('[data-edit-address]')?.addEventListener('click',showCheckoutAddress);
   const quote=main.querySelector('[data-form="quote"]');
-  if(quote&&!me.manualCOD&&savedProfileAddress&&!area)void recalculate({governorate:savedProfileAddress.governorate,area:savedProfileAddress.city});
+  if((quote||me.catalogPreview)&&!me.manualCOD&&savedProfileAddress&&!area)void recalculate({governorate:savedProfileAddress.governorate,area:savedProfileAddress.city});
   if(quote&&me.manualCOD){
     const address=quote.elements;
     const updatePrice=()=>{
@@ -3348,7 +3418,7 @@ async function render() {
   // Keep the selected district in sync with the quote after each render.
   const districtSelect=main.querySelector('[data-form="estimate-delivery"] select[name="area"]');
   if(districtSelect) districtSelect.value=estimateArea;
-  const productDistrictSelect=main.querySelector('[data-form="product-delivery-estimate"] select[name="area"]');
+  const productDistrictSelect=main.querySelector('[data-form="product-delivery-estimate"] [name="area"]');
   if(route.startsWith('/product/')&&currentProduct){
     const zone=me.manualCOD&&savedProfileAddress&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
     updateProductTotal(zone?zone.price*100:null);
@@ -3742,8 +3812,12 @@ main.addEventListener('submit', event => {
         await render();
         return;
       }
+      case 'address-add':
+        await changeBook('add',control,{address:fields});
+        return;
       case 'profile-address': {
-        savedProfileAddress=(await api('account/address','PATCH',{address:fields})).address;
+        await api('account/address','PATCH',{address:fields});
+        await loadSavedProfileAddress();
         await render();
         toast(t('Default delivery address saved.','تم حفظ عنوان التوصيل الافتراضي.'));
         if(addressBack)location.assign(withLang(addressBack));
@@ -3751,8 +3825,8 @@ main.addEventListener('submit', event => {
       }
       case 'remove-profile-address': {
         if(!confirm(t('Remove your saved delivery address?','احذف عنوان التوصيل المحفوظ؟'))) return;
-        await api('account/address','PATCH',{address:null});
-        savedProfileAddress=null;
+        await api(bookPath,'POST',{action:'remove',index:0,revision:addressBook.revision});
+        await loadSavedProfileAddress();
         await render();
         toast(t('Saved address removed.','تم حذف العنوان المحفوظ.'));
         return;
@@ -3776,7 +3850,8 @@ main.addEventListener('submit', event => {
         const latest=Object.fromEntries(new FormData(form));
         if (JSON.stringify(latest)!==JSON.stringify(fields)||!form.isConnected||JSON.stringify(quotedItems)!==JSON.stringify(bagPayload())) return;
         if(fields.rememberAddress==='on'){
-          savedProfileAddress=(await api('account/address','PATCH',{address:fields})).address;
+          await api('account/address','PATCH',{address:fields});
+          await loadSavedProfileAddress();
           if(!form.isConnected||JSON.stringify(Object.fromEntries(new FormData(form)))!==JSON.stringify(fields))return;
         }
         delete fields.rememberAddress;

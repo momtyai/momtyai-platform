@@ -2236,6 +2236,44 @@ async function api(request, env, path) {
   // Private, account-scoped default address. The request never chooses the
   // account ID, no address is copied from an order, and no seller/admin route
   // reads this table. An address edit does not create an order.
+  if(path==='/api/account/address'&&new URL(request.url).searchParams.get('book')==='1'){
+    if(!['GET','POST'].includes(method))fail(405,'invalid_fields');
+    const row=await statement(db,`SELECT recipient_name AS name,governorate,district AS city,
+      street_address AS address,phone,notes,address_book FROM buyer_addresses WHERE buyer_id=?`,user.id).first();
+    const {address_book:raw='{}',...current}=row||{};
+    const meta=JSON.parse(raw);
+    const list=row?[{...current,label:meta.label||''},...(meta.others||[])]:[];
+    const revision=row?await digest(JSON.stringify([user.id,current,raw])):'';
+    if(method==='GET')return json({list,revision});
+    if(data.revision!==revision)fail(409,'address_changed');
+    if(user.testRole&&user.testRole!=='buyer')fail(403,'forbidden');
+    if(data.action==='add'){
+      const a=canonicalAddress(deliveryAddress(data.address));
+      if(!a.name)fail(400,'invalid_fields');
+      const label=text(data.address.label||'',0,40);
+      list.unshift({...a,notes:a.notes||'',label});
+    }else{
+      const index=integer(data.index,0,list.length-1);
+      if(data.action==='select')list.unshift(...list.splice(index,1));
+      else if(data.action==='remove')list.splice(index,1);
+      else fail(400,'invalid_fields');
+    }
+    if(!row&&env.MOMTY_TEST_MODE&&user.testRole==='buyer'&&user.native){
+      await statement(db,'INSERT INTO momty_accounts(id,email) VALUES(?,?) ON CONFLICT(id) DO NOTHING',user.id,user.id+'@buyer.test').run();
+    }
+    if(!row&&!await statement(db,'SELECT id FROM momty_accounts WHERE id=?',user.id).first())fail(403,'forbidden');
+    const [a,...others]=list;
+    const book=a&&JSON.stringify({label:a.label,others});
+    const match='buyer_id=? AND address_book=? AND recipient_name=? AND governorate=? AND district=? AND street_address=? AND phone=? AND notes=?';
+    const old=[user.id,raw,current.name,current.governorate,current.city,current.address,current.phone,current.notes];
+    const values=a&&[book,a.name,a.governorate,a.city,a.address,a.phone,a.notes];
+    const write=!row?statement(db,`INSERT INTO buyer_addresses(buyer_id,address_book,recipient_name,governorate,district,street_address,phone,notes)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(buyer_id) DO NOTHING`,user.id,...values)
+      :a?statement(db,`UPDATE buyer_addresses SET address_book=?,recipient_name=?,governorate=?,district=?,street_address=?,phone=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE ${match}`,...values,...old)
+      :statement(db,'DELETE FROM buyer_addresses WHERE '+match,...old);
+    if(!(await write.run()).meta.changes)fail(409,'address_changed');
+    return json({ok:true});
+  }
   if (path==='/api/account/address') {
     if (method==='GET') {
       const address=await statement(db,`SELECT recipient_name AS name,governorate,district AS city,
