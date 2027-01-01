@@ -1825,7 +1825,7 @@ function agreementsList(agreements, admin = false) {
 
 function workArea(base,labels,selected,content,shop=''){
   const sections=base==='/admin'?[
-    [t('Operations','العمليات'),['shipments','orders','delivery','finance']],
+    [t('Operations','العمليات'),['shipments','orders','delivery','finance','readiness']],
     [t('Momty Shop','متجر مومتي'),['own-listings','own-new','own-inventory','own-orders','own-finance']],
     [t('Marketplace','المتاجر والمنتجات'),['sellers','products','categories','event-services','campaigns']],
     [t('Settings','الإعدادات'),['basket','agreements','commission','schedule','delivery-accounts','audit']]
@@ -2267,7 +2267,7 @@ async function shipmentAdminPage() {
         ${shipment.seller_received_at?'<small>'+t('Seller received','استلم البائع')+' · '+html(orderDate(shipment.seller_received_at))+'</small>':''}
         ${shipment.cancellation_requested_at&&!['cancelled','returned','delivered'].includes(shipment.status)
           ?'<small>'+shipmentLabel('cancellation_requested')+' · '+html(orderDate(shipment.cancellation_requested_at))+'</small>':''}
-        ${shipment.status==='ready'&&!shipment.carrier_id?'<small>'+t('Waiting for carrier booking','بانتظار حجز شركة التوصيل')+'</small>':''}
+        ${shipment.status==='ready'&&!shipment.carrier_id?'<small>'+(me.manualCOD?t('Awaiting manual pickup','بانتظار الاستلام اليدوي'):t('Waiting for carrier booking','بانتظار حجز شركة التوصيل'))+'</small>':''}
         ${shipment.carrier_id?'<small>'+t('Tracking','التتبّع')+' · '+html(shipment.carrier_id)+'</small>':''}
         <small>${t('Delivery','التوصيل')} · ${money(shipment.delivery)} · ${t('Total due','المبلغ المطلوب')} · ${money(total)}</small>
         <small>${t('Cash collected','المبلغ المحصّل')} · ${shipment.collected===null?(shipment.status==='delivered'?t('Awaiting verification','بانتظار التحقق'):t('Unconfirmed','غير مؤكّد')):money(shipment.collected)}</small>
@@ -2465,6 +2465,37 @@ function adminCategoryPanel({categories,requests}){
       (row.active?'<form data-form="category-archive" data-key="'+html(row.key)+'" data-revision="'+row.revision+'"><button class="btn small">'+t('Archive category','أرشف القسم')+'</button></form>':'')+'</li>')));
 }
 
+// Read-only operations evidence. A configured setting or a database count is
+// not a provider confirmation or authorization to launch.
+function launchReadiness(report) {
+  const {counts, support, joudTariff:tariff}=report;
+  const verified=value=>value===true?t('Verified','تم التحقق'):t('Not verified','لم يتم التحقق');
+  const row=(label,value,tab)=>'<li><div><strong>'+label+'</strong><small>'+value+'</small></div>'+
+    (tab?button(t('Review','راجع'),tabLink('/admin',tab)):'')+'</li>';
+  const rates=Array.isArray(report.rates)?report.rates.filter(zone=>zone.enabled&&zone.price!=null):
+    Object.values(report.rates||{}).filter(value=>value!=null);
+  const tariffStates={current:t('Current','سارية'),expired:t('Expired','منتهية'),not_started:t('Not started','لم تبدأ')};
+  const tariffStatus=tariffStates[tariff.status]||t('Not confirmed','غير مؤكدة');
+  return '<div class="notice">'+t('Readiness evidence only. Counts and published manual rates do not authorize live orders or prove carrier or financial sign-off.','أدلة الجاهزية فقط. الأعداد والأسعار اليدوية المنشورة لا تُجيز الطلبات الحقيقية ولا تثبت اعتماد شركة التوصيل أو التسوية المالية.')+'</div>'+
+    metrics([[t('Approved shops with signed agreements','متاجر معتمدة باتفاقيات موقعة'),html(counts.signed_sellers)],
+      [t('Buyable products','منتجات قابلة للشراء'),html(counts.buyable_products)],
+      [t('Shops with buyable stock','متاجر لديها مخزون متاح'),html(counts.buyable_sellers)],
+      [t('COD orders','طلبات الدفع عند الاستلام'),html(counts.cod_orders)],
+      [t('Collections awaiting confirmation','تحصيلات بانتظار التأكيد'),html(counts.unconfirmed_collections)]])+
+    panel(t('Operational gates','ضوابط التشغيل'),list([
+      row(t('Checkout','إتمام الطلب'),report.checkoutPaused?t('Paused','متوقف'):report.manualCOD?t('Manual COD configured','الدفع اليدوي عند الاستلام مُعدّ'):t('Not a live COD checkout','ليس دفعًا حقيقيًا عند الاستلام'),'delivery'),
+      row(t('Delivery prices','أسعار التوصيل'),rates.length?t('Configured — verify commercial approval','مُعدّة — تحقّق من الاعتماد التجاري'):t('No active rates','لا توجد أسعار مفعّلة'),'delivery'),
+      row(t('Commission','العمولة'),report.commissionConfigured?html(report.commissionBps/100)+'% · '+t('Configured, not commercial sign-off','مُعدّة وليست اعتمادًا تجاريًا'):t('Not configured','غير مُعدّة'),'commission'),
+      row(t('Public support contact','جهة الدعم العامة'),support.email||support.whatsapp?t('Configured — test response','مُعدّة — اختبر الاستجابة'):t('Not configured','غير مُعدّة')),
+      row(t('Live carrier integration','تكامل شركة التوصيل الحقيقي'),verified(report.liveCarrierVerified),'delivery-accounts'),
+      row(t('Settlement sign-off','اعتماد التسوية المالية'),verified(report.settlementVerified),'finance')
+    ]))+
+    panel(t('Joud tariff evidence','أدلة تسعيرة جود'),list([
+      row(t('Source tariff','التسعيرة المصدرية'),tariffStatus+' · '+t('Valid through','صالحة حتى')+' <bdi>'+html(tariff.validThrough||'—')+'</bdi>','delivery'),
+      row(t('Payable tariff verified','التحقق من التسعيرة المستحقة'),verified(tariff.pricingConfirmed),'delivery')
+    ]));
+}
+
 async function adminPage() {
   const title = t('Admin dashboard','لوحة الإدارة');
   const hint = t('Sign in with the email configured for Momty admin access.','سجّل الدخول بالبريد الإلكتروني المخصّص لإدارة مومتي.');
@@ -2476,7 +2507,7 @@ async function adminPage() {
     'own-orders':t('Our orders','طلباتنا'),'own-finance':t('Our sales','مبيعاتنا')}:{}),sellers:t('Seller applications','طلبات البائعين'),
     products:t('Product approvals','مراجعة المنتجات'),...(!tour&&!deliveryDemo?{'categories':t('Categories','الأقسام')}:{}),orders:t('Orders','الطلبات'),finance:t('Financial reconciliation','التسوية المالية'),
     ...(me.shipmentTracking||me.deliveryOperations?{shipments:t('Shipments','الشحنات')}:{}),
-    ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل')}:{}),
+    ...(!tour&&!deliveryDemo?{'delivery-accounts':t('Delivery accounts','حسابات التوصيل'),readiness:t('Launch readiness','جاهزية الإطلاق')}:{}),
     ...(!tour&&!deliveryDemo?{'event-services':t('Event service review','مراجعة خدمات المناسبات')}:{}),
     ...(me.deliveryOperations||(!tour&&!deliveryDemo)?{delivery:t('Delivery rates','أسعار التوصيل')}:{}),
     ...(!tour&&!deliveryDemo?{basket:t('Smart basket','السلة الذكية'),campaigns:t('Campaigns','الحملات'),schedule:t('Seller deadlines','مُهل البائعين')}:{}),
@@ -2493,6 +2524,7 @@ async function adminPage() {
       <button class="btn primary">${t('Create shop','إنشاء المتجر')}</button></form>`);
     return workArea('/admin',labels,selected,body);
   }
+  if(selected==='readiness')return workArea('/admin',labels,selected,launchReadiness(await api('admin/readiness')));
   if(selected==='basket')return workArea('/admin',labels,selected,basketSettings(await api('admin/basket')));
   if (selected==='event-services') {
     const {adminEventServices}=await import('./event-services.js');

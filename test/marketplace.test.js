@@ -2087,6 +2087,14 @@ test('admin can prepare zones without opening checkout',async()=>{
   Object.assign(config.zones[0],{price:5000,enabled:true});
   assert.equal((await request(path,'PATCH',admin,{...config,confirmed:true}))[0],200);
   assert.equal((await request('me','GET',buyer))[1].checkoutPaused,true);
+  const [code,readiness]=await request('admin/readiness','GET',admin);
+  assert.equal(code,200);
+  assert.equal(readiness.checkoutPaused,true);
+  assert.equal(readiness.manualCOD,false);
+  assert.equal(readiness.liveCarrierVerified,false);
+  assert.equal(readiness.settlementVerified,false);
+  assert.deepEqual(readiness.rates.map(zone=>[zone.governorate,zone.price]),[['Damascus',5000]]);
+  assert.equal((await request('admin/readiness','GET',buyer))[0],403);
 });
 
 test('town pricing, overlap, stale edits and inactive governorates',async()=>{

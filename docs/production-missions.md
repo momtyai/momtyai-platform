@@ -55,3 +55,21 @@ The timing measures the image response only. Actual production LCP, real-device 
 
 - Preserve manual operations, seller pickup attestation and invalidation, dated quotes, separate cash evidence and the existing server client. Seller approval alone cannot activate pickup. Obtain written API contracts for sender activation, area IDs, package limits, currency, current tariff validity, cancellation, returns, statuses and COD remittance.
 - Complete durable booking identities, ambiguous timeout reconciliation, authenticated updates, duplicate handling, cancellation, reverse pickup and receipt matching against documented provider behavior. Test offline. Keep live calls disabled and credentials server-side until explicitly authorized.
+
+### 1 January 2027 · connected transaction acceptance
+
+The staff **Launch readiness** workspace (Operations → Launch readiness) is read-only and bilingual. It exposes existing readiness counts, the actual checkout state, configured manual rates even while checkout is paused, outstanding collection, support/commission configuration, and Joud tariff/settlement verification. A configured rate, count or code deployment is not commercial authorization. Manual shipments that are ready for pickup no longer imply an automatic carrier booking. No change to production checkout configuration, delivery activation, payments, inventory or role permissions.
+
+To repeat the human-facing acceptance journey locally after a clean build:
+```sh
+npm run build
+npm install --prefix /tmp/momty-qa playwright-core @sparticuz/chromium
+MOMTY_BROWSER_MODULES=/tmp/momty-qa node scripts/manual-journey-smoke.mjs
+```
+Alternatively provide an installed Chromium executable in `CHROMIUM_PATH` plus Playwright Core in the optional module directory. The script starts a disposable localhost PGlite instance, uses one-time native sign-in links for independent accounts, blocks external browser requests, and discards all state when finished. No production environment variables are read or passed to the worker. It exercises the same **manual COD** route logic with fictional published rates and never invokes a carrier or moves money. The separate, legacy `node scripts/pilot.mjs --rehearse` simulated-carrier rehearsal is retained.
+
+The browser test covers seller onboarding and agreement approval, listing submission/correction/moderation, favorites and a persistent variant bag, a single order split by shop, staff and seller access boundaries, notifications, physical delivery distinct from cash collection, partial return/refund/restock, one independently recorded receipt allocated across shops, seller payouts and both ledgers, verified review, and cancellation before and after acceptance. It checks populated Arabic/English views at 360/390 CSS px and asserts zero remaining receipt and seller balances for the fictional scenario. The existing unit and PostgreSQL suites additionally exercise replay, stock races, approval revisions and other failure paths.
+
+This evidence is **isolated application acceptance**, not verification of personal production account passwords, Google OAuth, SMTP, real sellers, real carrier API, a genuine refund or external bank payment. Production gates in missions 03–04 remain in place.
+
+Observed on 1 January: five native sessions, 11 browser checkpoints passed. One fictional order with two shipments: 107,000 SYP merchandise + 10,000 SYP delivery = 117,000 SYP independently confirmed and allocated. One partial refund of 24,000 SYP, seller-paid return freight 2,500 SYP, commission 8,300 SYP, simulated externally confirmed payout receipts 72,200 SYP. Remaining balances 0 SYP. These are test amounts only.

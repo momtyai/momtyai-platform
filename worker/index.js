@@ -1905,7 +1905,10 @@ async function api(request, env, path) {
         (SELECT COUNT(DISTINCT p.seller_id) FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)} AND p.currency='SYP' AND ${publicStock}>0) AS buyable_sellers,
         (SELECT COUNT(*) FROM orders WHERE payment_mode='cod') AS cod_orders,
         (SELECT COUNT(*) FROM shipments WHERE status='delivered' AND collected IS NULL) AS unconfirmed_collections`).first();
-      const rates=manualCOD(env)?env.manualPrices:{damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
+      // Prepared manual zones must remain visible to staff while checkout is off.
+      // Their presence is not authorization to open checkout.
+      const rates=manualZoneAdmin(env)?(await manualRates(db)).zones.filter(zone=>zone.enabled):
+        {damascus:settings?.delivery_damascus_syp??null,rif:settings?.delivery_rif_dimashq_syp??null};
       return json({counts,rates,manualCOD:manualCOD(env),support:supportContact(env),commissionBps:settings?.commission_bps??0,commissionConfigured:Boolean(settings?.updated_by),
         checkoutMode:env.MOMTY_CHECKOUT_MODE==='cod'?'cod':env.MOMTY_CHECKOUT_MODE==='test'?'test':'request',
         deliveryOperations:deliveryOperations(env),carrierMode:env.MOMTY_DEMO_CARRIER?'simulation':'manual',

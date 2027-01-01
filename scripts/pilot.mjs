@@ -21,13 +21,18 @@ const DB=postgresDatabase(run=>pg.transaction(async tx=>{
     return {...result,rowCount:result.affectedRows};
   }});
 }));
+const manualJourney=process.argv.includes('--manual-journey');
 const joudRun=process.argv.includes('--joud-local');
 const rehearse=process.argv.includes('--rehearse')||joudRun;
-const deliveryDemo=process.argv.includes('--delivery-demo')||rehearse;
+const deliveryDemo=!manualJourney&&(process.argv.includes('--delivery-demo')||rehearse);
 const env={
   DB,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'1',MOMTY_ADMIN_EMAIL:'staff@momty.test',
-  MOMTY_CHECKOUT_MODE:deliveryDemo?'cod':'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500',
-  ...(deliveryDemo?{MOMTY_DEMO_CARRIER:simulateJoudUpdate}:{})
+  MOMTY_CHECKOUT_MODE:deliveryDemo||manualJourney?'cod':'test',MOMTY_PILOT_GOVERNORATE:'Damascus',MOMTY_PILOT_SHIPPING_SYP:'500',
+  ...(deliveryDemo?{MOMTY_DEMO_CARRIER:simulateJoudUpdate}:{}),
+  // Exercise the production manual-COD code path without a production database,
+  // credentials, real carrier or any payment service. Only this localhost runner
+  // owns the disposable PGlite instance.
+  ...(manualJourney?{VERCEL_ENV:'production',MOMTY_PUBLIC_DEMOS:'0'}:{})
 };
 const destinations={buyer:'/shop','buyer-two':'/shop','seller-a':'/seller/signup','seller-b':'/seller/signup',staff:'/admin'};
 async function signInToken(role, path) {
@@ -58,6 +63,11 @@ async function publishPilotListings() {
   for(const role of ['seller-a','seller-b','staff','buyer']) sessions[role]=await pilotSession(role);
   const call=async(role,path,method,body)=>(await pilotRequest(path,method,body,sessions[role])).json();
   const listings=await seedPilotCatalog(call,{deliveryDemo});
+  if(manualJourney){
+    const config=await call('staff','admin/delivery-rates','GET');
+    config.zones.forEach((zone,index)=>{zone.enabled=index===0;zone.price=index===0?5000:null;});
+    await call('staff','admin/delivery-rates','PATCH',{...config,confirmed:true});
+  }
   destinations.buyer='/shop';
   destinations['seller-a']='/seller';
   destinations['seller-b']='/seller';
@@ -70,7 +80,7 @@ async function publishPilotListings() {
     console.log('PILOT REHEARSAL PASSED '+JSON.stringify(result));
   }
 }
-if (deliveryDemo || process.argv.includes('--ready-to-buy')) await publishPilotListings();
+if (deliveryDemo || manualJourney || process.argv.includes('--ready-to-buy')) await publishPilotListings();
 if(rehearse){await pg.close();process.exit(0);}
 
 const links=[];
@@ -98,7 +108,7 @@ const server=createServer(async (incoming,outgoing)=>{
   }
 });
 server.listen(4173,'127.0.0.1',()=>{
-  console.log('Momty pilot at '+origin+' · in-memory database and simulated payments');
+  console.log('Momty pilot at '+origin+' · in-memory database and fictional payments'+(manualJourney?' · production manual COD workflow':''));
   for (const [role,link] of links) console.log(role+' '+link);
 });
 
