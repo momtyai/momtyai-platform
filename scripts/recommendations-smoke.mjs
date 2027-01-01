@@ -50,7 +50,7 @@ async function run(paused){
       const recommendations=page.locator('[data-smart-recommendations]');
       await recommendations.waitFor();
       assert.equal(await recommendations.locator('.card').count(),2);
-      assert.match(await recommendations.locator('h2').textContent(),paused?/اقتراحات ذكية/:/Smart recommendations/);
+      assert.match(await recommendations.locator('h2').textContent(),paused?/منتجات مشابهة/:/Similar products/);
       const choices=page.locator('[data-smart-variant]');
       assert.equal(await choices.count(),2);
       const firstId=await page.locator('[data-smart-variant][aria-pressed="true"]').getAttribute('data-smart-variant');
@@ -72,6 +72,7 @@ async function run(paused){
       await page.locator('#product-price').waitFor();
       await page.waitForFunction(()=>!document.querySelector('[data-recommendation-slot]'));
       assert.equal(await page.locator('[data-smart-recommendations]').count(),0);
+      assert.ok(await page.locator('[data-complements] .card,[data-discover] .card').count()>0);
       console.log('PASS '+(paused?'Arabic / 360px / checkout paused':'English / 390px / checkout open')+' · related products, cross-shop matches, no empty section, live variant selection');
     }finally{await context.close();}
   }finally{pilot.kill();await once(pilot,'exit').catch(()=>{});}

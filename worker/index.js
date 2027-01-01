@@ -98,13 +98,40 @@ function recommendationFact(db,key) {
     ? `CASE WHEN p.facts IS JSON OBJECT THEN (p.facts::jsonb)->>'${key}' END`
     : `CASE WHEN json_valid(p.facts) THEN json_extract(p.facts,'$.${key}') END`;
 }
-async function productRecommendations(db,id) {
+// Editorial pairings, independent of customer history. Prefer variety and one shipment.
+const pairings={
+  maternity:['feeding','newborn','clothing'],feeding:['clothing','maternity','newborn'],
+  newborn:['nursery','bath','diapering','clothing'],bath:['clothing','diapering','newborn'],
+  diapering:['bath','clothing','travel'],clothing:['bath','newborn','feeding'],
+  nursery:['newborn','toys','clothing'],toys:['nursery','travel','clothing'],
+  safety:['nursery','travel'],travel:['car_seats','diapering','toys'],car_seats:['travel','toys']
+};
+async function productSuggestions(db,source,similar,scope){
+  const preferred=Object.hasOwn(pairings,source.category)?pairings[source.category]:[];
+  const excluded=[source.id,...similar.map(item=>item.id)];
+  const priority=preferred.length?'CASE p.category '+preferred.map((_,i)=>'WHEN ? THEN '+i).join(' ')+' ELSE 20 END':'20';
+  const picks=await rows(db,`WITH candidates AS (
+    SELECT p.id,p.category,${priority} AS priority,
+      ROW_NUMBER() OVER (PARTITION BY p.category ORDER BY CASE WHEN p.seller_id=? THEN 0 ELSE 1 END,
+        CASE WHEN ${recommendationFact(db,'age_months')}=? THEN 0 ELSE 1 END,p.created_at DESC,p.id) AS position_in_category
+    ${scope} AND p.currency='SYP' AND ${publicStock}>0 AND p.id NOT IN (${excluded.map(()=>'?').join(',')})
+  ), chosen AS (
+    SELECT * FROM candidates ORDER BY CASE WHEN priority<20 THEN 0 ELSE 1 END,position_in_category,priority,id LIMIT 4
+  )
+  SELECT ${cardColumns},c.priority FROM chosen c JOIN products p ON p.id=c.id JOIN sellers s ON s.id=p.seller_id
+  ORDER BY c.position_in_category,c.priority,c.id`,...preferred,source.seller_id,source.age_months,...excluded);
+  const paired=picks.filter(item=>item.priority<20);
+  const strip=({priority,...card})=>card;
+  return {similar,complements:paired.map(strip),discover:paired.length?[]:picks.map(strip)};
+}
+async function productRecommendations(db,id,includeSuggestions=false) {
   const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en`;
   const scope=`FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
   const source=await statement(db,`SELECT ${columns} ${scope} AND p.id=?`,id).first();
   if(!source)return null;
   const profile=recommendationProfile(source);
-  if(!profile.terms.length)return [];
+  const finish=similar=>includeSuggestions?productSuggestions(db,source,similar,scope):similar;
+  if(!profile.terms.length)return finish([]);
   const rank=(a,b)=>Number(b.materialMatch)-Number(a.materialMatch)||
     (a.materialMatch&&b.materialMatch?Number(b.differentShop)-Number(a.differentShop):0)||Number(b.reason==='matching_title')-Number(a.reason==='matching_title')||
     Number(b.ageMatch)-Number(a.ageMatch)||Number(b.differentBrand)-Number(a.differentBrand)||
@@ -126,11 +153,11 @@ async function productRecommendations(db,id) {
     if(candidates.length<160)break;
     cursor=candidates[candidates.length-1].id;
   }
-  if(!ranked.length)return [];
+  if(!ranked.length)return finish([]);
   const cards=await rows(db,`SELECT ${cardColumns},${recommendationFact(db,'age_months')} AS age_months,
     ${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en ${scope} AND p.currency='SYP' AND ${publicStock}>0 AND p.id IN (${ranked.map(()=>'?').join(',')})`,...ranked.map(item=>item.id));
   const indexed=new Map(cards.map(card=>[card.id,card]));
-  return ranked.flatMap(item=>{const card=indexed.get(item.id);const reason=card&&recommendationMatch(source,card);return reason?[{...card,recommendation_reason:reason,material_match:recommendationMaterialMatch(source,card)}]:[];});
+  return finish(ranked.flatMap(item=>{const card=indexed.get(item.id);const reason=card&&recommendationMatch(source,card);return reason?[{...card,recommendation_reason:reason,material_match:recommendationMaterialMatch(source,card)}]:[];}));
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1917,7 +1944,7 @@ async function api(request, env, path) {
   if(method==='GET'&&clip)return serveClip(db,request,env,clip[1]);
   const recommendationId=path.match(/^\/api\/products\/([a-f0-9-]+)\/recommendations$/i)?.[1];
   if(method==='GET'&&recommendationId){
-    const recommendations=await productRecommendations(db,recommendationId);
+    const recommendations=await productRecommendations(db,recommendationId,new URL(request.url).searchParams.get('include')==='suggestions');
     if(recommendations===null)fail(404,'not_found');
     return json(recommendations);
   }

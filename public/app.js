@@ -3119,7 +3119,7 @@ async function render() {
     if (currentProduct) {
       if(!currentProduct.demo&&!tour&&!deliveryDemo)rememberChoice('product',currentProduct.id);
       if(!currentProduct.demo&&!tour&&!deliveryDemo)
-        recommendations=initialRecommendationsRequest??api('products/'+encodeURIComponent(id)+'/recommendations').catch(()=>[]);
+        recommendations=initialRecommendationsRequest??api('products/'+encodeURIComponent(id)+'/recommendations?include=suggestions').catch(()=>[]);
       reviewData=await (initialReviewsRequest??(!currentProduct.demo&&!tour?loadReviews(id):Promise.resolve(reviewData)));
       initialReviewsRequest=initialRecommendationsRequest=undefined;
       content=details(currentProduct)+(recommendations?'<div data-recommendation-slot hidden></div>':'')+productReviews(currentProduct);
@@ -3155,8 +3155,11 @@ async function render() {
   const recommendationSlot=main.querySelector('[data-recommendation-slot]');
   if(recommendationSlot&&recommendations)void recommendations.then(items=>{
     if(!recommendationSlot.isConnected)return;
-    if(!Array.isArray(items)||!items.length){recommendationSlot.remove();return;}
-    recommendationSlot.outerHTML='<section class="section" data-smart-recommendations><h2>'+t('Smart recommendations','اقتراحات ذكية')+'</h2>'+cards(items)+'</section>';
+    const {similar=[],complements=[],discover=[]}=Array.isArray(items)?{similar:items}:items;
+    const section=(key,title,products)=>products.length?`<section class="section" data-${key}><h2>${title}</h2>${cards(products)}</section>`:'';
+    recommendationSlot.outerHTML=section('complements',t('Pairs well with','منتجات بتكمّل اختيارك'),complements)
+      +section('smart-recommendations',t('Similar products','منتجات مشابهة'),similar)
+      +section('discover',t('You may also like','قد يعجبك أيضاً'),discover);
   });
   if (isEventPage) {
     const {loadEventServices}=await import('./event-services.js');
@@ -3988,7 +3991,7 @@ async function start() {
     // Product details are public. Start the read independently of account lookup.
     const id=route.split('/')[2];
     initialReviewsRequest=loadReviews(id);
-    initialRecommendationsRequest=api('products/'+encodeURIComponent(id)+'/recommendations').catch(()=>[]);
+    initialRecommendationsRequest=api('products/'+encodeURIComponent(id)+'/recommendations?include=suggestions').catch(()=>[]);
     initialProductRequest=api('products/'+encodeURIComponent(id))
       .then(product=>({product}),error=>({error}));
   }

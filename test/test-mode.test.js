@@ -60,6 +60,13 @@ test('owner test accounts share a private order, never use live checkout or carr
     assert.equal(guestMe.checkoutPaused,true);
     const guestProducts=await call(null,'products');
     assert.equal(guestProducts.length,16);
+    for(const source of guestProducts){
+      const {similar,complements,discover}=await call(null,'products/'+source.id+'/recommendations?include=suggestions');
+      const picks=[...similar,...complements,...discover];
+      assert.ok(picks.length>0&&picks.every(p=>p.stock>0&&p.currency==='SYP'));
+      assert.equal(new Set([source.id,...picks.map(p=>p.id)]).size,picks.length+1);
+      if(source.category==='maternity')assert.ok(complements.some(p=>p.category==='feeding'));
+    }
     for(const category of ['bath','nursery']){
       const source=guestProducts.find(p=>p.category===category);
       const matches=await call(null,'products/'+source.id+'/recommendations');
