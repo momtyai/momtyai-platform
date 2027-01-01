@@ -948,7 +948,7 @@ const googleEnabled = env => Boolean(env.MOMTY_GOOGLE_CLIENT_ID && env.MOMTY_GOO
 const emailOtpEnabled = env => env.MOMTY_EMAIL_OTP_ENABLED === '1' && env.MOMTY_HOSTED_PILOT !== '1' && supabaseEnabled(env);
 
 function authDestination(value) {
-  if (typeof value !== 'string' || !/^\/(account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
+  if (typeof value !== 'string' || !/^\/(shop|account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(value)) return '/account';
   return value;
 }
 
@@ -1833,11 +1833,23 @@ async function categoryRequestRoute(db,request,user,data){
 async function scopedEnvironment(request,env,path) {
   if(!env.MOMTY_TEST_ROUTING || /^\/api\/(?:v1\/)?auth\//.test(path))return env;
   const identity=await accountIdentity(request,env,path.startsWith('/api/v1/'));
-  if(!identity)return {...env,RESOLVED_NATIVE_IDENTITY:null};
-  // Only a database-managed membership bound to the verified native account may
-  // select the shared test schema. Never trust headers, URL flags or metadata.
-  const membership=await statement(env.DB,'SELECT role FROM test_mode_accounts WHERE account_id=?',identity.id).first();
-  if(!membership)return {...env,RESOLVED_NATIVE_IDENTITY:identity};
+  // The public pre-launch preview exposes ONLY published, read-only catalog endpoints.
+  // No unauthenticated or ordinary session can select test orders, writes, or staff APIs.
+  const membership=identity?await statement(env.DB,'SELECT role FROM test_mode_accounts WHERE account_id=?',identity.id).first():null;
+  if(!membership){
+    const preview=env.MOMTY_PUBLIC_TEST_CATALOG===true && env.VERCEL_ENV==='production' &&
+      env.MOMTY_LIVE_CHECKOUT_APPROVED!=='1' && env.MOMTY_CHECKOUT_MODE!=='cod';
+    const scoped={...env,RESOLVED_NATIVE_IDENTITY:identity,MOMTY_CATALOG_PREVIEW:preview};
+    const publicRead=/^\/api\/(?:v1\/)?(?:categories|products(?:\/[a-f0-9-]+(?:\/(?:recommendations|reviews|delivery-estimate|photo))?)?|stores(?:\/[a-f0-9]{32})?|clips\/[a-f0-9-]{36})$/i.test(path);
+    const publicBasket=request.method==='POST'&&path==='/api/basket/progress';
+    if(preview&&((request.method==='GET'&&publicRead)||publicBasket)){
+      if(!env.MOMTY_TEST_DB)fail(503,'service_unavailable');
+      return {...scoped,DB:env.MOMTY_TEST_DB,RESOLVED_NATIVE_IDENTITY:null,
+        MOMTY_TEST_MODE:true,MOMTY_CHECKOUT_MODE:'cod',MOMTY_LIVE_CHECKOUT_APPROVED:'0'};
+    }
+    return scoped;
+  }
+  // Only a database-managed membership permits transactional test access.
   if(!['buyer','seller','admin'].includes(membership.role)||!env.MOMTY_TEST_DB||
     typeof env.MOMTY_TEST_SIMULATOR!=='function')fail(503,'service_unavailable');
   const testIdentity={...identity,admin:membership.role==='admin',testRole:membership.role};
@@ -1864,7 +1876,7 @@ async function api(request, env, path) {
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
   if (mobile&&path==='/api/config')return json({api_version:1,catalog:{pagination:'cursor',max_page_size:50},
     auth:{password:supabaseEnabled(env),transport:'bearer',session_seconds:86400},notifications:{inbox:true,poll_seconds:45,push:false},
-    checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},...(env.MOMTY_TEST_MODE===true?{test_mode:true}:{}),languages:['ar','en']});
+    ...(env.MOMTY_CATALOG_PREVIEW?{catalog_preview:true}:{}),checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},...(env.MOMTY_TEST_MODE===true?{test_mode:true}:{}),languages:['ar','en']});
   if (path.startsWith('/api/auth/')) return authentication(request, env, path,mobile);
   if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request);
   if (method === 'GET' && path === '/api/health') {
@@ -1965,6 +1977,7 @@ async function api(request, env, path) {
   if (method==='GET' && path==='/api/policies') return json({policies:buyerPolicies(env)});
   let user = await accountIdentity(request, env,mobile) ?? (mobile||env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
   if(mobile&&request.headers.has('authorization')&&!user)fail(401,'sign_in_required');
+  if (method === 'GET' && path === '/api/me' && !user && env.MOMTY_CATALOG_PREVIEW) return json({signedIn:false,checkoutPaused:true,catalogPreview:true});
   if (method === 'GET' && path === '/api/me' && !user) return json(manualCOD(env)?{signedIn:false,manualCOD:true,activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),cashOnDelivery:true}:checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
   if(user.id===houseId)fail(403,'forbidden');
@@ -2555,7 +2568,8 @@ async function api(request, env, path) {
   }
   if (method === 'GET' && path === '/api/me') {
     if(seller&&!env.MOMTY_DEMO_CARRIER) {const link=await sellerLink(db,user.id);seller.delivery_account={state:link.state,pickup_active:link.pickup_active,dispatch_enabled:false};}
-    return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),
+    return json({ signedIn:true, admin:user.admin, seller, email:user.email, native:Boolean(user.native),cartScope:user.id,
+    ...(env.MOMTY_CATALOG_PREVIEW?{catalogPreview:true}:{}),
     ...(user.testRole?{testMode:true,testRole:user.testRole}:{}),
     manualZoneAdmin:Boolean(user.admin&&manualZoneAdmin(env)),manualCOD:manualCOD(env),activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),deliveryPricingAvailable:deliveryPricingAvailable(),cashOnDelivery:env.MOMTY_CHECKOUT_MODE==='cod',deliveryOperations:deliveryOperations(env),shipmentTracking:shipmentTracking(env) });
   }

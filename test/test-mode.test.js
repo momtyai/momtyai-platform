@@ -29,7 +29,7 @@ test('owner test accounts share a private order, never use live checkout or carr
       return run({async query(sql,args){const r=await tx.query(sql,args);return {...r,rowCount:r.affectedRows}}});
     }));
     let simulated=0;
-    const env={DB:db('momty'),MOMTY_TEST_DB:db('momty_test'),MOMTY_TEST_ROUTING:true,
+    const env={DB:db('momty'),MOMTY_TEST_DB:db('momty_test'),MOMTY_TEST_ROUTING:true,MOMTY_PUBLIC_TEST_CATALOG:true,
       MOMTY_TEST_SIMULATOR:(...args)=>{simulated++;return simulateJoudUpdate(...args)},MOMTY_REQUIRE_NATIVE_AUTH:'1',
       MOMTY_ADDITIONAL_ADMIN_IDS:ids.admin,MOMTY_ADMIN_EMAIL:'primary@momty.test',VERCEL_ENV:'production',MOMTY_CHECKOUT_MODE:'request'};
     async function call(role,path,method='GET',body,settings=env,status=200){
@@ -54,17 +54,35 @@ test('owner test accounts share a private order, never use live checkout or carr
     assert.equal((await call('primary','me')).testMode,undefined);
     const product=(await call('buyer','products'))[0];
     assert.ok(product);
-    assert.equal((await call('ordinary','products')).length,0);
-    await call('ordinary','products/'+product.id,'GET',undefined,env,404);
+    const guestMe=await call(null,'me');
+    assert.equal(guestMe.signedIn,false);
+    assert.equal(guestMe.catalogPreview,true);
+    assert.equal(guestMe.checkoutPaused,true);
+    const guestProducts=await call(null,'products');
+    assert.equal(guestProducts.length,9);
+    for(const department of ['newborn','feeding','care','clothing','toys','gear','maternity']){
+      const catalog=await call(null,'products?department='+department);
+      assert.ok(catalog.length,department);
+      const opened=await call(null,'products/'+catalog[0].id);
+      assert.equal(opened.id,catalog[0].id);
+    }
+    assert.equal((await call('ordinary','products')).length,9);
+    assert.equal((await call(null,'products', 'GET',undefined,{...env,MOMTY_PUBLIC_TEST_CATALOG:false})).length,0);
+    await call(null,'products/'+product.id,'GET',undefined,{...env,MOMTY_PUBLIC_TEST_CATALOG:false},404);
+    await call(null,'orders','GET',undefined,env,401);
+    await call(null,'admin/shipments','GET',undefined,env,401);
     await call('buyer','admin/shipments','GET',undefined,env,403);
     await call('buyer','seller/dashboard','GET',undefined,env,403);
     await call('admin','me','GET',undefined,{...env,MOMTY_TEST_DB:null},503);
     const address={name:'Fictional buyer',governorate:'Damascus',city:'Malki',address:'Fictional test street',phone:'+963999000123'};
     const items=[{id:product.id,price:product.price,quantity:1}];
+    await call(null,'basket/progress','POST',{items});
+    await call(null,'checkout/quote','POST',{items,address},env,401);
     const quote=await call('buyer','checkout/quote','POST',{items,address});
     assert.equal(quote.delivery,500000);
     assert.equal(quote.mode,'cod');
     const order={id:randomUUID(),items,address,mode:'cod',delivery:quote.delivery,fees:quote.fees};
+    await call(null,'orders','POST',order,env,401);
     await call('ordinary','orders','POST',order,env,409);
     await call('seller','orders','POST',order,env,403);
     await call('buyer','orders','POST',order,env,201);

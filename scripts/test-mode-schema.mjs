@@ -45,15 +45,6 @@ export function testModeSeed(ids) {
   if(!roles.every(role=>/^[0-9a-f-]{36}$/.test(ids[role])))throw new Error('Invalid account IDs');
   const values=roles.map(role=>`('${ids[role]}','${role}')`).join(',');
   const shopId=ids.seller;
-  const base='https://momtyai-platform.vercel.app/assets/sample-';
-  const photos=['towel','swaddle','bibs'].map(name=>base+name+'.webp');
-  const fixtures=[
-    ['6ef6ccfb-273a-4375-bad7-9cf7e86dbf01','TEST · Bamboo baby towel','تجريبي · بشكير أطفال بامبو','Bamboo','bath',44000],
-    ['6ef6ccfb-273a-4375-bad7-9cf7e86dbf02','TEST · Bamboo hooded towel','تجريبي · بشكير بامبو بقبعة','Bamboo','bath',52000],
-    ['6ef6ccfb-273a-4375-bad7-9cf7e86dbf03','TEST · Cotton muslin swaddle','تجريبي · لفافة موسلين قطنية','Cotton','newborn',32000]
-  ];
-  const quote=value=>"'"+String(value).replaceAll("'","''")+"'";
-  const rows=fixtures.map(([id,en,ar,material,category,price])=>[id,shopId,en,ar,'Fictional QA listing. No real sales.','منتج للاختبار فقط، ليس للبيع الحقيقي.',category,photos[category==='bath'?0:1],price*100,30,'active','approved','SYP',JSON.stringify({photos,material,size:'75 × 75 cm',care:'Machine wash',age_months:0})].map(quote).join(',')).map(x=>'('+x+')').join(',\n');
   return `
 INSERT INTO momty.test_mode_accounts(account_id,role) VALUES ${values};
 INSERT INTO momty_test.sellers(id,email,name,state,shop_slug,description)
@@ -61,12 +52,37 @@ SELECT id,email,'TEST · Omar Seller 1 | متجر عمر التجريبي','appr
 FROM momty.momty_accounts WHERE id='${shopId}';
 INSERT INTO momty_test.seller_agreements(id,seller_id,title,body,issued_by,signed_name,signed_email,signed_at)
 VALUES('6ef6ccfb-273a-4375-bad7-9cf7e86dbf04','${shopId}','TEST ONLY — simulated agreement','Fixture only. Not a real signature or legal agreement. اتفاقية افتراضية لا تنشئ التزاماً قانونياً.','test-fixture','Synthetic fixture (not Omar)','fixture@momty.test',CURRENT_TIMESTAMP);
-INSERT INTO momty_test.products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts) VALUES
-${rows};
+${testModeFixtureListings(shopId)}
 UPDATE momty_test.marketplace_settings SET manual_damascus_syp=5000,manual_rif_syp=7000,commission_bps=1000,updated_by='test-fixture',zones_revision=1 WHERE id=1;
 `;
 }
 
+// Idempotent, additive catalog seed; never overwrites inventory, prices or listings
+// already edited by the QA participants. Synthetic photos are illustrative.
+export function testModeFixtureListings(shopId) {
+  if(!/^[0-9a-f-]{36}$/.test(shopId))throw new Error('Invalid seller account');
+  const base='https://momtyai-platform.vercel.app/assets/sample-';
+  const photos=['towel','swaddle','bibs','bowl'].map(name=>base+name+'.webp');
+  const fixtures=[
+    ['01','Bamboo baby towel','بشكير أطفال بامبو','Bamboo','bath',44000,0,0],
+    ['02','Bamboo hooded towel','بشكير بامبو بقبعة','Bamboo','bath',52000,0,0],
+    ['03','Cotton muslin swaddle','لفافة موسلين قطنية','Cotton','newborn',32000,1,0],
+    ['05','Baby feeding bib','مريلة إطعام للأطفال','Cotton','feeding',12000,2,6],
+    ['06','Baby feeding bowl','وعاء إطعام للأطفال','Silicone','feeding',23000,3,6],
+    ['07','Cotton baby bib and scarf','مريلة ووشاح قطن للأطفال','Cotton','clothing',16000,2,3],
+    ['08','Soft sensory cloth','قطعة قماش حسية للعب','Cotton','toys',18000,1,3],
+    ['09','Cotton nursery blanket','بطانية قطنية لغرفة الطفل','Cotton','nursery',65000,1,0],
+    ['10','Muslin nursing cover','غطاء رضاعة موسلين للأم','Cotton','maternity',35000,1,0]
+  ];
+  const quote=value=>"'"+String(value).replaceAll("'","''")+"'";
+  const rows=fixtures.map(([suffix,en,ar,material,category,price,picture,age])=>{
+    const gallery=[photos[picture],...photos.filter((_,i)=>i!==picture)].slice(0,3);
+    return ['6ef6ccfb-273a-4375-bad7-9cf7e86dbf'+suffix,shopId,'TEST · '+en,'تجريبي · '+ar,'Fictional QA listing. Illustrative sample photos. No real sales.','منتج للاختبار فقط، صور توضيحية نموذجية، ليس للبيع الحقيقي.',category,gallery[0],price*100,30,'active','approved','SYP',JSON.stringify({photos:gallery,material,size:'Sample size',care:'Sample care instructions',age_months:age})].map(quote).join(',');
+  }).map(x=>'('+x+')').join(',\n');
+  return `INSERT INTO momty_test.products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts) VALUES
+${rows} ON CONFLICT (id) DO NOTHING;`;
+}
+
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
-  process.stdout.write(process.argv[2]==='seed'?testModeSeed(JSON.parse(process.argv[3])):testModeSchema());
+  process.stdout.write(process.argv[2]==='seed'?testModeSeed(JSON.parse(process.argv[3])):process.argv[2]==='catalog'?testModeFixtureListings(process.argv[3]):testModeSchema());
 }

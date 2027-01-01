@@ -44,7 +44,7 @@ async function handle(request) {
     if (production && pool) testAdapter ||= usePostgres(pool,"momty_test");
     return await worker.fetch(sanitized,{
       ...process.env,DB:adapter,MOMTY_REQUIRE_NATIVE_AUTH:'1',MOMTY_PILOT_TEST_LOGIN:'0',
-      ...(production ? {MOMTY_TEST_ROUTING:true,MOMTY_TEST_DB:testAdapter,MOMTY_TEST_SIMULATOR:simulateJoudUpdate,MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:process.env.MOMTY_CHECKOUT_MODE==='cod' ? 'cod' : 'request'} : {})
+      ...(production ? {MOMTY_TEST_ROUTING:true,MOMTY_PUBLIC_TEST_CATALOG:process.env.MOMTY_PUBLIC_TEST_CATALOG!=='0',MOMTY_TEST_DB:testAdapter,MOMTY_TEST_SIMULATOR:simulateJoudUpdate,MOMTY_PUBLIC_DEMOS:'0',MOMTY_CHECKOUT_MODE:process.env.MOMTY_CHECKOUT_MODE==='cod' ? 'cod' : 'request'} : {})
     });
   } catch (error) {
     console.error(error.message);

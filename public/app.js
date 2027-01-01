@@ -1,3 +1,4 @@
+import { cartEnvironment, cartScope, cartKey, mergeCart } from './cart-scope.js';
 import { deliveryUI } from './delivery-ui.js';
 import { visibleFeaturedDepartments, addressReturnPath } from './storefront-ux.js';
 import { validSchedule, workingWindows, timeLeft } from './deadlines.js';
@@ -44,7 +45,7 @@ const isEventPage = eventServicesEnabled && !tour && !deliveryDemo && (route==='
 const ownTab=route==='/admin'&&!tour&&!deliveryDemo&&/^own-(listings|inventory|orders|new|finance)$/.test(pageUrl.searchParams.get('tab')||'');
 const authPage = route === '/login' || route === '/signup';
 const requestedDestination = pageUrl.searchParams.get('next') || '';
-const authDestination = /^\/(account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
+const authDestination = /^\/(shop|account|favorites|orders|notifications|bag|seller(?:\/(?:signup|notifications))?|admin(?:\/notifications)?|product\/[a-f0-9-]+)(?:\?lang=(?:en|ar))?$/.test(requestedDestination) ? requestedDestination : '';
 const workspaceRoute = (authPage ? authDestination : route).split('?')[0];
 const workspacePath = ['/admin','/admin/notifications'].includes(workspaceRoute) ? '/admin'
   : ['/seller','/seller/signup','/seller/notifications'].includes(workspaceRoute) ? '/seller' : '';
@@ -113,7 +114,7 @@ let unreadNotifications = 0;
 const favoriteIds = new Set();
 let reviewData;
 let reviewPage = 1;
-let bag = read('momty-market-bag', deliveryDemo?[{...deliveryDemoProducts[0],quantity:1}]:[]);
+let bag = tour||deliveryDemo?read('momty-market-bag',deliveryDemo?[{...deliveryDemoProducts[0],quantity:1}]:[]):[];
 if (!Array.isArray(bag)) bag = [];
 let toastTimer;
 let taxonomyRows = tour||deliveryDemo ? productDepartments.flatMap(group=>group.categories.map((key,index)=>({key,department:group.key,name_en:categoryNames[key][0],name_ar:categoryNames[key][1],sort_order:index*10}))) : null;
@@ -374,7 +375,7 @@ document.addEventListener('click',event=>{
 });
 function shell() {
   const testRoleLabel={buyer:t('Buyer','مشتري'),seller:t('Seller','بائع'),admin:t('Admin','إدارة')}[me.testRole];
-  const testBanner=me.testMode?'<div class="test-mode-banner" role="status">'+t('TEST MODE','وضع الاختبار')+' · '+html(testRoleLabel)+' · '+t('Fictional orders, shipping and payment only','طلبات وتوصيل ومدفوعات افتراضية فقط')+'</div>':'';
+  const testBanner=me.catalogPreview?'<div class="test-mode-banner" role="status">'+t('TEST CATALOG · Browse and add items; sign in with the test buyer at checkout','كتالوج تجريبي · تصفّح وأضف للسلة، وسجّل دخول المشتري التجريبي عند الطلب')+'</div>':me.testMode?'<div class="test-mode-banner" role="status">'+t('TEST MODE','وضع الاختبار')+' · '+html(testRoleLabel)+' · '+t('Fictional orders, shipping and payment only','طلبات وتوصيل ومدفوعات افتراضية فقط')+'</div>':'';
   const languageUrl = new URL(location.href);
   languageUrl.searchParams.set('lang', t('ar', 'en'));
   const header = $('#header');
@@ -412,7 +413,7 @@ function shell() {
     <a class="icon-btn" href="${withLang('/favorites')}" aria-label="${t('Favorites','المفضّلة')}">${icon('heart')}</a>
     ${authPending ? '<span class="plain">'+t('Checking account…','جارٍ التحقق من الحساب…')+'</span>' : authUnavailable ? '<span class="plain">'+t('Account status unavailable','تعذّر التحقق من الحساب')+'</span><a class="plain" href="'+html(currentPath)+'">'+t('Retry','أعد المحاولة')+'</a>' : !me.signedIn ? '<a class="plain sell-link" href="/login">'+t('Sign in','دخول')+'</a>' : ''}
     ${profileLink()}
-    <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count">${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
+    <a class="icon-btn" href="/bag" aria-label="${t('Shopping bag','سلة التسوق')}">${icon('bag')}<span class="count" data-bag-count ${bag.length?'':'hidden'}>${bag.reduce((total,item) => total + item.quantity, 0)}</span></a>
 
   </div>
   <form class="header-search" action="/shop" method="get" role="search">
@@ -536,9 +537,10 @@ const checkoutTourLink = () => !publicDemos || tour ? '' : button(
 const emptyMarketplace = () => me.checkoutPaused
   ? empty(t('We’re preparing our first shops for Damascus and Rif Dimashq. Orders will open after delivery testing.','نجهّز أول متاجرنا في دمشق وريف دمشق. سنفتح الطلبات بعد اختبار التوصيل.'))
   : empty(t('No products are available to order yet.','لا توجد منتجات متاحة للطلب حاليًا.')) + checkoutTourLink();
+const canAddToBag=()=>!authPending&&!authUnavailable&&(!me.checkoutPaused||me.catalogPreview)&&(!me.testMode||me.testRole==='buyer');
 const favoriteLabel = saved => saved ? t('Remove from favorites','أزل من المفضّلة') : t('Save to favorites','احفظ في المفضّلة');
 function favoriteButton(product,compact=false) {
-  if (product.demo) return '';
+  if (product.demo||me.catalogPreview) return '';
   const saved=favoriteIds.has(product.id);
   const body=icon('heart')+(compact?'':` <span>${favoriteLabel(saved)}</span>`);
   const classes=compact?'icon-btn card-heart':me.checkoutPaused?'btn primary product-heart':'btn small product-heart';
@@ -567,7 +569,7 @@ function cards(products) {
     ${favoriteButton(product,true)}
     ${product.demo?'':`<a class="card-rating" href="${productPath(product)}#reviews">${ratingSummary(product)}</a>`}
     ${product.shop_slug ? `<a class="card-shop link" href="${storePath(product.shop_slug)}">${sellerName(product)}</a>` : ''}
-    ${!me.checkoutPaused && !product.demo && product.stock>0 && product.currency==='SYP'
+    ${canAddToBag() && !product.demo && product.stock>0 && product.currency==='SYP'
       ? product.has_variants || product.variants?.length
         ? button(t('Choose an option','اختر اللون أو المقاس'),productPath(product)+'#buy')
         : `<button type="button" class="btn small" data-quick-add="${html(product.id)}">${t('Add to bag','أضف إلى السلة')}</button>`
@@ -913,7 +915,7 @@ function details(product) {
     ${productDeliveryPanel(product)}
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
-      : me.checkoutPaused ? `<p class="notice" id="buy" role="status">${errorText('checkout_paused')}</p>`
+      : !canAddToBag() ? `<p class="notice" id="buy" role="status">${errorText('checkout_paused')}</p>`
       : product.stock ? `<form class="actions" id="buy" data-form="bag-add">
         ${options.length?`<label>${t('Size or color','المقاس أو اللون')}<select name="variant">${options.map(item=>`<option value="${item.id}" ${item.stock ? '' : 'disabled'} ${item.id===selected?.id ? 'selected' : ''}>${optionName(item.label,item.attributes)} · ${money(item.price)} · ${item.stock || t('Out of stock','نفدت الكمية')}</option>`).join('')}</select></label>`:''}
         <label for="qty">${t('Quantity','الكمية')}</label><input id="qty" type="number" name="quantity" min="1" max="${Math.min(selected?.stock ?? product.stock,20)}" value="1" required>
@@ -1503,7 +1505,9 @@ function bagPage() {
   const zones=me.cashOnDelivery ? syria.filter(([key])=>(me.activeRegions||['Damascus','Rif Dimashq']).includes(key)) : syria;
   const useSavedCheckout=Boolean(savedProfileAddress&&(!me.manualCOD||zoneUI.find(me.manualPrices,savedProfileAddress.governorate,savedProfileAddress.city))&&zones.some(([key])=>key===savedProfileAddress.governorate)&&['name','city','address','phone'].every(key=>String(savedProfileAddress[key]||'').trim())&&JSON.stringify(address)===JSON.stringify(savedProfileAddress));
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
-  const checkout=me.checkoutPaused ? '<p class="notice">'+errorText('checkout_paused')+'</p>'+deliveryEstimatePanel() : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery&&!me.manualCOD?'<p class="notice">'+t('Delivery is charged per shop.','تُحسب أجرة التوصيل لكل متجر.')+'</p>':''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
+  const checkout=!me.signedIn ? signInPanel(withLang('/bag'),t('Sign in to complete checkout','سجّل الدخول لإتمام الطلب')) :
+    me.catalogPreview ? '<div class="panel"><p>'+t('Use your enrolled test buyer account to confirm this simulated order. Your bag will be saved.','أكمل الطلب التجريبي بحساب المشتري المخصص للاختبار. ستُحفظ سلتك.')+'</p><button type="button" data-logout data-switch-account class="btn primary">'+t('Switch to test buyer','بدّل إلى حساب المشتري التجريبي')+'</button></div>' :
+    me.checkoutPaused || (me.testMode&&me.testRole!=='buyer') ? '<p class="notice">'+errorText('checkout_paused')+'</p>'+deliveryEstimatePanel() : me.signedIn?`<form data-form="quote">${me.cashOnDelivery?'<p>'+returnPolicy()+'</p>':''}${me.cashOnDelivery&&!me.manualCOD?'<p class="notice">'+t('Delivery is charged per shop.','تُحسب أجرة التوصيل لكل متجر.')+'</p>':''}<h3>${t('Delivery address in Syria','عنوان التوصيل في سوريا')}</h3>
     ${useSavedCheckout?savedAddressSummary():''}<div class="fields" ${useSavedCheckout?'hidden':''}>
       ${me.cashOnDelivery?`<label>${t('Recipient name','اسم المستلم')}<input name="name" autocomplete="shipping name" minlength="2" maxlength="120" value="${html(address.name)}" required></label>`:''}
       <label>${t('Governorate','المحافظة')}<select name="governorate" required><option value="">${t('Select','اختر')}</option>${governorates}</select></label>
@@ -1524,10 +1528,10 @@ function bagPage() {
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
      ${checkoutQuote.shipments?.length>1&&shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
-    <p><b>${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
-    <p>${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
+    <p><b>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
+    <p>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
     ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I have read and accept the terms of purchase and acknowledge the privacy notice.','قرأت شروط الشراء ووافقت عليها واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
-    <button class="btn primary">${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
+    <button class="btn primary">${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
     bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:'<div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
@@ -3114,17 +3118,59 @@ async function render() {
   main.setAttribute('aria-busy','false');
 }
 
-let requestId = read('momty-request-id', null);
-function testStorageKey(key) {return me.testMode?'momty-test-'+me.testRole+'-'+key:key;}
+let requestId = tour||deliveryDemo?read('momty-request-id',null):null;
+function cartStored(scope,field,fallback) {
+  if(!scope)return fallback;
+  try{return JSON.parse((scope.startsWith('guest:')?sessionStorage:localStorage).getItem(cartKey(scope,field)))??fallback;}catch{return fallback;}
+}
+function cartWrite(scope,field,value) {
+  if(!scope)return;
+  try{(scope.startsWith('guest:')?sessionStorage:localStorage).setItem(cartKey(scope,field),JSON.stringify(value));}catch{}
+}
+function storeCart(field,value) {
+  if(tour||deliveryDemo)write('momty-'+field,value);
+  else cartWrite(cartScope(me),field,value);
+}
+async function validateCart(items) {
+  const result=await Promise.all(items.map(async item=>{
+    try{
+      const product=await api('products/'+encodeURIComponent(item.id));
+      const entry=item.variant?product.variants?.find(v=>v.id===item.variant):product.variants?.length?null:product;
+      return product.currency==='SYP'&&entry?.stock>0?{...item,name_en:product.name_en,name_ar:product.name_ar,price:entry.price,quantity:Math.min(item.quantity,entry.stock,20),variant_label:item.variant?entry.label:undefined,variant_attributes:entry.attributes}:null;
+    }catch(error){if(error.message==='not_found')return null;throw error;}
+  }));
+  return result.filter(Boolean);
+}
+async function loadCart() {
+  if(tour||deliveryDemo)return;
+  if(authUnavailable){bag=[];requestId=null;return;}
+  const scope=cartScope(me);
+  const existing=cartStored(scope,'market-bag',[]);
+  bag=mergeCart(Array.isArray(existing)?existing:[],[]);
+  requestId=cartStored(scope,'request-id',null);
+  if(me.signedIn&&(!me.testMode||me.testRole==='buyer')){
+    const guest='guest:'+cartEnvironment(me), stored=cartStored(guest,'market-bag',[]);
+    if(Array.isArray(stored)&&stored.length){
+      try{
+        bag=await validateCart(mergeCart(bag,stored));
+        saveBag();cartWrite(guest,'market-bag',[]);cartWrite(guest,'request-id',null);
+      }catch{/* Keep the guest cart until it can be verified. */}
+    }
+  }
+  if(route==='/bag'&&bag.length){
+    try{const valid=await validateCart(bag);if(JSON.stringify(valid)!==JSON.stringify(bag)){bag=valid;saveBag();}}catch{/* Do not discard a cart on a network error. */}
+  }
+}
 function saveBag() {
-  write(testStorageKey('momty-market-bag'),bag);
+  storeCart('market-bag',bag);
   requestId = null;
   checkoutQuote = null;
   deliveryEstimate=null;
-  write(testStorageKey('momty-request-id'),null);
+  storeCart('request-id',null);
 }
 
 async function addToBag(id,variantId,quantity) {
+  if(!canAddToBag())throw new Error('checkout_paused');
   const product=await api('products/'+id);
   const variant=product.variants?.find(item=>item.id===variantId);
   if (product.demo || product.currency!=='SYP' || (product.variants?.length && !variant)) throw new Error('product_unavailable');
@@ -3136,8 +3182,8 @@ async function addToBag(id,variantId,quantity) {
   if (existing) Object.assign(existing,selection,{quantity:next,price});
   else bag.push({id:product.id,name_en:product.name_en,name_ar:product.name_ar,price,quantity,variant:variant?.id,...selection});
   saveBag();
-  const count=$('#header .count');
-  if (count) count.textContent=bag.reduce((total,item)=>total+item.quantity,0);
+  const count=$('#header [data-bag-count]');
+  if (count) {count.textContent=bag.reduce((total,item)=>total+item.quantity,0);count.hidden=!bag.length;}
   toast(t('Added to your bag.','أُضيف إلى سلتك.'));
 }
 
@@ -3377,7 +3423,7 @@ main.addEventListener('submit', event => {
       case 'checkout': {
         if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
-        write(testStorageKey('momty-request-id'),requestId);
+        storeCart('request-id',requestId);
         await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId,...(checkoutQuote.policies?{acceptedPolicies:fields.acceptedPolicies==='on',policyRevision:checkoutQuote.policies.revision}:{})});
         bag=[];
         saveBag();
@@ -3567,7 +3613,7 @@ main.addEventListener('submit', event => {
         if(fields.confirm!==undefined && fields.confirm!==fields.password){toast(t('Passwords do not match.','كلمتا المرور غير متطابقتين.'));return;}
         const token=kind==='reset'?recoveryToken:undefined;
         const result=await api('auth/password/'+kind,'POST',{email:fields.email,password:fields.password,next:form.dataset.next,token});
-        if(kind==='login'){location.replace(result.next);return;}
+        if(kind==='login'){let next=result.next; if(/^\/account(?:\?|$)/.test(next)){try{const auth=await api('me');if(auth.testRole==='buyer')next=withLang('/shop');}catch{}}location.replace(next);return;}
         if(kind==='reset'){location.replace(loginOrigin+'/login?notice=reset');return;}
         const message=kind==='signup'?t('Check your inbox to confirm your address. Then return to Momty and sign in with your password.','تحقّق من بريدك لتأكيد عنوانك ثم عد إلى مومتي وسجّل الدخول بكلمة المرور.'):t('If your account exists, check your inbox for recovery instructions.','إذا كان حسابك موجودًا، تحقّق من بريدك لتعليمات الاستعادة.');
         form.replaceWith(Object.assign(document.createElement('p'),{className:'notice',textContent:message}));return;
@@ -3756,8 +3802,10 @@ document.addEventListener('click', event => {
   update(control, async () => {
     if (control.hasAttribute('data-logout')) {
       if(tour){location.assign('/tour');return;}
+      const switching=control.hasAttribute('data-switch-account');
+      if(switching&&me.catalogPreview){cartWrite('guest:test','market-bag',bag);cartWrite(cartScope(me),'market-bag',[]);cartWrite(cartScope(me),'request-id',null);}
       const result = await api('auth/logout','POST',{});
-      const next = withLang(workspacePath || '/');
+      const next = switching?'/login?lang='+lang+'&next='+encodeURIComponent(withLang('/bag')):withLang(workspacePath || '/');
       location.assign(result.legacy ? signout(next) : next);
     } else if (control.hasAttribute('data-notifications-read-all')) {
       await api(notificationApi,'PATCH',{all:true});
@@ -3830,11 +3878,12 @@ async function start() {
       .then(product=>({product}),error=>({error}));
   }
   try {
-    const tasks = [loadTaxonomy(),api('me').then(value => { me = value; if(me.testMode){bag=read(testStorageKey('momty-market-bag'),[]);requestId=read(testStorageKey('momty-request-id'),null);} authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; me.checkoutPaused=true; })];
+    const tasks = [loadTaxonomy(),api('me').then(value => { me = value; authPending=false; authUnavailable=false; }).catch(() => { authPending=false; authUnavailable=true; me.checkoutPaused=true; })];
     if (route === '/' || route === '/shop') tasks.push(loadCatalog().catch(() => {
       catalogUnavailable = true;
     }).finally(()=>{catalogPending=false;}));
     await Promise.all(tasks);
+    await loadCart();
     if(me.testMode&&route==='/account'&&me.testRole!=='buyer'){location.replace(withLang(me.testRole==='admin'?'/admin':'/seller'));return;}
     await Promise.all([
       me.signedIn && !workspacePath ? api('favorite-ids').catch(()=>[]).then(ids=>{for (const id of ids) favoriteIds.add(id);}) : Promise.resolve(),
