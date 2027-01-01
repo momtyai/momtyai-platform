@@ -620,7 +620,18 @@ function basketProgress(products,minimumSyp) {
   return [...shops.values()].map(group=>({...group,remaining:Math.max(0,minimumSyp*100-group.subtotal)}));
 }
 
-async function previewBasket(db,request) {
+async function manualBasketEstimate(db,data){
+  const dest=data.destination;
+  const rate=regionPrice((await manualRates(db)).zones,dest?.governorate,dest?.area||dest?.city);
+  if(rate==null)fail(409,'delivery_quote_unavailable');
+  const items=await quoteProducts(db,data.items);
+  const vendors=new Map(items.map(({product})=>[product.seller_id,{seller:product.seller,delivery:rate*100}]));
+  const subtotal=items.reduce((total,item)=>total+item.quantity*item.price,0);
+  const delivery=vendors.size*rate*100;
+  return {subtotal,delivery,total:subtotal+delivery,currency:'SYP',shipments:[...vendors.values()]};
+}
+
+async function previewBasket(db,request,env) {
   if(request.headers.get('origin')!==new URL(request.url).origin)fail(403,'forbidden');
   if(!request.headers.get('content-type')?.startsWith('application/json'))fail(415,'invalid_fields');
   const body=await request.text();
@@ -628,6 +639,7 @@ async function previewBasket(db,request) {
   let data;
   try { data=JSON.parse(body); } catch { fail(400,'invalid_fields'); }
   const {minimumSyp}=await basketRule(db);
+  if(data?.destination&&manualCOD(env))return json(await manualBasketEstimate(db,data));
   if(!minimumSyp)return json({minimumSyp:0,shops:[]});
   const products=await quoteProducts(db,data?.items);
   return json({minimumSyp,shops:basketProgress(products,minimumSyp)});
@@ -1878,7 +1890,7 @@ async function api(request, env, path) {
     auth:{password:supabaseEnabled(env),transport:'bearer',session_seconds:86400},notifications:{inbox:true,poll_seconds:45,push:false},
     ...(env.MOMTY_CATALOG_PREVIEW?{catalog_preview:true}:{}),checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},...(env.MOMTY_TEST_MODE===true?{test_mode:true}:{}),languages:['ar','en']});
   if (path.startsWith('/api/auth/')) return authentication(request, env, path,mobile);
-  if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request);
+  if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request,env);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
     return json({ status: 'ok', database: 'connected', schema: env.MOMTY_TEST_MODE===true?'momty_test':'momty',...(env.MOMTY_HOSTED_PILOT==='1'?{environment:'isolated-pilot',carrier:'simulation'}:{}) });
@@ -2428,14 +2440,7 @@ async function api(request, env, path) {
 
   if (method === 'POST' && path === '/api/checkout/delivery-estimate') {
     if(manualCOD(env)){
-      const dest=data.destination;
-      const rate=regionPrice((await manualRates(db)).zones,dest?.governorate,dest?.area||dest?.city);
-      if(rate==null)fail(409,'delivery_quote_unavailable');
-      const items=await quoteProducts(db,data.items);
-      const vendors=new Map(items.map(({product})=>[product.seller_id,{seller:product.seller,delivery:rate*100}]));
-      const subtotal=items.reduce((total,item)=>total+item.quantity*item.price,0);
-      const delivery=vendors.size*rate*100;
-      return json({subtotal,delivery,total:subtotal+delivery,currency:'SYP',shipments:[...vendors.values()]});
+      return json(await manualBasketEstimate(db,data));
     }
     const estimate=await deliveryEstimate(db,data);
     if(env.VERCEL_ENV==='production' && !deliveryPricingAvailable()){

@@ -64,18 +64,34 @@ try {
   await page.locator('[data-smart-recommendations] .card').first().waitFor();
   assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
   await page.locator('.product-delivery-form select').selectOption({label:'مالكي'});
-  await page.waitForFunction(()=>document.querySelector('[data-product-delivery-price]').textContent.includes('٥')||document.querySelector('[data-product-delivery-price]').textContent.includes('5'),null,{timeout:5000});
-  const total=async amount=>page.waitForFunction(value=>{
-    const label=document.querySelector('#product-price').textContent;
-    return label.includes('الإجمالي مع التوصيل')&&label.includes(new Intl.NumberFormat('ar',{style:'currency',currency:'SYP'}).format(value));
-  },amount,{timeout:5000});
-  await total(70000);
+  const total=async (subtotal,fee)=>page.waitForFunction(([items,delivery])=>{
+    const format=value=>new Intl.NumberFormat('ar',{style:'currency',currency:'SYP'}).format(value);
+    const lines=document.querySelector('.cost-lines');
+    return lines?.querySelector('[data-subtotal]').textContent===format(items)
+      &&lines.querySelector('[data-tax]').textContent===''
+      &&lines.querySelector('[data-delivery]').textContent===format(delivery)
+      &&lines.querySelector('[data-total]').textContent===format(items+delivery);
+  },[subtotal,fee],{timeout:6000});
+  await total(65000,5000);
   await page.locator('#qty').fill('2');
-  await total(135000);
+  await total(130000,5000);
   await page.locator('.product-delivery-form select').selectOption({label:'جرمانا'});
-  await total(137000);
-  await page.locator('.product-delivery-form select').selectOption('');
-  assert.equal(await page.locator('[data-product-breakdown]').isVisible(),false);
+  await total(130000,7000);
+  await page.locator('[data-form="bag-add"] button').click();
+  await page.waitForFunction(()=>document.querySelector('#header [data-bag-count]')?.textContent==='2');
+  await page.goto(origin+'/bag?lang=ar');
+  await total(130000,7000);
+  await page.locator('[data-bag-area]').selectOption({label:'مالكي'});
+  await total(130000,5000);
+  await page.locator('.bag-quantity').fill('1');
+  await page.locator('[data-form="bag-quantity"] button').click();
+  await total(65000,5000);
+  await page.reload();
+  await total(65000,5000);
+  await page.locator('[data-bag-area]').selectOption('');
+  assert.equal(await page.locator('[data-total]').textContent(),'—');
+  await page.locator('[data-remove]').click();
+  await page.locator('[data-remove]').waitFor({state:'detached'});
   await page.goto(origin+'/?lang=ar');
   await page.locator('[data-smart-recommendations] .card').first().waitFor({timeout:6000});
   assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);

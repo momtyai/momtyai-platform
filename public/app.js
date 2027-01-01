@@ -809,10 +809,10 @@ let zoneConfig;
 function manualDeliverySummary(){return zoneUI.summary(me.manualPrices||[]);}
 
 function productDeliveryPanel(product) {
-  if(me.manualCOD&&!product.demo&&(!me.testMode||savedProfileAddress)) {
+  if(me.manualCOD&&!product.demo&&savedProfileAddress) {
     const saved=Boolean(me.signedIn&&savedProfileAddress);
     const zone=saved&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
-    return saved?`<section class="product-delivery"><div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong><b>${zone?money(zone.price*100):t('Price unavailable','السعر غير متاح')}</b></div>${savedAddressSummary()}<small>${zone?t('Confirmed at checkout','يؤكّد عند الطلب'):t('Delivery to this district requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')}</small></section>`:manualDeliverySummary();
+    return saved?`<section class="product-delivery"><div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong><b>${zone?'':t('Price unavailable','السعر غير متاح')}</b></div>${savedAddressSummary()}<small>${zone?t('Confirmed at checkout','يؤكّد عند الطلب'):t('Delivery to this district requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')}</small></section>`:manualDeliverySummary();
   }
   if(product.demo||tour||deliveryDemo||product.currency!=='SYP'||!product.stock)return '';
   const saved=Boolean(me.signedIn&&savedProfileAddress);
@@ -838,12 +838,9 @@ function updateProductTotal(fee=productDeliveryFee){
   const valid=Number.isSafeInteger(qty)&&qty>0&&qty<=Math.min(selected.stock,20);
   const subtotal=selected.price*(valid?qty:1);
   const quoted=valid&&Number.isSafeInteger(fee)&&fee>=0;
-  price.textContent=quoted?t('Total including delivery','الإجمالي مع التوصيل')+' · '+money(subtotal+fee):money(subtotal);
+  price.textContent=t('Unit price','سعر القطعة')+' · '+money(selected.price);
   const breakdown=main.querySelector('[data-product-breakdown]');
-  if(breakdown){
-    breakdown.hidden=!quoted;
-    breakdown.textContent=quoted?t('Items','المنتجات')+' ('+qty+') '+money(subtotal)+' + '+t('Delivery','التوصيل')+' '+money(fee):'';
-  }
+  if(breakdown)breakdown.innerHTML=costRows(valid?subtotal:null,quoted?fee:null,valid?qty:null);
 }
 function resetProductEstimate() {
   updateProductTotal(null);
@@ -873,7 +870,7 @@ async function refreshProductEstimate(form) {
     const estimate=await api('products/'+productId+'/delivery-estimate?'+query);
     if(!stillCurrent())return;
     if(Number.isSafeInteger(estimate.delivery)) {
-      price.textContent=money(estimate.delivery);
+      price.textContent='';
       updateProductTotal(estimate.delivery);
       status.textContent=t('Estimated per shop shipment; confirm at checkout.','تقديري لكل شحنة من المتجر؛ يؤكَّد عند الطلب.');
     } else {
@@ -942,9 +939,9 @@ function details(product) {
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
     ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price" aria-live="polite">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
-    <div data-product-breakdown hidden></div>
     ${productVariantChoices(product,selected)}
     ${productDeliveryPanel(product)}
+    <div data-product-breakdown aria-live="polite"></div>
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : !canAddToBag() ? `<p class="notice" id="buy" role="status">${errorText('checkout_paused')}</p>`
@@ -1525,12 +1522,30 @@ async function showBasketProgress(container) {
   }
 }
 
+function costRows(subtotal,delivery,quantity=null){
+  const known=Number.isSafeInteger(delivery)&&delivery>=0;
+  const amount=value=>Number.isSafeInteger(value)?'<bdi>'+money(value)+'</bdi>':'—';
+  return `<dl class="cost-lines">
+    <div><dt>${t('Items subtotal','مجموع المنتجات')}${quantity?' ('+quantity+')':''}</dt><dd data-subtotal>${amount(subtotal)}</dd></div>
+    <div><dt>${t('Delivery','التوصيل')}</dt><dd data-delivery>${amount(known?delivery:null)}</dd></div>
+    <div><dt>${t('Tax','الضريبة')}</dt><dd data-tax></dd></div>
+    <div><dt>${t('Total','الإجمالي')}</dt><dd data-total>${amount(known&&Number.isSafeInteger(subtotal)?subtotal+delivery:null)}</dd></div>
+  </dl>`;
+}
+
+function bagSummary(total,remembered){
+  const choose=(!me.signedIn||me.catalogPreview)&&!tour&&!deliveryDemo;
+  return `<div class="panel"><h2>${t('Order summary','ملخص الطلب')}</h2>
+    ${choose?`<label class="field">${t('Delivery area','منطقة التوصيل')}<select data-bag-area><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(remembered)}</select></label>`:''}
+    <div data-bag-costs aria-live="polite">${costRows(total,null)}</div></div>`;
+}
+
 function bagPage() {
   const total=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
   const lines=list(bag.map(item=>`<li><div class="order-line">
     ${tour||deliveryDemo?'':`<img class="order-thumb" data-product-photo src="/api/products/${encodeURIComponent(item.id)}/photo${item.variant?'?variant='+encodeURIComponent(item.variant):''}" alt="${t('Product photo','صورة المنتج')}" loading="lazy">`}
     <div><strong><a class="link" href="${productPath(item)}">${orderLabel(item)}</a></strong>
-    <small>${item.variant_label?optionName(item.variant_label,item.variant_attributes)+' · ':''}${money(item.price*item.quantity)}</small></div></div>
+    <small>${item.variant_label?optionName(item.variant_label,item.variant_attributes)+' · ':''}${t('Unit price','سعر القطعة')} <bdi>${money(item.price)}</bdi> × ${item.quantity} = <bdi>${money(item.price*item.quantity)}</bdi></small></div></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
   const remembered=lastChoice('area');
@@ -1562,13 +1577,14 @@ function bagPage() {
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
      ${checkoutQuote.shipments?.length>1&&shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
+    <dl class="cost-lines"><div><dt>${t('Tax','الضريبة')}</dt><dd data-tax></dd></div></dl>
     <p><b>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
     <p>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
     ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I have read and accept the terms of purchase and acknowledge the privacy notice.','قرأت شروط الشراء ووافقت عليها واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
     <button class="btn primary">${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
-    bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:'<div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
+    bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:bagSummary(total,remembered)+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
 }
 
 function optionName(label,attributes){
@@ -2964,12 +2980,42 @@ function showCheckoutAddress(){
   }
 }
 function bindDeliveryControls(){
+  const costs=main.querySelector('[data-bag-costs]');
+  const area=main.querySelector('[data-bag-area]');
+  let revision=0;
+  async function recalculate(destination){
+    if(!costs)return;
+    const current=++revision;
+    const subtotal=bag.reduce((sum,item)=>sum+item.price*item.quantity,0);
+    costs.innerHTML=costRows(subtotal,null);
+    if(!destination)return;
+    try{
+      const result=await api('basket/progress','POST',{items:bagPayload(),destination});
+      if(!costs.isConnected||current!==revision)return;
+      if(!Number.isSafeInteger(result.delivery))throw Error();
+      costs.innerHTML=costRows(result.subtotal,result.delivery);
+    }catch{
+      if(costs.isConnected&&current===revision)costs.querySelector('[data-delivery]').textContent=t('Price unavailable','السعر غير متاح');
+    }
+  }
+  if(area){
+    area.addEventListener('change',()=>{
+      productEstimateArea=area.value;
+      rememberChoice('area',area.value);
+      void recalculate(area.value?selectedEstimateDestination(area.value):null);
+    });
+    if(area.value)void recalculate(selectedEstimateDestination(area.value));
+  }
   main.querySelector('[data-edit-address]')?.addEventListener('click',showCheckoutAddress);
   const quote=main.querySelector('[data-form="quote"]');
   if(quote&&me.manualCOD){
     const address=quote.elements;
     const updatePrice=()=>{
       const zone=zoneUI.find(me.manualPrices,address.governorate.value,address.city.value);
+      if(costs&&!deliveryDemo&&!tour){
+        void recalculate(zone?{governorate:address.governorate.value,area:address.city.value}:null);
+        return;
+      }
       quote.querySelector('.zone-quote').innerHTML=zone?`<span>${zoneUI.name(zone)}</span><b>${money(zone.price*100)} ${t('per shop','لكل متجر')}</b>`:'';
     };
     quote.addEventListener('change',event=>{

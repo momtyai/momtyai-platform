@@ -88,6 +88,10 @@ test('owner test accounts share a private order, never use live checkout or carr
     await call(null,'basket/progress','POST',{items});
     await call(null,'checkout/quote','POST',{items,address},env,401);
     const quote=await call('buyer','checkout/quote','POST',{items,address});
+    const preview=await call(null,'basket/progress','POST',{items,destination:address});
+    assert.equal(preview.subtotal,product.price);
+    assert.equal(preview.delivery,quote.delivery);
+    assert.equal(preview.total,product.price+500000);
     assert.equal(quote.delivery,500000);
     assert.equal(quote.mode,'cod');
     const order={id:randomUUID(),items,address,mode:'cod',delivery:quote.delivery,fees:quote.fees};
