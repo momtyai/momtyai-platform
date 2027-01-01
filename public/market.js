@@ -133,14 +133,14 @@ export function catalogFilters(params) {
   const interpreted = requestedFilters(q);
   const number = (key, fallback, upper) => {
     const value = normalizeSearch(params.get(key) || '');
-    const amount = /^\d+$/.test(value) ? Number(value) : fallback;
+    const amount = /^\d+$/.test(value) ? Number(value) : params.has(key) ? null : fallback;
     return Number.isSafeInteger(amount) && amount >= 0 && amount <= upper ? amount : null;
   };
   return {
     q, keyword: interpreted.keyword, interpreted: interpreted.interpreted,
     age: number('age',interpreted.age,144),
     max: number('max',interpreted.max,Math.floor(Number.MAX_SAFE_INTEGER/100)),
-    onlyStock: params.get('stock')==='1' || interpreted.interpreted
+    onlyStock: params.get('stock')==='1' || (!params.has('stock') && interpreted.interpreted)
   };
 }
 

@@ -446,7 +446,7 @@ async function loadTaxonomy() {
 function catalogLink(department='',leaf='') {
   const query=new URLSearchParams({lang});
   if(route==='/shop')for(const key of ['q','age','max','stock']){
-    const value=pageUrl.searchParams.get(key);if(value)query.set(key,value);
+    const value=pageUrl.searchParams.get(key);if(value!==null)query.set(key,value);
   }
   if(department)query.set('department',department);
   if(leaf)query.set('category',leaf);
@@ -645,7 +645,7 @@ async function loadCatalog() {
   const search = new URLSearchParams();
   if (route==='/shop' && !tour && !deliveryDemo) for (const key of ['q','category','department','age','max','stock']) {
     const value=pageUrl.searchParams.get(key);
-    if (value) search.set(key,value);
+    if (value!==null) search.set(key,value);
   }
   if (!tour && !deliveryDemo) search.set('view','cards');
   if (route==='/' && !tour && !deliveryDemo) search.set('feed','home');
@@ -701,7 +701,6 @@ function shop() {
   const selected=activeCategoryKeys().includes(categoryFilter)?categoryFilter:'';
   const retired=Boolean(taxonomyRows!==null&&categoryFilter&&!selected);
   const {q,keyword,interpreted,age,max,onlyStock} = catalogFilters(pageUrl.searchParams);
-  const filtered = Boolean(q || categoryFilter || department || age!==null || max!==null || onlyStock);
   const matchesSearch=item=>{
     const facts=readFacts(item);
     const search=normalizeSearch([item.name_en,item.name_ar,item.description_en,item.description_ar,item.seller,item.seller_en,item.seller_ar,...(categoryNames[item.category]||[])].join(' '));
@@ -711,18 +710,53 @@ function shop() {
   };
   const matches = tour || deliveryDemo ? catalog.filter(matchesSearch) : catalog;
   const samples = publicDemos ? demoProducts.filter(matchesSearch) : [];
-  return `<section class="section"><div class="heading-row"><h2>${selected?category(selected):department?t(department.en,department.ar):t('Shop all','تسوّق الكل')}</h2></div>
-    ${taxonomyUnavailable?'<p class="notice">'+t('Categories unavailable. Try again.','تعذّر تحميل الأقسام. حاول مجدداً.')+'</p>':''}<form class="filter" action="/shop" method="get" id="search">
-      <input type="hidden" name="lang" value="${lang}">
-      <input type="hidden" name="q" value="${html(q)}">
-      ${department?'<input type="hidden" name="department" value="'+department.key+'">':''}
-      ${tour?`<input type="hidden" name="tour" value="${tour}">`: ''}
-      ${categoryFilter?'<input type="hidden" name="category" value="'+html(categoryFilter)+'">':''}
-      <label>${t('Age in months','العمر بالأشهر')}<input name="age" type="number" min="0" max="144" value="${html(age)}"></label>
-      <label>${t('Max price (SYP)','أعلى سعر بالليرة السورية')}<input name="max" type="number" min="0" value="${html(max)}"></label>
-      <label class="check"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}>${t('In stock','متوفر')}</label>
-      <button class="btn primary">${t('Apply filters','طبّق الفلاتر')}</button>
-    </form>${interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}<div data-catalog-results>${catalogStatus() || (retired ? empty(t('This category is no longer available. Choose an active category.','هذا القسم غير متاح حالياً. اختر قسماً متاحاً.')) : catalog.length || filtered ? cards(matches) : emptyMarketplace())}</div>
+  const activeGroup=department||productDepartments.find(group=>activeTaxonomy().some(row=>row.key===selected&&row.department===group.key));
+  const title=selected?category(selected):activeGroup?t(activeGroup.en,activeGroup.ar):t('Shop all','تسوّق الكل');
+  const clean=new URLSearchParams({lang});
+  if(activeGroup)clean.set('department',activeGroup.key);
+  if(categoryFilter&&!retired)clean.set('category',categoryFilter);
+  if(tour)clean.set('tour',tour);
+  const clear='/shop?'+clean.toString();
+  const all='/shop?'+new URLSearchParams({lang,...(tour?{tour}:{})});
+  const refinements=Number(age!==null)+Number(max!==null)+Number(onlyStock);
+  const fmt=new Intl.NumberFormat(lang,{maximumFractionDigits:0});
+  const categories=activeGroup?activeTaxonomy().filter(row=>row.department===activeGroup.key):[];
+  const categoryNav=activeGroup&&categories.length>1
+    ? '<a href="'+html(catalogLink(activeGroup.key))+'" '+(!selected&&!retired?'aria-current="page"':'')+'>'+t('All in this department','كل منتجات القسم')+'</a>'+categories.map(row=>'<a href="'+html(catalogLink(activeGroup.key,row.key))+'" '+(selected===row.key?'aria-current="page"':'')+'>'+category(row.key)+'</a>').join('')
+    : productDepartments.filter(group=>activeTaxonomy().some(row=>row.department===group.key)).map(group=>'<a href="'+html(catalogLink(group.key))+'" '+(group.key===activeGroup?.key?'aria-current="page"':'')+'>'+html(t(group.en,group.ar))+'</a>').join('');
+  const filters=Boolean(q||refinements);
+  const noResults=retired
+    ? [t('This category is no longer available','هذا القسم لم يعد متاحاً'),t('Choose another department to keep shopping.','اختر قسماً آخر لمتابعة التسوق.'),all,t('Browse all products','تصفّح كل المنتجات')]
+    : filters
+      ? [t('No matching products','لا توجد منتجات مطابقة'),t('Try a different price or age, or clear your search and filters.','جرّب سعراً أو عمراً مختلفاً، أو امسح البحث والفلاتر.'),clear,t('Clear search and filters','امسح البحث والفلاتر')]
+      : [t('No products in this view yet','لا توجد منتجات في هذا القسم حالياً'),t('Explore the other departments while new products are being added.','تصفّح الأقسام الأخرى ريثما تُضاف منتجات جديدة.'),all,t('Browse all products','تصفّح كل المنتجات')];
+  const results=catalogStatus()||`<div class="catalog-results-bar"><strong>${fmt.format(matches.length)} ${t('products displayed','منتج معروض')}</strong>${q?'<span class="catalog-search-term">'+t('Search: ','البحث: ')+html(q)+'</span>':''}</div>`+
+    (matches.length&&!retired?cards(matches):`<div class="catalog-empty"><span class="catalog-empty-icon">${icon('search')}</span><h3>${noResults[0]}</h3><p>${noResults[1]}</p>${button(noResults[3],noResults[2],true)}</div>`);
+  return `<section class="section catalog-page">
+    <div class="catalog-heading"><nav aria-label="${t('Catalog location','موقعك في المتجر')}" class="catalog-crumb"><a href="${html(all)}">${t('All products','كل المنتجات')}</a>${activeGroup?' <span aria-hidden="true"> / </span> '+(selected?'<a href="'+html(catalogLink(activeGroup.key))+'">'+html(t(activeGroup.en,activeGroup.ar))+'</a>':'<span aria-current="page">'+html(t(activeGroup.en,activeGroup.ar))+'</span>'):''}${selected?' <span aria-hidden="true"> / </span> <span aria-current="page">'+category(selected)+'</span>':''}</nav>
+      <div class="heading-row"><h2>${title}</h2></div>
+      <div class="catalog-subcategories" data-inline-categories>${taxonomyUnavailable?'<p class="notice">'+t('Categories unavailable. Try again.','تعذّر تحميل الأقسام. حاول مجدداً.')+'</p>':categoryNav}</div>
+    </div>
+    <div class="catalog-layout">
+      <aside class="catalog-sidebar" aria-label="${t('Product filters','فلاتر المنتجات')}">
+        <details class="catalog-filter-panel" ${window.matchMedia('(min-width: 820px)').matches||refinements?'open':''}>
+          <summary><span>${t('Filters','تصفية المنتجات')}${refinements?' <span class="catalog-filter-count">'+fmt.format(refinements)+'</span>':''}</span><span class="catalog-filter-chevron" aria-hidden="true">⌄</span></summary>
+          <form action="/shop" method="get" id="search" class="catalog-filter-fields">
+            <input type="hidden" name="lang" value="${lang}">
+            <input type="hidden" name="q" value="${html(q)}">
+            ${department?'<input type="hidden" name="department" value="'+department.key+'">':''}
+            ${tour?`<input type="hidden" name="tour" value="${tour}">`: ''}
+            ${categoryFilter?'<input type="hidden" name="category" value="'+html(categoryFilter)+'">':''}
+            <label class="catalog-field"><span>${t('Age','العمر')}</span><span class="catalog-input-unit"><input aria-label="${t('Age in months','العمر بالأشهر')}" name="age" type="number" inputmode="numeric" min="0" max="144" placeholder="${t('Any age','أي عمر')}" value="${html(age)}"><span>${t('months','أشهر')}</span></span></label>
+            <label class="catalog-field"><span>${t('Maximum price','السعر الأقصى')}</span><span class="catalog-input-unit"><input aria-label="${t('Max price (SYP)','أعلى سعر بالليرة السورية')}" name="max" type="number" inputmode="numeric" min="0" step="1" placeholder="${t('Any price','أي سعر')}" value="${html(max)}"><span>${t('SYP','ل.س')}</span></span></label>
+            <label class="catalog-stock"><input name="stock" type="checkbox" value="1" ${onlyStock?'checked':''}><span>${t('In stock only','المتوفر فقط')}</span></label><input type="hidden" name="stock" value="0">
+            <button class="btn primary" type="submit">${t('Apply filters','تطبيق الفلاتر')}</button>
+            ${filters?'<a class="catalog-reset" href="'+html(clear)+'">'+t('Clear search and filters','مسح البحث والفلاتر')+'</a>':''}
+          </form>
+        </details>
+      </aside>
+      <div class="catalog-main">${interpreted?'<p class="notice">'+t('Applied filters from your search.','طُبّقت الفلاتر المستخرجة من بحثك.')+'</p>':''}<div data-catalog-results aria-live="polite">${results}</div></div>
+    </div>
     ${sampleCatalog(samples)}
     </section>`;
 }
@@ -1282,7 +1316,7 @@ async function helpPage() {
     panel(t('Delivery and payment','التوصيل والدفع'),me.checkoutPaused?t('Planned coverage is Damascus and Rif Dimashq. Fees will be shown before you confirm an order.','نخطّط للتوصيل في دمشق وريف دمشق. ستظهر الأجرة قبل تأكيد الطلب.'):me.manualCOD?manualDeliverySummary()+t('Pay on delivery.','الدفع عند الاستلام.'):t('Our initial delivery area is Damascus and Rif Dimashq. Each shop ships separately. Check delivery fees and the total before confirming. Pay on delivery.','نطاق التوصيل الأولي هو دمشق وريف دمشق. لكل متجر شحنة وأجرة توصيل مستقلة. راجع الأجور والمجموع قبل التأكيد. الدفع عند الاستلام.'))+
     panel(t('Orders and returns','الطلبات والإرجاع'),'<p>'+t('Open My orders to check each shipment. After delivery, select the item and request a return.','افتح طلباتي لمتابعة كل شحنة. بعد التسليم اختر المنتج واطلب إرجاعه.')+'</p><p>'+returnPolicy()+'</p>'+button(t('My orders','طلباتي'),withLang('/orders')))+
     (policies?panel(t('Policies','السياسات'),`<div class="actions"><a class="link" href="${html(policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a><a class="link" href="${html(policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a></div>`):'')+
-    (failed||links.length?panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p><div class="actions">'+links.join(' ')+'</div>'):''));
+    panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p>'+(links.length?'<div class="actions">'+links.join(' ')+'</div>':'<p class="notice">'+t('A direct support contact is not available yet.','قناة التواصل المباشر غير متاحة حالياً.')+'</p>')));
 }
 
 function deliveryNotice() {
@@ -2991,6 +3025,8 @@ async function render() {
     if(currentSelect&&freshSelect){const oldValue=currentSelect.dataset.taxonomyLoaded?currentSelect.value:null;currentSelect.innerHTML=freshSelect.innerHTML;if(oldValue&&[...currentSelect.options].some(option=>option.value===oldValue))currentSelect.value=oldValue;currentSelect.dataset.taxonomyLoaded='1';}
     const currentInline=main.querySelector('[data-inline-categories]'),newInline=template.content.querySelector('[data-inline-categories]');
     if(currentInline&&newInline)currentInline.innerHTML=newInline.innerHTML;
+    const currentCrumb=main.querySelector('.catalog-crumb'),freshCrumb=template.content.querySelector('.catalog-crumb');
+    if(currentCrumb&&freshCrumb)currentCrumb.innerHTML=freshCrumb.innerHTML;
     const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
     if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));

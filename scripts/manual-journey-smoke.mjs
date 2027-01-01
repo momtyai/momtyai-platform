@@ -129,6 +129,38 @@ try{
   await fit(readinessPage);
   log('Read-only launch readiness is reachable in both languages without asserting provider or financial verification');
   const buyer=pages.get('buyer');
+  // Exercise the actual category controls and responsive presentation, not a screenshot mock.
+  for(const [width,language] of [[360,'ar'],[390,'en'],[1355,'ar']]){
+    await buyer.setViewportSize({width,height:844});
+    await go('buyer','/shop?lang='+language+'&department=feeding');
+    await buyer.locator('[data-catalog-results] .card').first().waitFor();
+    await fit(buyer);
+    if(process.env.MOMTY_QA_SCREENSHOTS)await buyer.screenshot({path:process.env.MOMTY_QA_SCREENSHOTS+'/catalog-'+width+'-'+language+'.png',fullPage:true});
+    const panel=buyer.locator('.catalog-filter-panel');
+    if(!await panel.evaluate(el=>el.open))await panel.locator('summary').click();
+    const filters=panel.locator('form');
+    await filters.locator('[name=max]').fill('0');
+    await filters.locator('button[type=submit]').click();
+    await buyer.locator('.catalog-empty').waitFor();
+    if(process.env.MOMTY_QA_SCREENSHOTS)await buyer.screenshot({path:process.env.MOMTY_QA_SCREENSHOTS+'/catalog-empty-'+width+'-'+language+'.png',fullPage:true});
+    assert.equal(new URL(buyer.url()).searchParams.get('max'),'0');
+    await fit(buyer);
+    await buyer.locator('.catalog-empty .btn').click();
+    await buyer.locator('[data-catalog-results] .card').first().waitFor();
+    assert.equal(new URL(buyer.url()).searchParams.has('max'),false);
+    await fit(buyer);
+  }
+  await buyer.setViewportSize({width:360,height:844});
+  for(const language of ['ar','en']){
+    await go('buyer','/help?lang='+language);
+    await buyer.getByRole('heading',{name:language==='ar'?'دليل التسوّق':'Shopping help'}).waitFor();
+    await buyer.getByRole('heading',{name:language==='ar'?'الطلبات والإرجاع':'Orders and returns'}).waitFor();
+    await buyer.getByRole('heading',{name:language==='ar'?'تواصل مع مومتي':'Contact Momty'}).waitFor();
+    await buyer.locator('a[href*="/orders"]').last().click();
+    await buyer.getByRole('heading',{name:language==='ar'?'سجل المشتريات':'Purchase history'}).waitFor();
+    await fit(buyer);
+  }
+  log('Arabic and English catalog filters and reset, populated and empty views at 360/390/1355px; delivery, returns, support and purchase history routes');
   for(const pick of picks){
     await go('buyer','/product/'+pick.detail.id+'?lang=en');
     const add=buyer.locator('[data-form="bag-add"]');
@@ -312,12 +344,21 @@ try{
   await listing.waitFor();
   await listing.locator('[name=upload-0]').setInputFiles('public/assets/sample-bibs.webp');
   await listing.locator('[name=upload-1]').setInputFiles('public/assets/sample-swaddle.webp');
+  // Small, original two-second H.264 test pattern; no real customer media.
+  const clip=Buffer.from('AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAARSbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA310cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAABaAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAIAAABAAAAAAL1bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAwAAAAYABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACoG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAmBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAWgBIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKN+TARAAADAAEAAAMAGA8SJZYBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAETwAAAAAAAAAGHN0dHMAAAAAAAAAAQAAABgAAAQAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAADIY3R0cwAAAAAAAAAXAAAAAQAACAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAEAAAAAACAAAEAAAAABxzdHNjAAAAAAAAAAEAAAABAAAAGAAAAAEAAAB0c3RzegAAAAAAAAAAAAAAGAAAAusAAAAQAAAADQAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABUAAAAPAAAADQAAABRzdGNvAAAAAAAAAAEAAASCAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAAEV21kYXQAAAKuBgX//6rcRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9MyBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MTIgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAA1ZYiEABH//ufj/AptfMRxOnYY+vfW13Ki6NeHVxiFPILq7Y6o34d3DLU4FB9dgRIABewa+vEAAAAMQZokbEEP/qpVADxgAAAACUGeQniG/wCUgQAAAAkBnmF0Qz8AtoAAAAAJAZ5jakM/ALaBAAAAEkGaaEmoQWiZTAgh//6qVQA8YQAAAAtBnoZFESw3/wCUgQAAAAkBnqV0Qz8AtoEAAAAJAZ6nakM/ALaAAAAAEkGarEmoQWyZTAgh//6qVQA8YAAAAAtBnspFFSw3/wCUgQAAAAkBnul0Qz8AtoAAAAAJAZ7rakM/ALaAAAAAEkGa8EmoQWyZTAgh//6qVQA8YQAAAAtBnw5FFSw3/wCUgQAAAAkBny10Qz8AtoEAAAAJAZ8vakM/ALaAAAAAEkGbNEmoQWyZTAh///6plgDmgAAAAAtBn1JFFSw3/wCUgQAAAAkBn3F0Qz8AtoAAAAAJAZ9zakM/ALaAAAAAEUGbd0moQWyZTAhn//6eEAbNAAAAC0GflUUVLDf/AJSAAAAACQGftmpDPwC2gQ==','base64');
+  await listing.locator('[data-clip-file]').setInputFiles({name:'qa-clip.mp4',mimeType:'video/mp4',buffer:clip});
+  await listing.getByText('Ready to save',{exact:true}).waitFor();
+  await listing.locator('[data-clip-order]').selectOption('first');
   await submit(applicant,listing,'POST','seller/products',{
     name_en:'QA cotton bib',name_ar:'مريلة قطنية تجريبية',description_en:'Fictional cotton bib for isolated acceptance testing only.',description_ar:'مريلة قطنية افتراضية لاختبار التطبيق المحلي فقط.',category:'feeding',material:'قطن',material_en:'Cotton',size:'٢٠ سم',size_en:'20 cm',care:'غسيل يدوي',care_en:'Hand wash',age_months:6,price:23000,stock:3
   });
   await applicant.waitForURL(url=>url.searchParams.get('tab')==='listings',{waitUntil:'domcontentloaded'});
   const listingId=(await api('buyer-two','seller/dashboard')).products[0].id;
   await api('buyer','products/'+listingId,'GET',undefined,404);
+  const pendingClip=JSON.parse((await api('buyer-two','seller/dashboard')).products[0].facts).video;
+  assert.equal(pendingClip.seconds,2);
+  const pendingResponse=await buyer.request.get(origin+'/api/clips/'+pendingClip.token);
+  assert.equal(pendingResponse.status(),404);
   const moderationPage=await go('staff','/admin?lang=en&tab=products&focus='+listingId);
   await submit(moderationPage,moderationPage.locator('[data-form=reject][data-id="'+listingId+'"]'),'PATCH','admin/products/'+listingId,{note:'QA correction requested: improve product title'});
   await go('buyer-two','/seller?lang=en&tab=listings&edit='+listingId);
@@ -328,7 +369,17 @@ try{
   assert.equal((await api('buyer','products/'+listingId)).name_en,'QA cotton feeding bib');
   await go('buyer','/product/'+listingId+'?lang=ar');
   await buyer.locator('[data-form=bag-add]').waitFor();
+  const player=buyer.locator('#product-clip');
+  await buyer.locator('[data-start-clip]').click();
+  await player.waitFor({state:'visible'});
+  await buyer.waitForFunction(()=>document.querySelector('#product-clip')?.currentTime>0.1);
+  const range=await buyer.request.get(origin+'/api/clips/'+pendingClip.token,{headers:{Range:'bytes=0-31'}});
+  assert.equal(range.status(),206);
+  assert.equal((await range.body()).length,32);
+  await buyer.locator('[data-gallery-photo]').first().click();
+  await player.waitFor({state:'hidden'});
   await fit(buyer);
+  log('Actual video file uploaded in seller UI, private before approval, playable after approval; media byte ranges and photo switch');
   log('Seller application form, signed agreement, staff approval, real local photo upload, rejection, correction and public product approval');
   const accountPage=await go('buyer-two','/account?lang=ar');
   const logout=accountPage.locator('[data-form=logout-all]');

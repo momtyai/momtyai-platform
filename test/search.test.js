@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {normalizeSearch,requestedFilters,listingReview,listingDraft,recommendationMatch} from '../public/market.js';
+import {normalizeSearch,requestedFilters,catalogFilters,listingReview,listingDraft,recommendationMatch} from '../public/market.js';
 
 test('Arabic discovery uses explicit age, budget and availability without inferring safety',()=>{
   const filters=requestedFilters('هدية لبيبي ٦ شهور أقل من ١٢٬٠٠٠ وتكون متوفرة');
@@ -11,6 +11,15 @@ test('Arabic discovery uses explicit age, budget and availability without inferr
   assert.equal(requestedFilters('cotton bib under 1000').keyword,'cotton bib');
 });
 
+test('explicit catalog filter edits override inferred search defaults, including empty age/price and unchecked stock',()=>{
+  const q='baby aged 6 months under 12000 in stock';
+  const inferred=catalogFilters(new URLSearchParams({q}));
+  assert.equal(inferred.age,6);assert.equal(inferred.max,12000);assert.equal(inferred.onlyStock,true);
+  const cleared=catalogFilters(new URLSearchParams({q,age:'',max:'',stock:'0'}));
+  assert.equal(cleared.age,null);assert.equal(cleared.max,null);assert.equal(cleared.onlyStock,false);
+  const checked=catalogFilters(new URLSearchParams([['q',q],['age','3'],['max','5000'],['stock','1'],['stock','0']]));
+  assert.equal(checked.age,3);assert.equal(checked.max,5000);assert.equal(checked.onlyStock,true);
+});
 test('listing assistance uses seller facts and flags claims for review',()=>{
   const draft=listingDraft('Swaddle','لفافة','newborn',{size:'100 cm',material:'cotton'});
   assert.ok(draft.en.includes('100 cm')&&draft.ar.includes('لفافة'));
