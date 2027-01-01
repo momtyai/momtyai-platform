@@ -312,6 +312,8 @@ try{
   log('Carrier receipt allocated exactly across shops; two confirmed fictional seller payouts; zero unexplained balances');
   const reviewed=picks[1];
   await go('buyer','/product/'+reviewed.detail.id+'?lang=en');
+  await buyer.locator('.detail-copy .card-rating').click();
+  await buyer.locator('dialog[open] #reviews').waitFor();
   const review=buyer.locator('[data-form=product-review]');
   await review.locator('[name=rating][value="5"]').check();
   await submit(buyer,review,'POST','products/'+reviewed.detail.id+'/reviews',{comment:'Fictional QA verified purchase review'});
