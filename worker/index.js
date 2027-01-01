@@ -1,6 +1,6 @@
 import { linkProjection, linkJoin, linkView, transitions as linkTransitions } from '../server/delivery-accounts.js';
 import { validSchedule, workingWindows } from '../public/deadlines.js';
-import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing, recommendationProfile, recommendationMatch } from '../public/market.js';
+import { MIN_LISTING_PHOTOS, MAX_LISTING_PHOTOS, syria, categoryNames, productDepartments, eventCategories, normalizeSearch, catalogFilters, listingReview, deliveryZones, placeholderListing, recommendationProfile, recommendationMatch, recommendationMaterialMatch, catalogSearchAliases } from '../public/market.js';
 import { joudTariff, joudTariffState, joudTariffExpiresAt, joudDestination, joudEstimate, customerTariff } from '../server/tariff.js';
 import { adminFinancialReconciliation, sellerFinancialStatement } from '../server/finance.js';
 
@@ -59,8 +59,8 @@ const verifiedPurchase = `EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i
   WHERE o.buyer_id=? AND i.product_id=p.id AND i.state='completed' AND (o.payment_mode IS NULL OR o.payment_mode IN ('request','cod')))`;
 const searchFields = ['p.name_en','p.name_ar','p.description_en','p.description_ar','s.name',
   "COALESCE((SELECT c.name_en || ' ' || c.name_ar FROM catalog_categories c WHERE c.key=p.category),'')"];
-const searchable = [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
-  `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${searchFields.join(" || ' ' || ")})`);
+const searchable = db => [...'أإآىـًٌٍَُِّْ'].reduce((sql,char)=>
+  `REPLACE(${sql},'${char}','${'أإآ'.includes(char)?'ا':char==='ى'?'ي':''}')`,`LOWER(${[...searchFields,...['material','material_en'].map(key=>`COALESCE(${recommendationFact(db,key)},'')`)].join(" || ' ' || ")})`);
 // Reserved stock owner only. No authentication identity, registration or contract.
 const houseId='momty:owned';
 function bilingualListingSql(db) {
@@ -99,13 +99,14 @@ function recommendationFact(db,key) {
     : `CASE WHEN json_valid(p.facts) THEN json_extract(p.facts,'$.${key}') END`;
 }
 async function productRecommendations(db,id) {
-  const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand`;
+  const columns=`p.id,p.name_en,p.name_ar,p.category,p.seller_id,p.currency,${offerPrice} AS price,${recommendationFact(db,'age_months')} AS age_months,${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en`;
   const scope=`FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
   const source=await statement(db,`SELECT ${columns} ${scope} AND p.id=?`,id).first();
   if(!source)return null;
   const profile=recommendationProfile(source);
   if(!profile.terms.length)return [];
-  const rank=(a,b)=>Number(b.reason==='matching_title')-Number(a.reason==='matching_title')||
+  const rank=(a,b)=>Number(b.materialMatch)-Number(a.materialMatch)||
+    (a.materialMatch&&b.materialMatch?Number(b.differentShop)-Number(a.differentShop):0)||Number(b.reason==='matching_title')-Number(a.reason==='matching_title')||
     Number(b.ageMatch)-Number(a.ageMatch)||Number(b.differentBrand)-Number(a.differentBrand)||
     Number(b.differentShop)-Number(a.differentShop)||a.priceDifference-b.priceDifference||a.id.localeCompare(b.id);
   let ranked=[],cursor='';
@@ -118,7 +119,7 @@ async function productRecommendations(db,id) {
       const sourceBrand=normalizeSearch(source.brand||''),brand=normalizeSearch(candidate.brand||'');
       const ageMatch=String(source.age_months)===String(candidate.age_months);
       const priceDifference=source.currency==='SYP'?Math.abs(Number(candidate.price)-Number(source.price)):0;
-      ranked.push({id:candidate.id,reason,ageMatch,differentBrand:Boolean(sourceBrand&&brand&&sourceBrand!==brand),
+      ranked.push({id:candidate.id,reason,ageMatch,materialMatch:recommendationMaterialMatch(source,candidate),differentBrand:Boolean(sourceBrand&&brand&&sourceBrand!==brand),
         differentShop:source.seller_id!==candidate.seller_id,priceDifference});
     }
     ranked.sort(rank);ranked=ranked.slice(0,4);
@@ -127,9 +128,9 @@ async function productRecommendations(db,id) {
   }
   if(!ranked.length)return [];
   const cards=await rows(db,`SELECT ${cardColumns},${recommendationFact(db,'age_months')} AS age_months,
-    ${recommendationFact(db,'brand')} AS brand ${scope} AND p.currency='SYP' AND ${publicStock}>0 AND p.id IN (${ranked.map(()=>'?').join(',')})`,...ranked.map(item=>item.id));
+    ${recommendationFact(db,'brand')} AS brand,${recommendationFact(db,'material')} AS material,${recommendationFact(db,'material_en')} AS material_en ${scope} AND p.currency='SYP' AND ${publicStock}>0 AND p.id IN (${ranked.map(()=>'?').join(',')})`,...ranked.map(item=>item.id));
   const indexed=new Map(cards.map(card=>[card.id,card]));
-  return ranked.flatMap(item=>{const card=indexed.get(item.id);const reason=card&&recommendationMatch(source,card);return reason?[{...card,recommendation_reason:reason}]:[];});
+  return ranked.flatMap(item=>{const card=indexed.get(item.id);const reason=card&&recommendationMatch(source,card);return reason?[{...card,recommendation_reason:reason,material_match:recommendationMaterialMatch(source,card)}]:[];});
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1887,8 +1888,9 @@ async function api(request, env, path) {
       const category = search.get('category');
       const {keyword,age,max,onlyStock} = catalogFilters(search);
       const terms = keyword.split(/\s+/).filter(Boolean);
-      const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
-      const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
+      const aliases=terms.map(catalogSearchAliases);
+      const conditions = aliases.map(group=>`(${group.map(()=>`${searchable(db)} LIKE ? ESCAPE '!'`).join(' OR ')})`);
+      const args = aliases.flat().map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
       const department=search.get('department');
       if (department&&!categoryDepartments.includes(department)) return mobile?json({items:[],next_cursor:null}):json([]);
       if (category) { conditions.push('p.category=?'); args.push(category); }

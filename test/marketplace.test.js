@@ -2405,6 +2405,17 @@ test('recommendations expose only comparable, available approved SYP listings fr
   const detail=(await request('products/'+anchor))[1];
   assert.equal(JSON.parse(detail.facts).brand,'Brand A');
   assert.equal(detail.variants.filter(v=>v.stock>0).length,2);
+
+  const towel=await listing(seller,'Hooded towel','منشفة بغطاء للرأس',{category:'bath',material:'البامبو',material_en:'Bamboo'});
+  const bambooOther=await listing(other,'Soft baby towel','منشفة ناعمة للطفل',{category:'bath',material:'خيزران',material_en:'Bamboo'});
+  const bambooOwn=await listing(seller,'Small baby towel','منشفة صغيرة للطفل',{category:'bath',material:'بامبو',material_en:'Bamboo'});
+  const cotton=await listing(other,'Cotton baby towel','منشفة قطنية للطفل',{category:'bath',material:'قطن',material_en:'Cotton'});
+  const alternatives=(await request('products/'+towel+'/recommendations'))[1];
+  assert.deepEqual(alternatives.map(item=>item.id),[bambooOther,bambooOwn,cotton]);
+  assert.deepEqual(alternatives.map(item=>item.material_match),[true,true,false]);
+  assert.equal(alternatives[0].material_en,'Bamboo');
+  const search=(await request('products?view=cards&q='+encodeURIComponent('بشكير بامبو')))[1];
+  assert.deepEqual(new Set(search.map(item=>item.id)),new Set([towel,bambooOther,bambooOwn]));
 });
 
 test('live checkout requires owner authorization, public support and current policy consent; acceptance is recorded once with the order',async()=>{

@@ -1,7 +1,7 @@
 import { demoProducts } from './demo-catalog.js';
 
 const key='momty-delivery-demo-v1';
-const shop={id:'demo-seller',state:'approved',name:'كتّان دمشق للصغار',shop_slug:'sample-damascus-little-linen'};
+const shop={id:'demo-seller',state:'approved',agreement_signed:true,name:'كتّان دمشق للصغار',shop_slug:'sample-damascus-little-linen'};
 export const deliveryDemoProducts=demoProducts.slice(0,2).map((product,i)=>({
   ...product,id:'38129059-6e4b-4dd7-ada5-932cda52644'+i,demo:false,currency:'SYP',stock:12,
   variants:[],seller:shop.name,facts:'{}',state:'active'

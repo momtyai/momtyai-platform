@@ -284,6 +284,30 @@ const recommendationFamilies = {
 const recTokens = value => normalizeSearch(value??'').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/)
   .filter(Boolean).map(token=>token.startsWith('ال')&&token.length>4?token.slice(2):token);
 
+// Match explicitly listed materials across Arabic and English, not marketing claims.
+const materialAliases = [
+  ['bamboo','بامبو','خيزران'],
+  ['cotton','قطن','قطني','قطنية'],
+  ['linen','كتان'],
+  ['silicone','سيليكون','سليكون'],
+  ['wool','صوف'],
+  ['polyester','بوليستر']
+];
+export function recommendationMaterialMatch(source,candidate) {
+  const values = item => [item.material,item.material_en].filter(Boolean).map(value=>recTokens(value).join(' '));
+  const a=values(source),b=values(candidate);
+  if(a.some(value=>value&&b.includes(value)))return true;
+  const groups=labels=>materialAliases.filter(aliases=>labels.some(label=>aliases.some(alias=>(' '+label+' ').includes(' '+recTokens(alias).join(' ')+' '))));
+  const left=groups(a),right=groups(b);
+  return left.some(group=>right.includes(group));
+}
+const discoveryAliases=[...materialAliases,['towel','towels','بشكير','بشاكير','منشفة','مناشف']];
+export function catalogSearchAliases(term) {
+  const normalized=recTokens(term).join(' ');
+  const aliases=discoveryAliases.find(group=>group.some(alias=>recTokens(alias).join(' ')===normalized));
+  return [...new Set([term,...(aliases||[]).map(normalizeSearch)])];
+}
+
 export function recommendationProfile(product) {
   const titles=[recTokens(product.name_en),recTokens(product.name_ar)];
   const families=recommendationFamilies[product.category]||{};

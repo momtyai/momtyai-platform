@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {normalizeSearch,requestedFilters,catalogFilters,listingReview,listingDraft,recommendationMatch} from '../public/market.js';
+import {normalizeSearch,requestedFilters,catalogFilters,listingReview,listingDraft,recommendationMatch,recommendationMaterialMatch,catalogSearchAliases} from '../public/market.js';
 
 test('Arabic discovery uses explicit age, budget and availability without inferring safety',()=>{
   const filters=requestedFilters('هدية لبيبي ٦ شهور أقل من ١٢٬٠٠٠ وتكون متوفرة');
@@ -38,4 +38,12 @@ test('smart recommendations recognize bilingual product types without category f
   const unknown=candidate('Mystery model','نموذج خاص');
   assert.equal(recommendationMatch({...unknown,id:'3'},unknown),'matching_title');
   assert.equal(recommendationMatch({...unknown,id:'3'},candidate('Different model','نموذج مختلف')),null);
+});
+
+test('material discovery recognizes bilingual towel and bamboo labels without asserting identical composition',()=>{
+  assert.ok(catalogSearchAliases('بشكير').includes('منشفة'));
+  assert.ok(catalogSearchAliases('بامبو').includes('bamboo'));
+  assert.equal(recommendationMaterialMatch({material:'البامبو'},{material_en:'Bamboo'}),true);
+  assert.equal(recommendationMaterialMatch({material:'خيزران'},{material_en:'Cotton'}),false);
+  assert.equal(recommendationMaterialMatch({material:'Bamboo'},{name_en:'Bamboo towel'}),false);
 });

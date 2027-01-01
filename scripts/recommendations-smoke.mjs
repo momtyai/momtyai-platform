@@ -17,16 +17,24 @@ async function run(paused){
     const ready=new Promise((resolve,reject)=>{
       pilot.once('exit',()=>reject(Error('Local pilot exited before ready')));
       const lines=createInterface({input:pilot.stdout});
-      lines.on('line',line=>{if(line.startsWith('Momty pilot at ')){resolve();}});
+      lines.on('line',line=>{if(line.startsWith('buyer '+origin+'/login?'))resolve(line.slice('buyer '.length));});
     });
-    await ready;
+    const login=await ready;
     const context=await browser.newContext({viewport:{width:paused?360:390,height:844}});
     try{
       await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       const page=await context.newPage();
       page.setDefaultTimeout(15000);
       const get=async(path)=>{const response=await page.request.get(origin+'/api/'+path);assert.ok(response.ok());return response.json();};
-      assert.equal((await get('me')).checkoutPaused,paused);
+      await page.goto(login,{waitUntil:'domcontentloaded'});
+      const verified=page.waitForResponse(r=>r.url().endsWith('/api/auth/verify')&&r.request().method()==='POST');
+      await page.getByRole('button',{name:'Confirm sign-in'}).click();
+      assert.equal((await verified).status(),200);
+      await page.waitForURL(url=>url.pathname!=='/login');
+      const identity=await get('me');
+      assert.equal(identity.checkoutPaused,paused);assert.equal(identity.email,'buyer@momty.test');
+      const saved=await page.request.patch(origin+'/api/account/address',{headers:{origin},data:{address:{name:'QA recipient',governorate:'Damascus',city:'Malki',address:'QA street',phone:'+963000000000'}}});
+      assert.equal(saved.status(),200);
       const products=await get('products?view=cards');
       const source=products.find(p=>p.name_en.endsWith('Everyday cotton bandana bib set'));
       const similar=await get('products/'+source.id+'/recommendations');
@@ -35,6 +43,10 @@ async function run(paused){
       assert.ok(similar.every(p=>p.name_en.toLowerCase().includes('bib')));
       const details=await get('products/'+source.id);
       await page.goto(origin+'/product/'+source.id+'?lang='+(paused?'ar':'en'));
+      const delivery=page.locator('.product-delivery');
+      await delivery.waitFor();
+      assert.match(await delivery.locator('.saved-address-summary').textContent(),/مالكي.*QA street/);
+      assert.match(await delivery.locator('.product-delivery-title').textContent(),paused?/السعر غير متاح/:/Delivery per shop/);
       const recommendations=page.locator('[data-smart-recommendations]');
       await recommendations.waitFor();
       assert.equal(await recommendations.locator('.card').count(),2);

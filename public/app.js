@@ -557,7 +557,7 @@ function cards(products) {
       <img data-product-photo src="${productPhotoSrc(product.photo)}" alt="${product.photo ? localized(product) : missingProductPhotoLabel}" loading="lazy">
       <span class="meta">${category(product.category)}${product.demo ? ' · ' + sampleLabel() : ''}</span>
       <h3>${localized(product)}</h3>
-      ${product.recommendation_reason?`<span class="meta">${product.brand?html(product.brand)+' · ':''}${product.age_months!=null?html(product.age_months)+' '+t('months','أشهر'):''}</span>`:''}
+      ${product.recommendation_reason?`<span class="meta">${product.brand?html(product.brand)+' · ':''}${product.age_months!=null?html(product.age_months)+' '+t('months','أشهر'):''}</span>${product.material||product.material_en?`<span class="meta">${t('Material','الخامة')} · ${html(t(product.material_en,product.material)||product.material||product.material_en)}${product.material_match?' · '+t('Matching listed material','خامة مشابهة حسب المواصفات'):''}</span>`:''}`:''}
       ${product.original_price?'<span class="status">'+t('Special offer','عرض خاص')+'</span>':''}<strong>${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(product.price, product.currency)}</strong>
     </a>
     ${favoriteButton(product,true)}
@@ -792,13 +792,17 @@ let zoneConfig;
 function manualDeliverySummary(){return zoneUI.summary(me.manualPrices||[]);}
 
 function productDeliveryPanel(product) {
-  if(me.manualCOD&&!product.demo) return manualDeliverySummary();
+  if(me.manualCOD&&!product.demo) {
+    const saved=Boolean(me.signedIn&&savedProfileAddress);
+    const zone=saved&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
+    return saved?`<section class="product-delivery"><div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong><b>${zone?money(zone.price*100):t('Price unavailable','السعر غير متاح')}</b></div>${savedAddressSummary()}<small>${zone?t('Confirmed at checkout','يؤكّد عند الطلب'):t('Delivery to this district requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')}</small></section>`:manualDeliverySummary();
+  }
   if(product.demo||tour||deliveryDemo||product.currency!=='SYP'||!product.stock)return '';
   const saved=Boolean(me.signedIn&&savedProfileAddress);
   const initial=saved?(productEstimateArea?t('Estimate pending','بانتظار التقدير'):t('Price unavailable','السعر غير متاح')):t('Choose your area','اختر منطقتك');
   return `<section class="product-delivery" aria-label="${t('Delivery estimate','تقدير أجرة التوصيل')}">
     <div class="product-delivery-title"><strong>${t('Delivery','التوصيل')}</strong><b data-product-delivery-price>${initial}</b></div>
-    ${saved?savedAddressSummary({compact:true}):me.signedIn?'<p class="muted">'+(profileAddressUnavailable?t('Saved address unavailable.','تعذّر تحميل العنوان المحفوظ.'):t('Save your address once for automatic delivery estimates.','احفظي عنوانك مرة واحدة لتقدير التوصيل تلقائياً.'))+' '+button(t('My address','عنواني'),savedAddressEditorLink())+'</p>':''}
+    ${saved?savedAddressSummary():me.signedIn?'<p class="muted">'+(profileAddressUnavailable?t('Saved address unavailable.','تعذّر تحميل العنوان المحفوظ.'):t('Save your address once for automatic delivery estimates.','احفظي عنوانك مرة واحدة لتقدير التوصيل تلقائياً.'))+' '+button(t('My address','عنواني'),savedAddressEditorLink())+'</p>':''}
     <form data-form="product-delivery-estimate" class="product-delivery-form" ${saved?'hidden':''}>
       <label class="field">${t('Delivery area','منطقة التوصيل')}
         <select name="area" required><option value="">${t('Select area','اختر المنطقة')}</option>${deliveryAreaOptions(productEstimateArea)}<option value="other" ${productEstimateArea==='other'?'selected':''}>${t('Other / not listed','أخرى / غير مدرجة')}</option></select></label>
@@ -819,7 +823,7 @@ async function refreshProductEstimate(form) {
   resetProductEstimate();
   if(!productEstimateArea)return;
   const buy=main.querySelector('[data-form="bag-add"]');
-  const variant=buy?.elements.variant?.value||null;
+  const variant=buy?.elements.variant?.value||selectedProductVariantId||null;
   const selected=variant?currentProduct.variants.find(v=>v.id===variant):currentProduct;
   const quantity=Number(buy?.elements.quantity?.value??1);
   if(!selected||!Number.isSafeInteger(quantity)||quantity<1||quantity>Math.min(selected.stock,20))return;
@@ -874,7 +878,7 @@ async function applyProductVariant(id) {
   $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
   for(const button of main.querySelectorAll('[data-smart-variant]'))
     button.setAttribute('aria-pressed',String(button.dataset.smartVariant===id));
-  if(form&&productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
+  if(productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
 }
 function details(product) {
   const facts=readFacts(product);
@@ -902,7 +906,7 @@ function details(product) {
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
     ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
     ${productVariantChoices(product,selected)}
-    ${me.checkoutPaused?'':productDeliveryPanel(product)}
+    ${productDeliveryPanel(product)}
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
       : product.currency!=='SYP' ? `<p class="notice">${t('Awaiting Syrian pricing','بانتظار التسعير بالليرة السورية')}</p>`
       : me.checkoutPaused ? `<p class="notice" id="buy" role="status">${errorText('checkout_paused')}</p>`
@@ -1027,7 +1031,10 @@ function savedAddressEditorLink() {
 }
 function savedAddressSummary({compact=false}={}) {
   if(!savedProfileAddress) return '';
-  return '<div class="saved-address-summary"><div><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html(savedProfileAddress.city)+(compact?'':' · '+html(savedProfileAddress.address))+'</p></div>'+button(t('Change address','تغيير العنوان'),savedAddressEditorLink())+'</div>';
+  const province=syria.find(([key])=>key===savedProfileAddress.governorate);
+  const place=province?t(province[0],province[1]):savedProfileAddress.governorate;
+  const parts=[place,savedProfileAddress.city,...(compact?[]:[savedProfileAddress.address])].filter(Boolean);
+  return '<div class="saved-address-summary"><div><strong>'+t('Saved delivery address','عنوان التوصيل المحفوظ')+'</strong><p>'+html([...new Set(parts)].join(' · '))+'</p></div>'+button(t('Change address','تغيير العنوان'),savedAddressEditorLink())+'</div>';
 }
 let profileAddressUnavailable=false;
 let deliveryEstimateProblem=null;
@@ -1369,7 +1376,8 @@ async function loadSavedProfileAddress() {
 }
 
 function deliveryEstimatePanel() {
-  if (!me.deliveryPricingAvailable) return deliveryNotice();
+  if (!me.deliveryPricingAvailable) return '<section class="panel delivery-estimate-panel"><h2>'+t('Delivery estimate','تقدير أجرة التوصيل')+'</h2>'+
+    (me.signedIn?(savedProfileAddress?savedAddressSummary():'<p class="muted">'+t('Save your delivery address for estimates.','احفظ عنوان التوصيل لتقدير الأجرة.')+' '+button(t('My address','عنواني'),savedAddressEditorLink())+'</p>'):signInPanel(withLang('/bag'),t('Sign in to save your address','سجّل الدخول لحفظ عنوانك')))+deliveryNotice()+'</section>';
   const options=deliveryZones.map(zone=>'<optgroup label="'+html(t(zone.en,zone.ar))+'">'+zone.areas.map(([ar,en])=>{
     const value=zone.code+':'+ar;
     return '<option value="'+html(value)+'" '+(estimateArea===value?'selected':'')+'>'+html(t(en,ar))+'</option>';
@@ -1512,10 +1520,10 @@ function bagPage() {
     <p>${t('Delivery','التوصيل')} · ${checkoutQuote.mode!=='request'?money(checkoutQuote.delivery):t('To be confirmed by the seller','يؤكّده البائع')}</p>
     ${cashOnDelivery?`<p>${t('Product subtotal','إجمالي المنتجات')} · ${money(checkoutQuote.subtotal)}</p>`:''}
      ${checkoutQuote.shipments?.length>1&&shipmentQuotes?'<ul class="items">'+shipmentQuotes+'</ul>':''}
-    <p><b>${(hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
-    <p>${(hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
+    <p><b>${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
+    <p>${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
     ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I have read and accept the terms of purchase and acknowledge the privacy notice.','قرأت شروط الشراء ووافقت عليها واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
-    <button class="btn primary">${(hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
+    <button class="btn primary">${(deliveryDemo||hostedPilot||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
     bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:'<div class="panel"><h2>'+t('Order summary','ملخص الطلب')+'</h2><p><b>'+t('Items','المنتجات')+' · '+money(total)+'</b></p></div>'+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
@@ -1684,7 +1692,7 @@ const clipUrl=video=>'/api/clips/'+encodeURIComponent(video.token);
 function videoFields(item) {
   const video=readFacts(item).video;
   return `<fieldset class="listing-options clip-field"><legend>${t('Product video · Optional','فيديو المنتج · اختياري')}</legend>
-    <p>${t('One clip up to 30 seconds. Portrait or landscape. The first photo stays on product cards.','مقطع واحد حتى ٣٠ ثانية، عمودي أو أفقي. تبقى الصورة الأولى غلاف المنتج في السوق.')}</p>
+    <p>${t('One clip up to 30 seconds and 2.25 MB after compression. Portrait or landscape. The first photo stays on product cards.','مقطع واحد حتى ٣٠ ثانية و٢٫٢٥ ميغابايت بعد الضغط، عمودي أو أفقي. تبقى الصورة الأولى غلاف المنتج في السوق.')}</p>
     <label class="field">${t('Choose video','اختر فيديو')}<input type="file" accept="video/mp4,video/quicktime,video/webm" data-clip-file></label>
     <small role="status" data-clip-status></small>
     <div data-clip-tools ${video?'':'hidden'}>
