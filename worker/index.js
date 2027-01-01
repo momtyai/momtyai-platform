@@ -844,6 +844,63 @@ const randomToken = () => toBase64(crypto.getRandomValues(new Uint8Array(32)));
 const toBase64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const digest = async value => toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))));
 const isToken = value => typeof value === 'string' && /^[\w-]{43}$/.test(value);
+// The bearer namespace is deliberately disjoint from existing browser-cookie
+// sessions. A token cannot be replayed using the other transport.
+const mobileSessionHash=token=>digest('momty-mobile-v1:'+token);
+const mobileToken=request=>{
+  const match=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'');
+  return match?.[1]||null;
+};
+function mobileMutation(request) {
+  // Native bearer requests do not rely on browser cookies or Origin.
+  // Browser-origin mutations remain on the existing CSRF-protected web API.
+  if(request.headers.has('origin')||request.headers.has('cookie'))fail(403,'forbidden');
+}
+const mobilePageSize=(params,defaultSize=24)=>{
+  if(!params.has('limit'))return defaultSize;
+  if(!/^[1-9][0-9]?$/.test(params.get('limit')))fail(400,'invalid_fields');
+  return integer(Number(params.get('limit')),1,50);
+};
+function validCursorDate(value){
+  if(typeof value!=='string')return false;
+  const m=/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?$/.exec(value);
+  if(!m)return false;
+  const [y,month,day,h,min,sec]=m.slice(1,7).map(Number);
+  const leap=y%4===0&&(y%100!==0||y%400===0);
+  const days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+  return y>=1&&month>=1&&month<=12&&day>=1&&day<=days[month-1]&&h<24&&min<60&&sec<60&&
+    (!m[7]||(Number(m[8])<=15&&Number(m[9]||0)<60))&&Number.isFinite(Date.parse(value));
+}
+async function mobileCursor(params,scope) {
+  const binding=await digest(JSON.stringify(scope)),raw=params.get('cursor');
+  if(raw===null)return {binding,after:null};
+  try {
+    if(raw.length>1200||!/^[A-Za-z0-9_-]+$/.test(raw))throw Error();
+    const decoded=JSON.parse(atob(raw.replaceAll('-','+').replaceAll('_','/')));
+    if(!Array.isArray(decoded)||decoded.length!==3||decoded[0]!==binding||
+      !validCursorDate(decoded[1])||typeof decoded[2]!=='string'||!decoded[2].length||decoded[2].length>280||!/^[\x20-\x7e]+$/.test(decoded[2]))throw Error();
+    return {binding,after:{time:decoded[1],id:decoded[2]}};
+  } catch {fail(400,'invalid_cursor');}
+}
+function mobilePage(data,limit,binding){
+  const items=data.slice(0,limit),last=items.at(-1);
+  const next_cursor=data.length>limit?toBase64(new TextEncoder().encode(JSON.stringify([binding,last.page_time,last.id]))):null;
+  return {items:items.map(({page_time,...item})=>item),next_cursor};
+}
+// Release only explicitly supported routes; not an alias for arbitrary
+// back-office writes. Public catalog reads, private account/notification reads,
+// and scoped notification read mutations are available in this increment.
+function mobileRoute(path,method){
+  const route=path.slice('/api/v1'.length);
+  const reads=['/config','/categories','/products','/stores','/support','/policies','/me','/favorites','/favorite-ids','/orders','/notifications','/seller/dashboard','/admin/readiness','/auth/options'];
+  const readPattern=/^\/(?:products\/[a-f0-9-]+(?:\/(?:recommendations|reviews|delivery-estimate))?|stores\/[a-f0-9]{32})$/i;
+  const valid=method==='GET'&&(reads.includes(route)||readPattern.test(route))||
+    method==='POST'&&['/auth/password/login','/auth/logout','/auth/logout-all'].includes(route)||
+    method==='PATCH'&&route==='/notifications';
+  if(!valid)fail(404,'not_found');
+  return '/api'+route;
+}
+
 const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const fromCookie = (request,name) => (request.headers.get('cookie') || '').split(';')
   .map(part => part.trim()).find(part => part.startsWith(name+'='))?.slice(name.length+1);
@@ -899,15 +956,18 @@ function authRedirect(location, cookies = []) {
   return new Response(null,{status:303,headers});
 }
 
-async function accountIdentity(request,env) {
-  const token = fromCookie(request,authCookie);
+async function accountIdentity(request,env,mobile=false) {
+  const token = mobile?mobileToken(request):fromCookie(request,authCookie);
   if (!isToken(token)) return null;
   const account = await statement(env.DB,`SELECT a.id,a.email FROM momty_sessions s JOIN momty_accounts a
-    ON a.id=s.account_id WHERE s.token=? AND s.expires>?`,await digest(token),now()).first();
-  return account ? {...account,native:true,admin:account.email === env.MOMTY_ADMIN_EMAIL?.trim().toLowerCase()} : null;
+    ON a.id=s.account_id WHERE s.token=? AND s.expires>?`,await (mobile?mobileSessionHash(token):digest(token)),now()).first();
+  // Additional staff accounts require a server-configured, verified Momty
+  // account ID. Keep the original administrator email; never trust user metadata.
+  const extraStaff=String(env.MOMTY_ADDITIONAL_ADMIN_IDS||'').split(',').map(id=>id.trim()).filter(id=>uuid.test(id));
+  return account ? {...account,native:true,admin:account.email === env.MOMTY_ADMIN_EMAIL?.trim().toLowerCase()||extraStaff.includes(account.id)} : null;
 }
 
-async function startSession(db,email,subject) {
+async function startSession(db,email,subject,mobile=false) {
   let account = await statement(db,'SELECT id,email,google_sub FROM momty_accounts WHERE email=?',email).first();
   if (!account) {
     const legacy = await rows(db,`SELECT id FROM sellers WHERE id<>'${houseId}' AND lower(email)=? UNION SELECT buyer_id AS id FROM orders WHERE lower(buyer_email)=? LIMIT 2`,email,email);
@@ -932,9 +992,9 @@ async function startSession(db,email,subject) {
     }
   }
   const token = randomToken();
-  const age = 60*60*24*14;
-  await statement(db,'INSERT INTO momty_sessions(token,account_id,expires) VALUES(?,?,?)',await digest(token),account.id,now()+age).run();
-  return cookie(authCookie,token,age);
+  const age = 60*60*24*(mobile?1:14),expires=now()+age;
+  await statement(db,'INSERT INTO momty_sessions(token,account_id,expires) VALUES(?,?,?)',await (mobile?mobileSessionHash(token):digest(token)),account.id,expires).run();
+  return mobile?{access_token:token,token_type:'Bearer',expires_at:expires}:cookie(authCookie,token,age);
 }
 
 async function rateLimit(db,key,maximum) {
@@ -946,12 +1006,12 @@ async function rateLimit(db,key,maximum) {
   if (result.count > maximum) fail(429,'too_many_attempts');
 }
 
-async function authentication(request,env,path) {
+async function authentication(request,env,path,mobile=false) {
   const db = env.DB;
   const url = new URL(request.url);
   const base = '/api/auth/';
   if (request.method === 'GET' && path === base+'options') {
-    return json({email:emailEnabled(env),password:supabaseEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1',...(emailOtpEnabled(env)?{emailOtp:true}:{})});
+    return json(mobile?{password:supabaseEnabled(env),email:false,google:false,legacy:false,transport:'bearer',session_seconds:86400}:{email:emailEnabled(env),password:supabaseEnabled(env),google:googleEnabled(env),legacy:env.MOMTY_REQUIRE_NATIVE_AUTH !== '1',...(emailOtpEnabled(env)?{emailOtp:true}:{})});
   }
   if (request.method === 'GET' && path === base+'google' && googleEnabled(env)) {
     const state = randomToken(), verifier = randomToken();
@@ -987,7 +1047,8 @@ async function authentication(request,env,path) {
     }
   }
   if (request.method !== 'POST') fail(404,'not_found');
-  if (request.headers.get('origin') !== url.origin) fail(403,'forbidden');
+  if(mobile)mobileMutation(request);
+  else if (request.headers.get('origin') !== url.origin) fail(403,'forbidden');
   if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415,'invalid_fields');
   const raw = await request.text();
   if (raw.length > 4096) fail(413,'invalid_fields');
@@ -995,6 +1056,7 @@ async function authentication(request,env,path) {
   try { data = JSON.parse(raw); } catch { fail(400,'invalid_fields'); }
   if (!data || typeof data !== 'object') fail(400,'invalid_fields');
   if (supabaseEnabled(env) && ['password/signup','password/login','password/recover','password/reset'].some(action=>path===base+action)) {
+    if(mobile)await rateLimit(db,'mobile-password-global',200);
     await requireConfirmedEmailProvider(env);
     if (path===base+'password/reset') {
       if (typeof data.token!=='string'||data.token.length>3000||!/^[-\w.]+$/.test(data.token)) fail(400,'invalid_link');
@@ -1021,6 +1083,7 @@ async function authentication(request,env,path) {
     if (!session.access_token) fail(403,'email_not_confirmed');
     const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
     if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
+    if(mobile)return json(await startSession(db,email,undefined,true));
     const response=json({next:authDestination(data.next)});
     response.headers.append('Set-Cookie',await startSession(db,email));
     return response;
@@ -1080,18 +1143,18 @@ async function authentication(request,env,path) {
     return response;
   }
   if (path === base+'logout-all') {
-    const account=await accountIdentity(request,env);
+    const account=await accountIdentity(request,env,mobile);
     if(!account)fail(401,'sign_in_required');
     await statement(db,'DELETE FROM momty_sessions WHERE account_id=?',account.id).run();
     const response=json({ok:true});
-    response.headers.append('Set-Cookie',cookie(authCookie,'',0));
+    if(!mobile)response.headers.append('Set-Cookie',cookie(authCookie,'',0));
     return response;
   }
   if (path === base+'logout') {
-    const token = fromCookie(request,authCookie);
-    if (isToken(token)) await statement(db,'DELETE FROM momty_sessions WHERE token=?',await digest(token)).run();
-    const response = json({legacy:Boolean(legacyIdentity(request,env))});
-    response.headers.append('Set-Cookie',cookie(authCookie,'',0));
+    const token = mobile?mobileToken(request):fromCookie(request,authCookie);
+    if (isToken(token)) await statement(db,'DELETE FROM momty_sessions WHERE token=?',await (mobile?mobileSessionHash(token):digest(token))).run();
+    const response = json(mobile?{ok:true}:{legacy:Boolean(legacyIdentity(request,env))});
+    if(!mobile)response.headers.append('Set-Cookie',cookie(authCookie,'',0));
     return response;
   }
   fail(503,'auth_unavailable');
@@ -1767,10 +1830,12 @@ async function categoryRequestRoute(db,request,user,data){
 async function api(request, env, path) {
   const db = env.DB;
   const method = request.method;
+  const mobile=path.startsWith('/api/v1/');
+  if(mobile)path=mobileRoute(path,method);
   if (!eventServicesEnabled(env) && /^\/api\/(?:seller\/)?event-services(?:\/|$)/.test(path)) {
     fail(404,'not_found');
   }
-  if(manualCOD(env) && ['/api/me','/api/checkout/quote','/api/orders','/api/admin/readiness'].includes(path)){
+  if(manualCOD(env) && ['/api/me','/api/config','/api/checkout/quote','/api/orders','/api/admin/readiness'].includes(path)){
     const {zones,revision}=await manualRates(db);
     const manualPrices=zones.filter(z=>z.enabled);
     const activeRegions=[...new Set(manualPrices.map(z=>z.governorate))];
@@ -1778,7 +1843,10 @@ async function api(request, env, path) {
   }
   if((path==='/api/event-services'||path.startsWith('/api/event-services/'))&&method==='GET')return eventServiceRoute(db,request,path,null,null,'public');
   if (method==='GET' && path==='/api/categories') return json(await rows(db,'SELECT key,department,name_en,name_ar,sort_order FROM catalog_categories WHERE active=1 ORDER BY department,sort_order,key'));
-  if (path.startsWith('/api/auth/')) return authentication(request, env, path);
+  if (mobile&&path==='/api/config')return json({api_version:1,catalog:{pagination:'cursor',max_page_size:50},
+    auth:{password:supabaseEnabled(env),transport:'bearer',session_seconds:86400},notifications:{inbox:true,poll_seconds:45,push:false},
+    checkout:{paused:checkoutPaused(env),cash_on_delivery:manualCOD(env),write_supported:false},languages:['ar','en']});
+  if (path.startsWith('/api/auth/')) return authentication(request, env, path,mobile);
   if (method==='POST' && path==='/api/basket/progress')return previewBasket(db,request);
   if (method === 'GET' && path === '/api/health') {
     await statement(db, 'SELECT 1 AS ok').first();
@@ -1790,7 +1858,7 @@ async function api(request, env, path) {
   if (reviewProduct && method === 'GET') {
     const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)}`,reviewProduct).first();
     if (!product) fail(404,'not_found');
-    const user = await accountIdentity(request,env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request,env));
+    const user = await accountIdentity(request,env,mobile) ?? (mobile||env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request,env));
     const page = integer(Number(new URL(request.url).searchParams.get('page') || 1),1,1000);
     const [reviews,own] = await Promise.all([
       rows(db,`SELECT rating,comment,updated_at FROM product_reviews WHERE product_id=?
@@ -1813,7 +1881,7 @@ async function api(request, env, path) {
   const productId = path.match(/^\/api\/products\/([a-f0-9-]+)$/i)?.[1];
   if (method === 'GET' && (path === '/api/products' || path.startsWith('/api/products/'))) {
     if (path !== '/api/products' && !productId) fail(404, 'not_found');
-    const projection = `SELECT ${productId ? publicColumns : catalogColumns(request)} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
+    const projection = `SELECT ${productId ? publicColumns : mobile?cardColumns:catalogColumns(request)}${mobile&&!productId?',CAST(p.created_at AS TEXT) AS page_time':''} FROM products p JOIN sellers s ON s.id=p.seller_id WHERE ${visible(db)}`;
     if (!productId) {
       const search = new URL(request.url).searchParams;
       const category = search.get('category');
@@ -1822,7 +1890,7 @@ async function api(request, env, path) {
       const conditions = terms.map(() => `${searchable} LIKE ? ESCAPE '!'`);
       const args = terms.map(term=>'%'+term.replace(/[!%_]/g,char=>'!'+char)+'%');
       const department=search.get('department');
-      if (department&&!categoryDepartments.includes(department)) return json([]);
+      if (department&&!categoryDepartments.includes(department)) return mobile?json({items:[],next_cursor:null}):json([]);
       if (category) { conditions.push('p.category=?'); args.push(category); }
       if(department){conditions.push('EXISTS (SELECT 1 FROM catalog_categories c WHERE c.key=p.category AND c.department=?)');args.push(department);}
       if (age!==null) {
@@ -1834,6 +1902,14 @@ async function api(request, env, path) {
       }
       if (max!==null) { conditions.push(`p.currency='SYP' AND ${offerPrice}<=?`); args.push(max*100); }
       if (onlyStock) conditions.push(`${publicStock}>0`);
+      if(mobile){
+        const limit=mobilePageSize(search);
+        const {binding,after}=await mobileCursor(search,['catalog',keyword,age,max,onlyStock,category,department]);
+        if(after){conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id > ?))');args.push(after.time,after.time,after.id);}
+        const where=conditions.length?' AND '+conditions.join(' AND '):'';
+        const data=await rows(db,projection+where+' ORDER BY p.created_at DESC,p.id LIMIT ?',...args,limit+1);
+        return json(mobilePage(data,limit,binding));
+      }
       const where = conditions.length ? ' AND ' + conditions.join(' AND ') : '';
       // Only card feeds have smaller limits. Apply visibility and all filters first.
       const feed=search.get('view')==='cards' ? search.get('feed') : null;
@@ -1867,7 +1943,8 @@ async function api(request, env, path) {
   }
   if (method==='GET' && path==='/api/support') return json(supportContact(env));
   if (method==='GET' && path==='/api/policies') return json({policies:buyerPolicies(env)});
-  let user = await accountIdentity(request, env) ?? (env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
+  let user = await accountIdentity(request, env,mobile) ?? (mobile||env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request, env));
+  if(mobile&&request.headers.has('authorization')&&!user)fail(401,'sign_in_required');
   if (method === 'GET' && path === '/api/me' && !user) return json(manualCOD(env)?{signedIn:false,manualCOD:true,activeRegions:env.activeRegions,manualPrices:env.manualPrices,checkoutPaused:checkoutPaused(env),cashOnDelivery:true}:checkoutPaused(env) ? {signedIn:false,checkoutPaused:true} : {signedIn:false});
   if (!user) fail(401, 'sign_in_required');
   if(user.id===houseId)fail(403,'forbidden');
@@ -1884,7 +1961,8 @@ async function api(request, env, path) {
   }
   let data;
   if (method === 'POST' || method === 'PATCH') {
-    if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
+    if(mobile)mobileMutation(request);
+    else if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
     if (body.length > (path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 4180000 : path.startsWith('/api/seller/event-services') ? 1130000 : 235000)) fail(413, 'invalid_fields');
@@ -1927,7 +2005,7 @@ async function api(request, env, path) {
 
   if (path === '/api/notifications') {
     const query = new URL(request.url).searchParams;
-    const workspace = query.get('workspace');
+    const workspace = query.get('workspace')||(mobile?'buyer':null);
     if (workspace !== null && !['buyer','seller','admin'].includes(workspace)) fail(400,'invalid_fields');
     if (workspace==='admin' && !user.admin) fail(403,'forbidden');
     const workspaceFilter = workspace ? " AND n.kind LIKE ? ESCAPE '!'" : '';
@@ -1938,6 +2016,16 @@ async function api(request, env, path) {
       const join = 'FROM notifications n LEFT JOIN notification_reads r ON r.notification_id=n.id AND r.account_id=?';
       const count = await statement(db,`SELECT COUNT(*) AS unread ${join} WHERE ${scope} AND r.notification_id IS NULL`,...params).first();
       if (query.get('count')==='1') return json(count);
+      if(mobile){
+        const limit=mobilePageSize(query,30);
+        const {binding,after}=await mobileCursor(query,['notifications',user.id,workspace]);
+        const feed=await rows(db,`SELECT n.id,n.kind,n.target_id,CAST(n.created_at AS TEXT) AS created_at,CAST(n.created_at AS TEXT) AS page_time,
+          r.notification_id IS NOT NULL AS is_read,s.name AS signed_shop,s.id AS signed_seller
+          ${join} LEFT JOIN seller_agreements a ON n.kind='admin_agreement_signed' AND a.id=n.target_id
+          LEFT JOIN sellers s ON s.id=a.seller_id WHERE ${scope}${after?' AND (n.created_at < ? OR (n.created_at = ? AND n.id < ?))':''}
+          ORDER BY n.created_at DESC,n.id DESC LIMIT ?`,...params,...(after?[after.time,after.time,after.id]:[]),limit+1);
+        return json({...count,...mobilePage(feed,limit,binding)});
+      }
       const page = integer(Number(query.get('page')||1),1,1000);
       const feed = await rows(db,`SELECT n.id,n.kind,n.target_id,n.created_at,r.notification_id IS NOT NULL AS is_read,
         s.name AS signed_shop,s.id AS signed_seller
