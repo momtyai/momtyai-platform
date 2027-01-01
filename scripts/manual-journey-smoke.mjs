@@ -165,6 +165,14 @@ try{
     await go('buyer','/product/'+pick.detail.id+'?lang=en');
     const add=buyer.locator('[data-form="bag-add"]');
     await add.waitFor();
+    for(const width of [1280,360]){
+      await buyer.setViewportSize({width,height:844});
+      const info=await buyer.locator('.product-info').boundingBox();
+      const above=await buyer.locator(width===360?'.detail-copy':'.detail-visual').boundingBox();
+      assert.ok(info.y>=above.y+above.height-1 && Math.abs(info.x-above.x)<2);
+      await fit(buyer);
+    }
+    assert.equal(await buyer.locator('.product-help details:not([open])').count(),3);
     await add.locator('[name=variant]').selectOption(pick.variant.id);
     await add.locator('[name=quantity]').fill(String(pick.qty));
     if(pick.role==='seller-a'){
@@ -196,13 +204,23 @@ try{
   const orderForm=buyer.locator('[data-form=checkout]');
   await orderForm.waitFor();
   assert.equal(quote.policies.version,'qa-1');
-  await orderForm.locator('[name=acceptedPolicies]').check();
+  const confirm=orderForm.locator('[data-confirm-order]');
+  const consent=orderForm.locator('[name=acceptedPolicies]');
+  assert.ok(await confirm.isDisabled());
+  await consent.check();
+  assert.ok(await confirm.isEnabled());
+  await consent.uncheck();
+  assert.ok(await confirm.isDisabled());
+  await consent.check();
   await submit(buyer,orderForm,'POST','orders');
   await buyer.waitForURL(url=>url.pathname==='/orders',{waitUntil:'domcontentloaded'});
   const rows=await api('buyer','orders');
   assert.equal(rows.length,2);
   const order=rows[0].order_id;
   assert.ok(rows.every(row=>row.order_id===order));
+  await buyer.locator('.order-receipt').waitFor();
+  assert.equal(await buyer.locator('.order-receipt .primary').getAttribute('href'),'#notice-order-'+order);
+  await buyer.locator('#notice-order-'+order).waitFor();
   assert.deepEqual(await api('buyer-two','orders?ref='+order),[]);
   for(const pick of picks){
     const item=await api('buyer','products/'+pick.detail.id);

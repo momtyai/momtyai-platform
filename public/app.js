@@ -955,9 +955,9 @@ function details(product) {
         : `<p class="notice" data-no-single>${t('Out of stock','نفدت الكمية')}</p>`}
     ${product.demo?'':`<p class="stock-line" role="status">${product.stock>0?t('Available stock','الكمية المتوفرة')+': '+(selected?.stock ?? product.stock):t('Currently unavailable','غير متوفر حالياً')}</p>`}
     ${product.demo?'':`<div class="actions favorite-action">${favoriteButton(product)}</div>`}
-    ${product.demo||me.checkoutPaused||me.manualCOD?'':`<p class="notice">${me.cashOnDelivery ? t('Damascus and Rif Dimashq. Each shop has a separate delivery fee.','دمشق وريف دمشق. لكل متجر أجرة توصيل مستقلة.') : t('Delivery in Syria is confirmed during checkout. After delivery, request a return from your orders.','يُؤكّد التوصيل داخل سوريا عند الطلب. بعد التسليم يمكنك طلب الإرجاع من سجل الطلبات.')}</p>`}
-    ${product.demo?'':'<details><summary>'+t('Who pays for returns?','مين بيتحمّل أجرة الإرجاع؟')+'</summary><p>'+returnPolicy()+'</p></details>'}
-    ${product.demo?'':helpLink()}
+    ${product.demo||me.checkoutPaused||me.manualCOD ? '' : `<div class="trust">${t('Request this item through Momty. The seller confirms fulfilment.','اطلب المنتج عبر مومتي، ويؤكّد البائع إمكانية تجهيز الطلب.')}</div>`}
+    </div>
+    <div class="product-info">
     <section class="product-description" aria-labelledby="description-heading">
       <h2 id="description-heading">${t('Description','الوصف')}</h2>
       <p class="description">${localized(product,'description')}</p>
@@ -966,7 +966,16 @@ function details(product) {
         [t('Age in months','العمر بالأشهر'),facts.age_months]].filter(([,value])=>value!==undefined&&value!==null&&value!=='')
           .map(([label,value])=>'<li>'+label+' · '+html(value)+'</li>').join('')}</ul>`}
     </section>
-    ${product.demo||me.checkoutPaused||me.manualCOD ? '' : `<div class="trust">${t('Request this item through Momty. The seller confirms fulfilment.','اطلب المنتج عبر مومتي، ويؤكّد البائع إمكانية تجهيز الطلب.')}</div>`}
+    ${product.demo?'':`<div class="product-help">
+      <details><summary>${t('Delivery and payment','التوصيل والدفع')}</summary>
+        <p>${me.checkoutPaused?errorText('checkout_paused'):me.manualCOD||me.cashOnDelivery?t('Each shop ships separately. Check the delivery fee and total before confirming, then pay in cash on delivery.','لكل متجر شحنة وأجرة توصيل مستقلة. راجع الأجرة والإجمالي قبل التأكيد وادفع نقداً عند الاستلام.'):t('The seller will confirm delivery and payment.','يؤكّد البائع تفاصيل التوصيل والدفع.')}</p></details>
+      <details><summary>${t('Cancellation and returns','الإلغاء والإرجاع')}</summary>
+        <p>${t('Check My orders for cancellation options. After delivery, select the item there to request a return.','راجع خيارات الإلغاء في طلباتي. بعد التسليم، اختر المنتج من هناك لطلب إرجاعه.')}</p>
+        <p>${returnPolicy()}</p>${button(t('My orders','طلباتي'),withLang('/orders'))}</details>
+      <details><summary>${t('Customer support','دعم العملاء')}</summary>
+        <p>${t('For help with an order, include your order number.','للمساعدة بخصوص طلب، أرفق رقم الطلب.')}</p>
+        <a class="link" href="${withLang('/help')}">${t('Contact Momty','تواصل مع مومتي')}</a></details>
+    </div>`}
     </div></article>`;
 }
 
@@ -1455,7 +1464,7 @@ async function helpPage() {
   if(contact.whatsapp) links.push('<a class="link" href="https://wa.me/'+html(contact.whatsapp.slice(1))+'">'+t('WhatsApp','واتساب')+'</a>');
   return workspace(t('Shopping help','دليل التسوّق'),me.checkoutPaused?errorText('checkout_paused'):t('Keep your order number handy.','احتفظ برقم طلبك.'),
     panel(t('Delivery and payment','التوصيل والدفع'),me.checkoutPaused?t('Planned coverage is Damascus and Rif Dimashq. Fees will be shown before you confirm an order.','نخطّط للتوصيل في دمشق وريف دمشق. ستظهر الأجرة قبل تأكيد الطلب.'):me.manualCOD?manualDeliverySummary()+t('Pay on delivery.','الدفع عند الاستلام.'):t('Our initial delivery area is Damascus and Rif Dimashq. Each shop ships separately. Check delivery fees and the total before confirming. Pay on delivery.','نطاق التوصيل الأولي هو دمشق وريف دمشق. لكل متجر شحنة وأجرة توصيل مستقلة. راجع الأجور والمجموع قبل التأكيد. الدفع عند الاستلام.'))+
-    panel(t('Orders and returns','الطلبات والإرجاع'),'<p>'+t('Open My orders to check each shipment. After delivery, select the item and request a return.','افتح طلباتي لمتابعة كل شحنة. بعد التسليم اختر المنتج واطلب إرجاعه.')+'</p><p>'+returnPolicy()+'</p>'+button(t('My orders','طلباتي'),withLang('/orders')))+
+    panel(t('Orders and returns','الطلبات والإرجاع'),'<p>'+t('Before the seller accepts, cancel a pending shipment in My orders. After acceptance, use the support option when available.','قبل قبول البائع، يمكنك إلغاء الشحنة المعلّقة من طلباتي. بعد القبول، اطلب الإلغاء عبر الدعم إذا كان الخيار متاحاً.')+'</p><p>'+t('Open My orders to check each shipment. After delivery, select the item and request a return.','افتح طلباتي لمتابعة كل شحنة. بعد التسليم اختر المنتج واطلب إرجاعه.')+'</p><p>'+returnPolicy()+'</p>'+button(t('My orders','طلباتي'),withLang('/orders')))+
     (policies?panel(t('Policies','السياسات'),`<div class="actions"><a class="link" href="${html(policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a><a class="link" href="${html(policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a></div>`):'')+
     panel(t('Contact Momty','تواصل مع مومتي'),failed?button(t('Retry loading contacts','أعد تحميل بيانات التواصل'),withLang('/help')):'<p>'+t('Include your order number. Never send passwords or verification codes.','أرسل رقم الطلب. لا ترسل كلمة المرور أو رمز التحقق.')+'</p>'+(links.length?'<div class="actions">'+links.join(' ')+'</div>':'<p class="notice">'+t('A direct support contact is not available yet.','قناة التواصل المباشر غير متاحة حالياً.')+'</p>')));
 }
@@ -1698,8 +1707,8 @@ function bagPage() {
     <dl class="cost-lines"><div><dt>${t('Tax','الضريبة')}</dt><dd data-tax></dd></div></dl>
     <p><b>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Test total','الإجمالي التجريبي'):cashOnDelivery?t('Total due at delivery','الإجمالي عند الاستلام'):t('Product total','إجمالي المنتجات')} · ${money(checkoutQuote.total)}</b></p>
     <p>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Simulation. No money will be charged.','محاكاة. لن يُخصم أي مبلغ.'):cashOnDelivery?t('Pay in cash when your order arrives.','ادفع نقدًا عند استلام طلبك.'):t('The seller will contact you to confirm delivery and payment.','يتواصل البائع معك لتأكيد التوصيل والدفع.')}</p>
-    ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I have read and accept the terms of purchase and acknowledge the privacy notice.','قرأت شروط الشراء ووافقت عليها واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
-    <button class="btn primary">${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order','أكّد الطلب'):t('Send order request','أرسل طلب الشراء')}</button>
+    ${checkoutQuote.policies?`<div class="policy-review"><p><a class="link" href="${withLang('/help')}" target="_blank" rel="noopener noreferrer">${t('Delivery, cancellation and returns','التوصيل والإلغاء والإرجاع')}</a> · <a class="link" href="${html(checkoutQuote.policies.terms)}" target="_blank" rel="noopener noreferrer">${t('Terms of purchase','شروط الشراء')}</a> · <a class="link" href="${html(checkoutQuote.policies.privacy)}" target="_blank" rel="noopener noreferrer">${t('Privacy notice','إشعار الخصوصية')}</a> · <bdi>${html(checkoutQuote.policies.version)}</bdi></p><label class="check"><input type="checkbox" name="acceptedPolicies" required> ${t('I agree to the purchase, delivery, cancellation and return terms and acknowledge the privacy notice.','أوافق على شروط الشراء والتوصيل والإلغاء والإرجاع، واطّلعت على إشعار الخصوصية.')}</label></div>`:''}
+    <button class="btn primary" data-confirm-order ${checkoutQuote.policies?'disabled':''}>${(deliveryDemo||hostedPilot||me.testMode||checkoutQuote.mode==='test')?t('Confirm test order','أكّد الطلب التجريبي'):cashOnDelivery?t('Confirm order and pay on delivery','تأكيد الطلب والدفع عند الاستلام'):t('Send order request','أرسل طلب الشراء')}</button>
   </form>`:'';
   return workspace(t('Your bag','سلتك'),t('Review items and delivery in Syria.','راجع المنتجات والتوصيل في سوريا.'),
     bag.length?'<div class="bag-layout"><div class="panel bag-items">'+helpLink()+'<div data-basket-progress aria-live="polite"></div>'+lines+'</div><aside class="bag-summary">'+(confirmation?'<div hidden data-address-form>'+checkout+'</div>'+confirmation:bagSummary(total,remembered)+checkout)+'</aside></div>':'<div class="panel">'+button(t('Browse products','تصفّح المنتجات'),'/shop',true)+'</div>');
@@ -1920,6 +1929,11 @@ function previewClip(field,blob) {
   player.load();
   field.querySelector('[data-clip-tools]').hidden=!blob;
 }
+main.addEventListener('change',event=>{
+  if(event.target.matches('[data-form="checkout"] [name="acceptedPolicies"]')){
+    event.target.form.querySelector('[data-confirm-order]').disabled=!event.target.checked;
+  }
+});
 main.addEventListener('change',async event=>{
   const input=event.target;
   if(!input.matches('[data-clip-file]')||!input.files.length)return;
@@ -3111,7 +3125,12 @@ async function myOrders() {
     }).join('');
     return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),orderDocument(id,items)+content)}</section>`;
   }).join('');
-  return workspace(title,copy,history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
+  const placed=groups.has(ref)&&pageUrl.searchParams.get('placed')==='1';
+  const receipt=placed?`<section class="panel order-receipt" role="status">
+    <h2>${me.testMode||deliveryDemo||hostedPilot?t('Test order received','تم استلام الطلب التجريبي'):t('Order received','تم استلام طلبك بنجاح')} <bdi>#${html(ref.slice(0,8))}</bdi></h2>
+    <div class="actions"><a class="btn primary" href="#notice-order-${html(ref)}">${t('Track order','تتبّع الطلب')}</a>
+    <a class="link" href="${withLang('/orders')}">${t('All orders','كل الطلبات')}</a></div></section>`:'';
+  return workspace(title,copy,receipt+history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
 }
 
 const notificationMessages = {
@@ -3867,10 +3886,11 @@ main.addEventListener('submit', event => {
         if (!checkoutQuote || me.checkoutPaused) return;
         requestId ||= crypto.randomUUID();
         storeCart('request-id',requestId);
-        await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId,...(checkoutQuote.policies?{acceptedPolicies:fields.acceptedPolicies==='on',policyRevision:checkoutQuote.policies.revision}:{})});
+        if(checkoutQuote.policies && fields.acceptedPolicies!=='on')return;
+        const receipt=await api('orders','POST',{id:requestId,items:bagPayload(),address:checkoutAddress,delivery:checkoutQuote.delivery,mode:checkoutQuote.mode,fees:checkoutQuote.fees,quoteId:checkoutQuote.quoteId,...(checkoutQuote.policies?{acceptedPolicies:fields.acceptedPolicies==='on',policyRevision:checkoutQuote.policies.revision}:{})});
         bag=[];
         saveBag();
-        location.assign(tourPath(withLang('/orders')));
+        location.assign(tourPath(withLang('/orders')+'&ref='+encodeURIComponent(receipt.id)+'&placed=1'));
         return;
       }
       case 'buyer-return':
