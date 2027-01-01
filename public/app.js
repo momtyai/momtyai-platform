@@ -828,7 +828,25 @@ function productDeliveryPanel(product) {
     <small data-product-delivery-status aria-live="polite">${saved&&!productEstimateArea?t('Your address is saved; delivery pricing for this district requires confirmation.','عنوانك محفوظ؛ سعر التوصيل لهذه المنطقة يحتاج إلى تأكيد.'):t('One fee per shop shipment. Exact price before order confirmation.','رسوم واحدة لكل شحنة من المتجر. يظهر السعر النهائي قبل تأكيد الطلب.')}</small>
   </section>`;
 }
+let productDeliveryFee=null;
+function updateProductTotal(fee=productDeliveryFee){
+  const price=main.querySelector('#product-price');
+  if(!price||!currentProduct||currentProduct.demo||currentProduct.currency!=='SYP')return;
+  productDeliveryFee=fee;
+  const selected=currentProduct.variants?.find(v=>v.id===selectedProductVariantId)||currentProduct;
+  const qty=Number(main.querySelector('#qty')?.value??1);
+  const valid=Number.isSafeInteger(qty)&&qty>0&&qty<=Math.min(selected.stock,20);
+  const subtotal=selected.price*(valid?qty:1);
+  const quoted=valid&&Number.isSafeInteger(fee)&&fee>=0;
+  price.textContent=quoted?t('Total including delivery','الإجمالي مع التوصيل')+' · '+money(subtotal+fee):money(subtotal);
+  const breakdown=main.querySelector('[data-product-breakdown]');
+  if(breakdown){
+    breakdown.hidden=!quoted;
+    breakdown.textContent=quoted?t('Items','المنتجات')+' ('+qty+') '+money(subtotal)+' + '+t('Delivery','التوصيل')+' '+money(fee):'';
+  }
+}
 function resetProductEstimate() {
+  updateProductTotal(null);
   productEstimateGeneration++;
   const price=main.querySelector('[data-product-delivery-price]'),status=main.querySelector('[data-product-delivery-status]');
   if(price)price.textContent=productEstimateArea?t('Estimate pending','بانتظار التقدير'):savedProfileAddress?t('Price unavailable','السعر غير متاح'):t('Choose your area','اختر منطقتك');
@@ -856,6 +874,7 @@ async function refreshProductEstimate(form) {
     if(!stillCurrent())return;
     if(Number.isSafeInteger(estimate.delivery)) {
       price.textContent=money(estimate.delivery);
+      updateProductTotal(estimate.delivery);
       status.textContent=t('Estimated per shop shipment; confirm at checkout.','تقديري لكل شحنة من المتجر؛ يؤكَّد عند الطلب.');
     } else {
       price.textContent=t('Price unavailable','السعر غير متاح');
@@ -892,7 +911,7 @@ async function applyProductVariant(id) {
     quantity.max=Math.min(variant.stock,20);
     quantity.value=Math.min(Number(quantity.value)||1,Number(quantity.max));
   }
-  $('#product-price').textContent=money(variant.price,currentProduct.currency);
+  updateProductTotal();
   $('.stock-line').textContent=t('Available stock','الكمية المتوفرة')+': '+variant.stock;
   for(const button of main.querySelectorAll('[data-smart-variant]'))
     button.setAttribute('aria-pressed',String(button.dataset.smartVariant===id));
@@ -922,7 +941,8 @@ function details(product) {
     ${product.demo ? `<span class="status product-status">${sampleLabel()}</span>` : ''}
     <h1>${localized(product)}</h1>
     <p class="product-seller">${t('Sold by','البائع')} <b>${seller}</b></p>
-    ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
+    ${product.original_price?'<span class="status">'+t("Special offer","عرض خاص")+'</span>':""}<p class="price" id="product-price" aria-live="polite">${product.demo ? t('Example price','سعر تجريبي') + ' · ' : ''}${money(selected?.price ?? product.price, product.currency)}</p>
+    <div data-product-breakdown hidden></div>
     ${productVariantChoices(product,selected)}
     ${productDeliveryPanel(product)}
     ${product.demo ? `<p class="notice">${t('This is a sample product for browsing.','هذا منتج تجريبي للعرض فقط.')}</p>${checkoutTourLink()}`
@@ -3105,6 +3125,10 @@ async function render() {
   const districtSelect=main.querySelector('[data-form="estimate-delivery"] select[name="area"]');
   if(districtSelect) districtSelect.value=estimateArea;
   const productDistrictSelect=main.querySelector('[data-form="product-delivery-estimate"] select[name="area"]');
+  if(route.startsWith('/product/')&&currentProduct){
+    const zone=me.manualCOD&&savedProfileAddress&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
+    updateProductTotal(zone?zone.price*100:null);
+  }
   if(productDistrictSelect) {
     if(!savedProfileAddress&&!productEstimateArea)productEstimateArea=lastChoice('area');
     productDistrictSelect.value=productEstimateArea;
@@ -3294,7 +3318,8 @@ main.addEventListener('change',async event=>{
   const form = event.target.closest('[data-form="bag-add"]');
   if (!form) return;
   if(event.target.name==='quantity') {
-    if(productEstimateArea)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
+    updateProductTotal();
+    if(productEstimateArea&&productDeliveryFee===null)await refreshProductEstimate(main.querySelector('[data-form="product-delivery-estimate"]'));
     return;
   }
   if(event.target.name !== 'variant')return;
@@ -3304,7 +3329,10 @@ main.addEventListener('change',async event=>{
 main.addEventListener('input',event=>{
   if(event.target.closest('[data-form="product-delivery-estimate"]')) {
     productEstimateArea=event.target.value;resetProductEstimate();
-  } else if(event.target.closest('[data-form="bag-add"]'))resetProductEstimate();
+  } else if(event.target.closest('[data-form="bag-add"]')){
+    if(event.target.name==='quantity'||!main.querySelector('[data-product-delivery-price]'))updateProductTotal();
+    else resetProductEstimate();
+  }
   if (event.target.closest('[data-form="estimate-delivery"]')) {
     estimateArea=event.target.value;
     deliveryEstimate=null;

@@ -65,6 +65,17 @@ try {
   assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
   await page.locator('.product-delivery-form select').selectOption({label:'مالكي'});
   await page.waitForFunction(()=>document.querySelector('[data-product-delivery-price]').textContent.includes('٥')||document.querySelector('[data-product-delivery-price]').textContent.includes('5'),null,{timeout:5000});
+  const total=async amount=>page.waitForFunction(value=>{
+    const label=document.querySelector('#product-price').textContent;
+    return label.includes('الإجمالي مع التوصيل')&&label.includes(new Intl.NumberFormat('ar',{style:'currency',currency:'SYP'}).format(value));
+  },amount,{timeout:5000});
+  await total(70000);
+  await page.locator('#qty').fill('2');
+  await total(135000);
+  await page.locator('.product-delivery-form select').selectOption({label:'جرمانا'});
+  await total(137000);
+  await page.locator('.product-delivery-form select').selectOption('');
+  assert.equal(await page.locator('[data-product-breakdown]').isVisible(),false);
   await page.goto(origin+'/?lang=ar');
   await page.locator('[data-smart-recommendations] .card').first().waitFor({timeout:6000});
   assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
