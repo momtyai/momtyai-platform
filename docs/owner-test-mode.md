@@ -20,7 +20,7 @@ their normal production roles. No URL parameter or client-supplied role activate
   pickup, out for delivery, and delivered. Collection and finance are fictional.
 - Sample Damascus rate: 5,000 SYP, eligible Rif districts: 7,000 SYP per shop.
   These are arbitrary QA prices, **not** a Joud quote.
-- The nine fixture listings cover the seven storefront departments. The fixture shop, agreement and listings are synthetic, not a real contract,
+- The sixteen fixture listings cover the seven storefront departments. The fixture shop, agreement and listings are synthetic, not a real contract,
   product catalog or signature. There are no initial orders.
 - Test mode does not change the owner-approved live-checkout gate. No network
   carrier booking/payment is performed: the same in-process simulator used by

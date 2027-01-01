@@ -654,7 +654,7 @@ async function loadCatalog() {
     if (value!==null) search.set(key,value);
   }
   if (!tour && !deliveryDemo) search.set('view','cards');
-  if (route==='/' && !tour && !deliveryDemo) search.set('feed','home');
+  if (route==='/' && !tour && !deliveryDemo) search.set('feed','discover');
   catalog = await api('products'+(search.size?'?'+search:''));
 }
 
@@ -682,6 +682,17 @@ function homeCategories() {
   return groups.length ? '<div class="home-category-grid">'+groups.map(group=>'<a class="home-category-card" href="'+html(catalogLink(group.key))+'"><div class="home-category-image"><img loading="lazy" src="'+html(group.image)+'" alt=""></div><div class="home-category-copy"><h3>'+html(t(group.en,group.ar))+'</h3><span class="link">'+t('Browse','تصفّحي')+' ←</span></div></a>').join('')+'</div>' : '';
 }
 
+function discoveryKey(field){return 'momty-discover:'+cartScope(me)+':'+field;}
+function rememberChoice(field,value){try{sessionStorage.setItem(discoveryKey(field),value);}catch{}}
+function lastChoice(field){try{return sessionStorage.getItem(discoveryKey(field))||'';}catch{return '';}}
+function homePicks(){
+  const first=[],rest=[],seen=new Set();
+  for(const item of catalog){
+    (seen.has(item.category)?rest:first).push(item);seen.add(item.category);
+  }
+  const picks=[...first,...rest].slice(0,16);
+  return '<div data-home-picks>'+cards(picks)+'</div>';
+}
 function home() {
   return `<section class="hero home-hero"><div class="hero-copy"><div class="eyebrow">${t('Welcome to Momty','أهلاً بكِ في مومتي')}</div>
     <h1>${t('Everything your little one needs, in one place.','كل ما يحتاجه صغيركِ في مكان واحد.')}</h1>
@@ -695,7 +706,7 @@ function home() {
   </section>
   <section class="section home-section">
     <div class="heading-row"><div><h2>${t('Daily picks','مختارات لكل يوم')}</h2><p class="muted">${t('Explore the latest listings from our shops.','اكتشفي أحدث المنتجات من متاجرنا')}</p></div><a class="home-view-all" href="${withLang('/shop')}">${t('View all','عرض الكل')}</a></div>
-    <div data-catalog-results>${catalogStatus() || (catalog.length ? cards(catalog.slice(0, 8)) : emptyMarketplace())}</div>
+    <div data-catalog-results>${catalogStatus() || (catalog.length ? homePicks() : emptyMarketplace())}</div>
     ${publicDemos ? sampleCatalog(demoProducts) : ''}</section>` + (eventServicesEnabled&&!tour&&!deliveryDemo
     ? `<section class="home-events"><div><h2>${t('Little celebrations, big memories.','اللحظات الحلوة تستحق احتفالاً')}</h2><p>${t('Explore services for baby showers, gender reveals and more.','تصفّحي خدمات المناسبات واختاري فكرة تناسبكِ.')}</p>${button(t('Explore celebrations','استكشفي المناسبات'),withLang('/services'),true)}</div><img src="/assets/hero.webp" alt="" loading="lazy"></section>`
     : '');
@@ -798,7 +809,7 @@ let zoneConfig;
 function manualDeliverySummary(){return zoneUI.summary(me.manualPrices||[]);}
 
 function productDeliveryPanel(product) {
-  if(me.manualCOD&&!product.demo) {
+  if(me.manualCOD&&!product.demo&&(!me.testMode||savedProfileAddress)) {
     const saved=Boolean(me.signedIn&&savedProfileAddress);
     const zone=saved&&zoneUI.find(me.manualPrices||[],savedProfileAddress.governorate,savedProfileAddress.city);
     return saved?`<section class="product-delivery"><div class="product-delivery-title"><strong>${t('Delivery per shop','التوصيل لكل متجر')}</strong><b>${zone?money(zone.price*100):t('Price unavailable','السعر غير متاح')}</b></div>${savedAddressSummary()}<small>${zone?t('Confirmed at checkout','يؤكّد عند الطلب'):t('Delivery to this district requires confirmation.','التوصيل لهذه المنطقة يحتاج إلى تأكيد.')}</small></section>`:manualDeliverySummary();
@@ -826,6 +837,7 @@ function resetProductEstimate() {
 async function refreshProductEstimate(form) {
   if(!form?.isConnected||!currentProduct)return;
   productEstimateArea=form.elements.area.value;
+  if(!savedProfileAddress)rememberChoice('area',productEstimateArea);
   resetProductEstimate();
   if(!productEstimateArea)return;
   const buy=main.querySelector('[data-form="bag-add"]');
@@ -889,7 +901,7 @@ async function applyProductVariant(id) {
 function details(product) {
   const facts=readFacts(product);
   const options=product.variants || [];
-  const photos=productPhotos(product);
+  const photos=[...new Set(productPhotos(product))];
   const selected=options.find(item=>item.stock>0&&item.id===selectedProductVariantId)||options.find(item=>item.stock>0);
   selectedProductVariantId=selected?.id;
   const featured=selectedProductPhoto(product,selected);
@@ -1501,7 +1513,9 @@ function bagPage() {
     <small>${item.variant_label?optionName(item.variant_label,item.variant_attributes)+' · ':''}${money(item.price*item.quantity)}</small></div></div>
     <form class="actions" data-form="bag-quantity" data-key="${html(bagKey(item))}"><label>${t('Quantity','الكمية')} <input class="bag-quantity" name="quantity" type="number" required min="1" max="20" value="${item.quantity}"></label><button class="btn small">${t('Save quantity','احفظ الكمية')}</button></form>
     <button class="btn small" data-remove="${html(bagKey(item))}">${t('Remove','إزالة')}</button></li>`));
-  const address=checkoutAddress||savedProfileAddress||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
+  const remembered=lastChoice('area');
+  const district=remembered&&remembered!=='other'?selectedEstimateDestination(remembered):null;
+  const address=checkoutAddress||savedProfileAddress||(district&&me.testMode?{governorate:district.governorate,city:district.area}:null)||((deliveryDemo||hostedPilot)?{name:'مشتري تجريبي',governorate:'Damascus',city:'دمشق',address:'شارع تجريبي، لا توصيل حقيقي',phone:'+963000000000'}:{});
   const zones=me.cashOnDelivery ? syria.filter(([key])=>(me.activeRegions||['Damascus','Rif Dimashq']).includes(key)) : syria;
   const useSavedCheckout=Boolean(savedProfileAddress&&(!me.manualCOD||zoneUI.find(me.manualPrices,savedProfileAddress.governorate,savedProfileAddress.city))&&zones.some(([key])=>key===savedProfileAddress.governorate)&&['name','city','address','phone'].every(key=>String(savedProfileAddress[key]||'').trim())&&JSON.stringify(address)===JSON.stringify(savedProfileAddress));
   const governorates=zones.map(([key,ar])=>`<option value="${key}" ${key===address.governorate?'selected':''}>${t(key,ar)}</option>`).join('');
@@ -3024,6 +3038,7 @@ async function render() {
       }
     }
     if (currentProduct) {
+      if(!currentProduct.demo&&!tour&&!deliveryDemo)rememberChoice('product',currentProduct.id);
       if(!currentProduct.demo&&!tour&&!deliveryDemo)
         recommendations=initialRecommendationsRequest??api('products/'+encodeURIComponent(id)+'/recommendations').catch(()=>[]);
       reviewData=await (initialReviewsRequest??(!currentProduct.demo&&!tour?loadReviews(id):Promise.resolve(reviewData)));
@@ -3046,6 +3061,22 @@ async function render() {
     const currentHeading=main.querySelector('.heading-row h2'),freshHeading=template.content.querySelector('.heading-row h2');
     if(route==='/shop'&&currentHeading&&freshHeading)currentHeading.innerHTML=freshHeading.innerHTML;
   } else main.innerHTML = content || workspace(t('Page unavailable','الصفحة غير متاحة'),'',button(t('Browse products','تصفّح المنتجات'),'/shop'));
+  const homeGrid=main.querySelector('[data-home-picks]');
+  const recent=lastChoice('product');
+  if(route==='/'&&homeGrid&&/^[a-f0-9-]{36}$/i.test(recent)&&!tour&&!deliveryDemo){
+    void api('products/'+recent+'/recommendations').then(items=>{
+      if(!items?.length||!homeGrid.isConnected)return;
+      const ids=new Set(items.map(p=>p.id));
+      const remaining=catalog.filter(p=>!ids.has(p.id)&&p.id!==recent);
+      const section=homeGrid.closest('.home-section');
+      section.before(document.createElement('section'));
+      const block=section.previousElementSibling;
+      block.className='section home-section';block.dataset.smartRecommendations='';
+      block.innerHTML='<h2>'+t('More like what you viewed','خيارات مشابهة لما شاهدت')+'</h2>'+cards(items);
+      if(remaining.length)homeGrid.innerHTML=cards(remaining.slice(0,16));
+      else section.hidden=true;
+    }).catch(()=>{});
+  }
   const recommendationSlot=main.querySelector('[data-recommendation-slot]');
   if(recommendationSlot&&recommendations)void recommendations.then(items=>{
     if(!recommendationSlot.isConnected)return;
@@ -3075,6 +3106,7 @@ async function render() {
   if(districtSelect) districtSelect.value=estimateArea;
   const productDistrictSelect=main.querySelector('[data-form="product-delivery-estimate"] select[name="area"]');
   if(productDistrictSelect) {
+    if(!savedProfileAddress&&!productEstimateArea)productEstimateArea=lastChoice('area');
     productDistrictSelect.value=productEstimateArea;
     if(productEstimateArea)void refreshProductEstimate(productDistrictSelect.form);
   }
@@ -3884,6 +3916,13 @@ async function start() {
     }).finally(()=>{catalogPending=false;}));
     await Promise.all(tasks);
     await loadCart();
+    if(me.testRole==='buyer'&&route==='/bag'){
+      for(const key of ['area','product'])try{
+        const guestKey='momty-discover:guest:test:'+key;
+        const value=sessionStorage.getItem(guestKey);
+        if(value){rememberChoice(key,value);sessionStorage.removeItem(guestKey);}
+      }catch{}
+    }
     if(me.testMode&&route==='/account'&&me.testRole!=='buyer'){location.replace(withLang(me.testRole==='admin'?'/admin':'/seller'));return;}
     await Promise.all([
       me.signedIn && !workspacePath ? api('favorite-ids').catch(()=>[]).then(ids=>{for (const id of ids) favoriteIds.add(id);}) : Promise.resolve(),

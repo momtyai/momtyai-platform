@@ -1950,7 +1950,7 @@ async function api(request, env, path) {
         // Legacy web clients use the same source-based rules as the app endpoint.
         return json(await productRecommendations(db,search.get('exclude')||'')||[]);
       }
-      const limit=feed==='home' ? 8 : 120;
+      const limit=feed==='home' ? 8 : feed==='discover'?16:120;
       return json(await rows(db,projection + where + ' ORDER BY ' + newest + ' LIMIT ' + limit,...args));
     }
     const product = await statement(db, projection + ' AND p.id=?', productId).first();

@@ -59,14 +59,23 @@ test('owner test accounts share a private order, never use live checkout or carr
     assert.equal(guestMe.catalogPreview,true);
     assert.equal(guestMe.checkoutPaused,true);
     const guestProducts=await call(null,'products');
-    assert.equal(guestProducts.length,9);
+    assert.equal(guestProducts.length,16);
+    for(const category of ['bath','nursery']){
+      const source=guestProducts.find(p=>p.category===category);
+      const matches=await call(null,'products/'+source.id+'/recommendations');
+      assert.equal(matches.length,4);
+      assert.equal(new Set([source.photo,...matches.map(p=>p.photo)]).size,5);
+      assert.ok(matches.every(item=>item.material_match&&item.category===category));
+      const price=await call(null,'products/'+source.id+'/delivery-estimate?area=Malki&governorate=Damascus&quantity=1&price='+source.price);
+      assert.equal(price.delivery,500000);
+    }
     for(const department of ['newborn','feeding','care','clothing','toys','gear','maternity']){
       const catalog=await call(null,'products?department='+department);
       assert.ok(catalog.length,department);
       const opened=await call(null,'products/'+catalog[0].id);
       assert.equal(opened.id,catalog[0].id);
     }
-    assert.equal((await call('ordinary','products')).length,9);
+    assert.equal((await call('ordinary','products')).length,16);
     assert.equal((await call(null,'products', 'GET',undefined,{...env,MOMTY_PUBLIC_TEST_CATALOG:false})).length,0);
     await call(null,'products/'+product.id,'GET',undefined,{...env,MOMTY_PUBLIC_TEST_CATALOG:false},404);
     await call(null,'orders','GET',undefined,env,401);

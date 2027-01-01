@@ -267,7 +267,7 @@ const recommendationFamilies = {
     socks:['socks','sock','جوارب','جورب','كلسات'],
     shirt:['shirt','shirts','t shirt','تيشيرت','قميص','قمصان']
   },
-  nursery:{crib:['crib','cribs','cot','cots','سرير طفل','سرير اطفال','مهد','اسرة'],
+  nursery:{blanket:['blanket','blankets','بطانية','بطانيات','حرام'],crib:['crib','cribs','cot','cots','سرير طفل','سرير اطفال','مهد','اسرة'],
     mattress:['mattress','mattresses','مرتبة','مراتب','فرشة سرير'],
     bassinet:['bassinet','bassinets','سلة نوم','سرير متنقل']},
   travel:{stroller:['stroller','strollers','pushchair','pushchairs','عربة اطفال','عربات اطفال','عربة طفل'],

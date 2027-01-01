@@ -60,6 +60,14 @@ try {
   const context=await browser.newContext({viewport:{width:390,height:844}});
   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   const page=await context.newPage();
+  await page.goto(origin+'/product/6ef6ccfb-273a-4375-bad7-9cf7e86dbf09?lang=ar');
+  await page.locator('[data-smart-recommendations] .card').first().waitFor();
+  assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
+  await page.locator('.product-delivery-form select').selectOption({label:'مالكي'});
+  await page.waitForFunction(()=>document.querySelector('[data-product-delivery-price]').textContent.includes('٥')||document.querySelector('[data-product-delivery-price]').textContent.includes('5'),null,{timeout:5000});
+  await page.goto(origin+'/?lang=ar');
+  await page.locator('[data-smart-recommendations] .card').first().waitFor({timeout:6000});
+  assert.equal(await page.locator('[data-smart-recommendations] .card').count(),4);
   await page.goto(origin+'/shop?lang=ar&department=feeding');
   await page.locator('.card-product').first().waitFor();
   await page.evaluate(()=>localStorage.setItem('momty-market-bag',JSON.stringify([{id:'stale-product',quantity:2,price:10}])));
@@ -91,7 +99,7 @@ try {
   const other=await guest.newPage();await other.goto(origin+'/shop?lang=en');
   await other.locator('.card-product').first().waitFor();
   assert.equal(await other.locator('#header [data-bag-count]').textContent(),'0');
-  assert.equal(await other.locator('.card-product').count(),9);
+  assert.equal(await other.locator('.card-product').count(),16);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   console.log('PASS: guest catalog, category, detail, stale cart discarded, guest add, real native sign-in flow with local mock provider, cart retained, checkout, fresh browser cart empty; mobile and desktop.');
 }finally{

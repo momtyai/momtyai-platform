@@ -72,15 +72,32 @@ export function testModeFixtureListings(shopId) {
     ['07','Cotton baby bib and scarf','مريلة ووشاح قطن للأطفال','Cotton','clothing',16000,2,3],
     ['08','Soft sensory cloth','قطعة قماش حسية للعب','Cotton','toys',18000,1,3],
     ['09','Cotton nursery blanket','بطانية قطنية لغرفة الطفل','Cotton','nursery',65000,1,0],
+    ['11','Sage bamboo towel','بشكير بامبو أخضر','Bamboo','bath',39000,0,0],
+    ['12','Duck hooded bamboo towel','بشكير بامبو بقبعة البطة','Bamboo','bath',49000,0,0],
+    ['13','Honey bear bamboo towel','بشكير بامبو بلون العسل','Bamboo','bath',58000,0,0],
+    ['14','Sage knit cotton blanket','بطانية قطن محبوكة خضراء','Cotton','nursery',72000,1,0],
+    ['15','Sky blue cotton blanket','بطانية قطن سماوية','Cotton','nursery',54000,1,0],
+    ['16','Peach quilted cotton blanket','بطانية قطن مبطنة خوخية','Cotton','nursery',79000,1,0],
+    ['17','Leaf print cotton blanket','بطانية قطن بنقشة الأوراق','Cotton','nursery',68000,1,0],
     ['10','Muslin nursing cover','غطاء رضاعة موسلين للأم','Cotton','maternity',35000,1,0]
   ];
   const quote=value=>"'"+String(value).replaceAll("'","''")+"'";
   const rows=fixtures.map(([suffix,en,ar,material,category,price,picture,age])=>{
-    const gallery=[photos[picture],...photos.filter((_,i)=>i!==picture)].slice(0,3);
+    const tile=['02','11','12','13','09','14','15','16','17'].indexOf(suffix);
+    const cover=tile<0?photos[picture]:'https://momtyai-platform.vercel.app/assets/choice-'+tile+'.webp';
+    const gallery=Array(3).fill(cover);
     return ['6ef6ccfb-273a-4375-bad7-9cf7e86dbf'+suffix,shopId,'TEST · '+en,'تجريبي · '+ar,'Fictional QA listing. Illustrative sample photos. No real sales.','منتج للاختبار فقط، صور توضيحية نموذجية، ليس للبيع الحقيقي.',category,gallery[0],price*100,30,'active','approved','SYP',JSON.stringify({photos:gallery,material,size:'Sample size',care:'Sample care instructions',age_months:age})].map(quote).join(',');
   }).map(x=>'('+x+')').join(',\n');
   return `INSERT INTO momty_test.products(id,seller_id,name_en,name_ar,description_en,description_ar,category,photo,price,stock,state,review_state,currency,facts) VALUES
-${rows} ON CONFLICT (id) DO NOTHING;`;
+${rows} ON CONFLICT (id) DO NOTHING;
+UPDATE momty_test.products SET photo=CASE right(id,2)
+ WHEN '02' THEN 'https://momtyai-platform.vercel.app/assets/choice-0.webp'
+ WHEN '09' THEN 'https://momtyai-platform.vercel.app/assets/choice-4.webp' ELSE photo END
+ WHERE seller_id='${shopId}' AND id IN ('6ef6ccfb-273a-4375-bad7-9cf7e86dbf02','6ef6ccfb-273a-4375-bad7-9cf7e86dbf09')
+ AND review_revision=0 AND photo LIKE 'https://momtyai-platform.vercel.app/assets/sample-%';
+UPDATE momty_test.products SET facts=jsonb_set(facts::jsonb,'{photos}',jsonb_build_array(photo,photo,photo))::text
+ WHERE seller_id='${shopId}' AND id LIKE '6ef6ccfb-273a-4375-bad7-9cf7e86dbf%' AND review_revision=0
+ AND (photo LIKE 'https://momtyai-platform.vercel.app/assets/sample-%' OR photo LIKE 'https://momtyai-platform.vercel.app/assets/choice-%');`;
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
