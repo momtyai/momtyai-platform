@@ -32,7 +32,12 @@ export async function checkBundles({browser,origin,pg,ids}){
   await form.locator('button').click();
   await seller.locator('[data-form="offer-toggle"]').first().waitFor();
   await seller.getByText(/المتبقي 10 من 10/).first().waitFor();
-  console.log('seller created');
+  await form.locator('[name=first]').selectOption(prefix+'06');
+  await form.locator('[name=second]').selectOption(prefix+'07');
+  await form.locator('[name=syp]').fill('30000');
+  await form.locator('button').click();
+  await seller.locator('[data-form="offer-toggle"]').nth(1).waitFor();
+  console.log('seller created two bundles');
   const admin=await open('admin',1440);
   await admin.goto(origin+'/admin?tab=campaigns&lang=ar');
   const campaign=admin.locator('[data-form=campaign]');
@@ -46,10 +51,15 @@ export async function checkBundles({browser,origin,pg,ids}){
   await admin.locator('[data-form=cancel-campaign]').waitFor();
   await seller.goto(origin+'/seller?tab=campaigns&lang=ar');
   const join=seller.locator('[data-form=bundle-join]');
-  assert.equal(await join.locator('input').inputValue(),'31500');
-  await join.locator('button').click();
-  await join.getByText('تحديث السعر').waitFor();
-  console.log('campaign created and seller joined');
+  await join.nth(1).waitFor();
+  assert.deepEqual((await join.locator('input').evaluateAll(nodes=>nodes.map(n=>n.value))).sort(),['22500','31500']);
+  assert.equal(await join.locator('img').count(),4);
+  await seller.locator('[data-form=join-all] button').click();
+  await seller.locator('[data-saved]').nth(1).waitFor();
+  assert.equal(await seller.locator('[data-form=join-all]').count(),0);
+  await admin.reload();
+  await admin.getByText(/العروض المشتركة المشاركة/).waitFor();
+  console.log('campaign created and seller joined with both bundles');
   const buyer=await open(null,390);
   const url=origin+'/product/'+prefix+'10?lang=ar';
   await buyer.goto(url);
@@ -57,14 +67,22 @@ export async function checkBundles({browser,origin,pg,ids}){
   assert.ok(await buyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.equal(await buyer.locator('[data-bought-together]').count(),0);
   await buyer.getByText(/عدد العروض المتاحة · 10/).waitFor();
+  const timer=buyer.locator('[data-offer-end]');
+  const initial=await timer.innerText();
+  await buyer.getByText('25%',{exact:true}).waitFor();
+  await buyer.waitForFunction(value=>document.querySelector('[data-offer-end]')?.textContent!==value,initial);
   await buyer.locator('[data-form="offer-buy"] button').click();
   await buyer.locator('[data-bag-area]').selectOption({label:'مالكي'});
   await buyer.waitForFunction(()=>document.querySelector('[data-total]')?.textContent.includes('36,500'));
   assert.equal(await buyer.locator('.bundle-label').count(),2);
   console.log('guest checkout subtotal and delivery verified');
   await admin.goto(origin+'/admin?tab=bundles&lang=ar');
-  await admin.locator('[data-form="offer-toggle"][data-id] button').click();
-  await admin.getByText('السماح',{exact:true}).waitFor();
+  await admin.locator('[data-form="offer-toggle"][data-id] button').nth(1).waitFor();
+  for(let i=0;i<2;i++){
+    await admin.getByRole('button',{name:'حظر',exact:true}).first().click();
+    await admin.getByText('السماح',{exact:true}).nth(i).waitFor();
+  }
+
   await buyer.reload();
   await buyer.locator('[data-bag-area]').waitFor();
   assert.equal(await buyer.locator('.bundle-label').count(),0);

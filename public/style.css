@@ -749,3 +749,33 @@ main>.go-back+.section,main>.go-back+.workspace {padding-block-start:6px}
 .deal-available input[hidden]{display:none}
 [data-form=offer-new] .field{min-width:0}
 [data-form=bundle-join] h3{overflow-wrap:anywhere}
+.campaign-heading,.campaign-line,.sale-title,.sale-clock{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.campaign-heading h2,.campaign-line h3,.campaign-create .field,.campaign-item .field,.campaign-create p{margin:0}
+.campaign-heading>span,.sale-clock,.campaign-item [data-proceeds]{color:#336354;background:#eff6f1;border-radius:10px;padding:7px 12px;font-size:.92rem}
+.campaign-grid,.campaign-create{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.campaign-create .wide{grid-column:1/-1}
+.campaign-create input{width:100%;min-width:0;box-sizing:border-box}
+.campaign-create .campaign-line{margin-top:-8px}
+.campaign-group{border-top:1px solid var(--line);margin-top:18px;padding-top:18px}
+.campaign-grid{margin:16px 0 26px}
+.campaign-item{border:1px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:12px;align-content:start;overflow-wrap:anywhere}
+.campaign-item .campaign-line,.campaign-item label,.campaign-item [data-proceeds]{font-size:.9rem}
+.campaign-item [data-proceeds]{margin:0}
+.campaign-pair{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:start;gap:10px;text-align:center;font-size:.88rem;font-weight:600}
+.campaign-pair span{color:var(--accent);font-size:1.35rem;align-self:center}
+.campaign-pair img{display:block;width:100%;height:118px;object-fit:cover;border-radius:10px;margin-bottom:8px}
+.sale-title{justify-content:start;font-weight:700}
+.sale-title strong{border-radius:8px;background:var(--accent);color:white;padding:4px 10px}
+.sale-clock{margin:10px 0}
+.sale-clock bdi{font:700 1.12rem monospace;letter-spacing:.04em}
+.offer-price small{display:block}
+.offer-price>strong{font-size:1.2rem}
+@media(max-width:780px){
+ .campaign-grid,.campaign-create{grid-template-columns:minmax(0,1fr)}
+ .campaign-group form,.campaign-group button,.offer-price{width:100%}
+ .campaign-item{padding:10px}
+ .campaign-pair img{height:94px}
+}
+.campaign-pair,.offer-pair{align-items:start}
+.offer-pair span{align-self:center}
+@media(min-width:781px){.campaign-pair{min-height:174px}}

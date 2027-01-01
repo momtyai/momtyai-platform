@@ -198,9 +198,15 @@ test('owner test accounts share a private order, never use live checkout or carr
     const campaign=await call('admin','admin/campaigns','POST',{title:'Black Friday',start,end:start+86400000,commission:500,discount:2500},env,201);
     const terms={bundle:promo.id,id:campaign.id,syp:22500};
     await call('seller','seller/campaigns','POST',{...terms,syp:22501},env,400);
-    await call('seller','seller/campaigns','POST',terms);
+
     const other=await call('seller',sellerBundles,'POST',{first:one.id,second:two.id,limit:2,syp:20000},env,201);
-    await call('seller','seller/campaigns','POST',{...terms,bundle:other.id,syp:15000});
+    const batch={id:campaign.id,bundles:[terms,{bundle:other.id,syp:15000}]};
+    await call('buyer','seller/campaigns','POST',batch,env,403);
+    await call('seller','seller/campaigns','POST',{...batch,bundles:[terms,{bundle:other.id,syp:15001}]},env,400);
+    await call('seller','seller/campaigns','POST',{...batch,bundles:[terms,{bundle:randomUUID(),syp:100}]},env,409);
+    assert.equal((await call('admin','admin/campaigns')).bundlePrices.length,0);
+    await call('seller','seller/campaigns','POST',batch);
+    await call('seller','seller/campaigns','POST',{...batch,bundles:[{...terms,syp:22000}]});
     assert.equal((await call('admin','admin/campaigns')).bundlePrices.length,2);
     const otherDeal=(await deals()).bundles[0];
     assert.equal(otherDeal.items.reduce((sum,p)=>sum+p.net,0),1500000);

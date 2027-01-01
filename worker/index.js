@@ -112,10 +112,17 @@ const bundleEligible=`p.currency='SYP' AND p.stock>0
   AND NOT EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id)
   `;
 const features=db=>statement(db,'SELECT bundles,show_similar AS "similar",complements FROM shopping_features WHERE id=1').first();
+const campaignEligible=db=>`(SELECT COUNT(*) FROM products p JOIN sellers s ON s.id=p.seller_id
+  WHERE p.id IN (b.first_id,b.second_id) AND p.seller_id=b.seller_id AND ${visible(db)} AND ${bundleEligible}
+  AND p.price=CASE WHEN p.id=b.first_id THEN b.first_base ELSE b.second_base END
+  AND p.stock>COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE h.id<>b.id AND p.id IN (h.first_id,h.second_id)),0))=2`;
 async function bundleRoute(db,method,data,user,admin){
   if(method==='GET'){
     const offers=await rows(db,`SELECT b.*,a.stock-COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE h.id<>b.id AND a.id IN (h.first_id,h.second_id)),0) AS first_stock,z.stock-COALESCE((SELECT SUM(h.remaining) FROM bundle_holds h WHERE h.id<>b.id AND z.id IN (h.first_id,h.second_id)),0) AS second_stock,s.name AS seller,a.name_ar AS first_ar,a.name_en AS first_en,
-      z.name_ar AS second_ar,z.name_en AS second_en
+      z.name_ar AS second_ar,z.name_en AS second_en,
+      ${cardPhoto.replaceAll('p.','a.').replace('AS photo','AS first_photo')},
+      ${cardPhoto.replaceAll('p.','z.').replace('AS photo','AS second_photo')},
+      CASE WHEN ${liveBundle} AND ${campaignEligible(db)} THEN 1 ELSE 0 END AS can_join
       FROM shop_bundles b JOIN sellers s ON s.id=b.seller_id JOIN products a ON a.id=b.first_id JOIN products z ON z.id=b.second_id
       ${admin?'':'WHERE b.seller_id=?'} ORDER BY b.remaining DESC,b.id`,...admin?[]:[user.id]);
     const eligible=admin?[]:await rows(db,`SELECT p.id,p.name_en,p.name_ar,p.price,${cardPhoto},${freeStock} AS stock FROM products p JOIN sellers s ON s.id=p.seller_id
@@ -1786,15 +1793,24 @@ async function campaignRoute(db,method,data,user,staff) {
     const id=text(data.id,36,36);
     const campaign=await statement(db,'SELECT * FROM campaigns WHERE id=? AND cancelled=0 AND ends_at>?',id,Date.now()).first();
     if(!campaign||rate==null||campaign.commission_bps>=rate)fail(409,'campaign_terms');
-    if(data.bundle){
-      const b=await statement(db,`SELECT b.* FROM shop_bundles b JOIN products a ON a.id=b.first_id JOIN products z ON z.id=b.second_id
-        WHERE b.id=? AND b.seller_id=? AND a.price=b.first_base AND z.price=b.second_base AND a.stock>0 AND z.stock>0 AND ${liveBundle}`,data.bundle,user.id).first();
-      if(!b)fail(409,'campaign_terms');
-      const base=b.first_net+b.second_net;
-      const net=integer(data.syp,2,Math.floor(base*(10000-campaign.discount_bps)/1000000))*100;
-      const first=Math.max(1,Math.min(net-1,Math.round(net*b.first_net/base)));
-      await statement(db,`INSERT INTO bundle_campaigns(bundle_id,campaign_id,first_price,second_price) VALUES(?,?,?,?)
-        ON CONFLICT(bundle_id,campaign_id) DO UPDATE SET first_price=excluded.first_price,second_price=excluded.second_price`,b.id,id,first,net-first).run();
+    if(data.bundle||data.bundles!==undefined){
+      const bulk=data.bundles!==undefined;
+      const entries=bulk?data.bundles:[data];
+      if(!Array.isArray(entries)||!entries.length||new Set(entries.map(e=>e?.bundle)).size!==entries.length)fail(400,'campaign_terms');
+      const eligible=await rows(db,`SELECT b.id,b.first_net,b.second_net FROM shop_bundles b
+        WHERE b.seller_id=? AND ${liveBundle} AND ${campaignEligible(db)}`,user.id);
+      const offers=new Map(eligible.map(b=>[b.id,b]));
+      // Validate the entire selection before one atomic batch. Bulk enrollment never reprices an existing entry.
+      const changes=entries.map(entry=>{
+        const b=offers.get(entry?.bundle);
+        if(!b)fail(409,'campaign_terms');
+        const base=b.first_net+b.second_net;
+        const net=integer(entry.syp,2,Math.floor(base*(10000-campaign.discount_bps)/1000000))*100;
+        const first=Math.max(1,Math.min(net-1,Math.round(net*b.first_net/base)));
+        return statement(db,`INSERT INTO bundle_campaigns(bundle_id,campaign_id,first_price,second_price) VALUES(?,?,?,?)
+          ON CONFLICT(bundle_id,campaign_id) DO ${bulk?'NOTHING':'UPDATE SET first_price=excluded.first_price,second_price=excluded.second_price'}`,b.id,id,first,net-first);
+      });
+      await db.batch(changes);
       return json({ok:true});
     }
     const productId=text(data.product,36,36);

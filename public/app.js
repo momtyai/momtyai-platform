@@ -2027,14 +2027,70 @@ function offersPanel({offers,eligible,settings},admin=false){
     }).join(''):empty(t('No bundles yet','لا توجد عروض بعد')));
 }
 
+function campaignBundles(c,offers,enrolled){
+  let count=0;
+  const cards=offers.filter(b=>b.can_join).map(b=>{
+    const base=b.first_net+b.second_net;
+    const max=Math.floor(base*(10000-c.discount_bps)/1000000);
+    if(max<2)return '';
+    const saved=enrolled.find(row=>row.bundle_id===b.id);
+    if(!saved)count++;
+    const value=saved?(saved.first_price+saved.second_price)/100:max;
+    const pair=['first','second'].map(k=>`<div><img data-product-photo src="${productPhotoSrc(b[k+'_photo'])}" alt="">${localized(b,k)}</div>`).join('<span>+</span>');
+    return `<form class="campaign-item" data-form="bundle-join" data-id="${c.id}" data-bundle="${b.id}" ${saved?'data-saved':''}>
+      <div class="campaign-pair">${pair}</div>
+      <div class="campaign-line"><span>${t('Regular bundle price','سعر العرض قبل الحملة')}</span><strong>${money(base)}</strong></div>
+      <label class="field">${t('Campaign price · up to','سعر الحملة · حتى')} ${money(max*100)}<input required type="number" name="syp" min="2" max="${max}" value="${value}" data-bps="${c.commission_bps}"></label>
+      <p data-proceeds>${t('Estimated net after commission','الصافي التقديري بعد العمولة')} · ${money(Math.round(value*100*(1-c.commission_bps/10000)))}</p>
+      <button class="btn">${saved?t('Update price','تحديث السعر'):t('Join with this bundle','المشاركة بهذا العرض')}</button></form>`;
+  }).join('');
+  if(!cards)return '';
+  return `<div class="campaign-group">
+    <div class="campaign-line"><h3>${t('Shop bundles','عروض المتجر')}</h3>
+    ${count?`<form data-form="join-all" data-id="${c.id}"><button class="btn primary">${t('Join with all bundles','المشاركة بكل العروض')} (${count})</button></form>`:''}</div>
+    <div class="campaign-grid">${cards}</div></div>`;
+}
+
+function tickOffers(){
+  const timers=main.querySelectorAll('[data-offer-end]');
+  let active=false;
+  for(const node of timers){
+    const seconds=Math.ceil((Number(node.dataset.offerEnd)-Date.now())/1000);
+    if(seconds<=0){
+      const form=node.closest('form');
+      form.querySelector('button').disabled=true;
+      form.querySelector('.offer-price').textContent=t('Campaign ended','انتهت الحملة');
+      const slot=form.closest('[data-shop-offers]');
+      if(!slot.dataset.refreshing){
+        slot.dataset.refreshing='1';
+        api('products/'+currentProduct.id+'/recommendations?include=storefront').then(result=>{
+          if(!slot.isConnected)return;
+          slot.outerHTML=buyerOffers(result.bundles.filter(b=>!b.title||b.ends_at>Date.now()));
+          tickOffers();
+        }).catch(()=>{delete slot.dataset.refreshing;});
+      }
+      continue;
+    }
+    active=true;
+    node.textContent=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+  }
+  clearTimeout(tickOffers.timeout);
+  if(active)tickOffers.timeout=setTimeout(tickOffers,1000);
+}
+
+
 function buyerOffers(bundles){
   if(!bundles.length||!canAddToBag())return '';
   return `<section class="section" id="shop-offers" data-shop-offers><h2>${t('Shop bundles','عروض البائع')}</h2>${bundles.map(b=>{
     const regular=b.title?b.regular:b.items.reduce((s,p)=>s+p.price,0),net=b.items.reduce((s,p)=>s+p.net,0);
     return `<form class="panel offer-row" data-form="offer-buy" data-id="${b.id}" data-net="${net}">
       <div class="offer-pair">${b.items.map(p=>`<a href="${productPath(p)}"><img data-product-photo loading="lazy" src="${productPhotoSrc(p.photo)}" alt="">${localized(p)}</a>`).join('<span>+</span>')}</div>
-      <div>${b.title?`<div class="status">${html(b.title)} · ${t('Ends','ينتهي')} ${campaignDate(b.ends_at)}</div><br>`:''}<del>${money(regular)}</del> <strong>${money(net)}</strong><p>${t('Save','التوفير')} ${money(regular-net)}</p>
-      <small>${t('Bundles available','عدد العروض المتاحة')} · ${b.remaining}</small></div>
+      <div class="offer-price">
+        ${b.title?`<div class="sale-title"><strong>${t('Save','خصم')} <bdi>${Math.floor((regular-net)*10000/regular)/100}%</bdi></strong> ${html(b.title)}</div>
+        <div class="sale-clock">${t('Time left','ينتهي خلال')} <bdi role="timer" dir="ltr" data-offer-end="${b.ends_at}"></bdi></div>`:''}
+        <del>${money(regular)}</del> <strong>${money(net)}</strong><p>${t('Save','التوفير')} ${money(regular-net)}</p>
+        <small>${t('Bundles available','عدد العروض المتاحة')} · ${b.remaining}</small>
+        ${b.title?`<small>${t('Ends','ينتهي')} ${campaignDate(b.ends_at)}</small>`:''}</div>
       <button class="btn primary">${t('Add both to bag','أضف المنتجين للسلة')}</button></form>`;
   }).join('')}</section>`;
 }
@@ -2549,16 +2605,17 @@ function campaignPage(data, dashboard) {
   const staff=!dashboard;
   const {rate,prices,campaigns,bundlePrices=[]}=data;
   const info=rate>0?t('Standard commission','العمولة العادية')+' '+rate/100+'%':t('Set a positive standard commission before opening a campaign.','يلزم اعتماد عمولة عادية أكبر من صفر لفتح حملة.');
-  const heading=panel(t('Sales campaigns','حملات التخفيضات'),'<p>'+info+'</p><p>'+t('Damascus time. Each participating product uses its full available stock and a reduced commission.','المواعيد بتوقيت دمشق. يشمل العرض كامل المخزون المتاح للمنتج المشارك بعمولة مخفّضة.')+'</p>');
-  const create=staff&&rate>0?panel(t('New campaign','حملة جديدة'),`<form data-form="campaign">
-    <label class="field">${t('Campaign name','اسم الحملة')}<input name="title" required minlength="2" maxlength="100"></label>
+  const heading=`<div class="campaign-heading">
+    <span>${info}</span>${staff&&!rate?`<a class="btn" href="${tabLink('/admin','commission')}">${t('Set commission','ضبط العمولة')}</a>`:''}</div>`;
+  const create=staff&&rate>0?panel(t('New campaign','حملة جديدة'),`<form data-form="campaign" class="campaign-create">
+    <label class="field wide">${t('Campaign name','اسم الحملة')}<input name="title" required minlength="2" maxlength="100"></label>
     <label class="field">${t('Starts','تبدأ')}<input name="start" type="datetime-local" required></label>
     <label class="field">${t('Ends','تنتهي')}<input name="end" type="datetime-local" required></label>
+    <div class="campaign-line wide"><small>${t('Damascus time','المواعيد بتوقيت دمشق')}</small><button type="button" class="btn small" data-day-campaign>${t('Set duration to 24 hours','تحديد المدة بـ٢٤ ساعة')}</button></div>
     <label class="field">${t('Reduced commission %','العمولة المخفضة ٪')}<input name="commission" type="number" min="0" max="${(rate-1)/100}" step=".01" required></label>
     <label class="field">${t('Minimum discount %','أقل خصم ٪')}<input name="discount" type="number" min=".01" max="99.99" step=".01" required></label>
-    <button type="button" class="btn small" data-day-campaign>${t('Set duration to 24 hours','تحديد المدة بـ٢٤ ساعة')}</button>
-    <p class="muted">${t('The minimum discount applies to each participating bundle’s regular price.','يُحسب الحد الأدنى للخصم على سعر العرض المشترك قبل الحملة. العمولة على السعر بعد الخصم.')}</p>
-    <button class="btn primary">${t('Publish and notify sellers','انشر وأبلغ البائعين')}</button></form>`):'';
+    <p class="muted wide">${t('The minimum discount applies to each participating bundle’s regular price.','يُحسب الحد الأدنى للخصم على سعر العرض المشترك قبل الحملة. العمولة على السعر بعد الخصم.')}</p>
+    <button class="btn primary wide">${t('Publish and notify sellers','انشر وأبلغ البائعين')}</button></form>`):'';
   const cards=campaigns.map(c=>{
     const active=!c.cancelled&&c.ends_at>Date.now();
     const state=c.cancelled?t('Cancelled','ملغاة'):!active?t('Ended','منتهية'):c.starts_at>Date.now()?t('Upcoming','قادمة'):t('Running','جارية');
@@ -2568,21 +2625,12 @@ function campaignPage(data, dashboard) {
     const enrolled=bundlePrices.filter(r=>r.campaign_id===c.id);
     if(enrolled.length)content+='<h3>'+t('Participating bundles','العروض المشتركة المشاركة')+'</h3>'+enrolled.map(row=>`<p>${html(row.shop)} · ${localized(row,'first')} + ${localized(row,'second')} · <del>${money(row.regular)}</del> <strong>${money(row.first_price+row.second_price)}</strong></p>`).join('');
     if(!staff&&active&&rate>c.commission_bps&&dashboard.bundles?.length){
-      content+=dashboard.bundles.filter(b=>b.enabled&&!b.blocked&&b.remaining>0).map(b=>{
-        const base=b.first_net+b.second_net;
-        const max=Math.floor(base*(10000-c.discount_bps)/1000000);
-        const saved=enrolled.find(row=>row.bundle_id===b.id);
-        const value=saved?(saved.first_price+saved.second_price)/100:max;
-        return max<2?'':`<form class="panel" data-form="bundle-join" data-id="${c.id}" data-bundle="${b.id}">
-          <h3>${localized(b,'first')} + ${localized(b,'second')}</h3><p>${t('Regular bundle price','سعر العرض قبل الحملة')} · ${money(base)}</p>
-          <label class="field">${t('Campaign price (SYP), maximum','سعر الحملة (ل.س)، الحد الأقصى')} ${money(max*100)}<input required type="number" name="syp" min="2" max="${max}" value="${value}" data-bps="${c.commission_bps}"></label>
-          <p data-proceeds>${t('Estimated net after commission','الصافي التقديري بعد العمولة')} · ${money(Math.round(value*100*(1-c.commission_bps/10000)))}</p>
-          <button class="btn primary">${saved?t('Update price','تحديث السعر'):t('Join with this bundle','المشاركة بهذا العرض')}</button></form>`;
-      }).join('');
+      content+=campaignBundles(c,dashboard.bundles,enrolled);
     }
     if(staff&&active) content+='<form data-form="cancel-campaign" data-id="'+html(c.id)+'"><button class="btn">'+t('End campaign','إنهاء الحملة')+'</button></form>';
     if(!staff&&active&&rate>c.commission_bps){
       const items=dashboard.products.filter(p=>p.state==='active'&&!p.archived&&!p.paused&&p.review_state==='approved'&&p.currency==='SYP');
+      content+='<h3>'+t('Individual products','المنتجات المنفردة')+'</h3>';
       content+=items.length?items.map(p=>{
         const options=dashboard.variants.filter(v=>v.product_id===p.id);
         if(!options.length)options.push({id:'',price:p.price,stock:p.stock});
@@ -3234,6 +3282,7 @@ async function render() {
       +section('smart-recommendations',t('Similar products','منتجات مشابهة'),similar)
       +section('complements',t('Pairs well with','منتجات بتكمّل اختيارك'),complements)
       +section('discover',t('You may also like','قد يعجبك أيضاً'),discover);
+    tickOffers();
   });
   if (isEventPage) {
     const {loadEventServices}=await import('./event-services.js');
@@ -3590,6 +3639,13 @@ main.addEventListener('submit', event => {
         }
         await api('admin/event-services/'+form.dataset.id,'PATCH',{decision:fields.decision,note:fields.note,confirmed:fields.confirmed==='yes',revision:Number(form.dataset.revision)});
         break;
+      case 'join-all': {
+        const offers=[...form.closest('.campaign-group').querySelectorAll('[data-form="bundle-join"]:not([data-saved])')];
+        if(!offers.every(item=>item.reportValidity()))return;
+        const bundles=offers.map(item=>({bundle:item.dataset.bundle,syp:Number(item.elements.syp.value)}));
+        await api('seller/campaigns','POST',{id:form.dataset.id,bundles});
+        break;
+      }
       case 'bundle-join':
         await api('seller/campaigns','POST',{id:form.dataset.id,bundle:form.dataset.bundle,syp:Number(fields.syp)});
         break;
