@@ -93,6 +93,10 @@ test('owner test accounts share a private order, never use live checkout or carr
     const address={name:'Fictional buyer',governorate:'Damascus',city:'Malki',address:'Fictional test street',phone:'+963999000123'};
     const items=[{id:product.id,price:product.price,quantity:1}];
     await call(null,'basket/progress','POST',{items});
+    await call('buyer','account/address','PATCH',{address:{...address,notes:'Door 3'}});
+    assert.equal((await call('buyer','account/address')).address.notes,'Door 3');
+    assert.equal((await call('seller','account/address')).address,null);
+    assert.equal((await pg.query('SELECT count(*)::int AS n FROM momty.buyer_addresses')).rows[0].n,0);
     await call(null,'checkout/quote','POST',{items,address},env,401);
     const quote=await call('buyer','checkout/quote','POST',{items,address});
     const preview=await call(null,'basket/progress','POST',{items,destination:address});

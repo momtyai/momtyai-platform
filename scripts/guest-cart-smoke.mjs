@@ -142,6 +142,44 @@ try {
   assert.equal(await page.locator('#header [data-bag-count]').textContent(),'1');
   assert.equal(await page.locator('.bag-items .order-line').count(),1);
   assert.match(await page.locator('.test-mode-banner').textContent(),/مشتري/);
+  await page.goto(origin+'/account?lang=ar#delivery-address');
+  const profile=page.locator('[data-form=profile-address]');
+  await profile.locator('[name=name]').fill('Fixture Buyer');
+  await profile.locator('[name=governorate]').selectOption('Damascus');
+  await profile.locator('[name=city]').fill('Malki');
+  await profile.locator('[name=address]').fill('Fixture Street');
+  await profile.locator('[name=phone]').fill('0999999999');
+  await profile.locator('[name=notes]').fill('Door B');
+  await profile.locator('button').click();
+  await page.locator('[data-form=remove-profile-address]').waitFor({timeout:6500});
+  await page.goto(origin+'/product/6ef6ccfb-273a-4375-bad7-9cf7e86dbf09?lang=ar');
+  await total(65000,5000);
+  await page.locator('.detail-copy .card-rating').click();
+  await page.locator('dialog[open] #reviews').waitFor({timeout:6000});
+  await page.locator('[data-close-reviews]').click();
+  await page.goto(origin+'/bag?lang=ar');
+  await page.locator('.saved-address-summary').waitFor({timeout:6500});
+  await page.waitForFunction(()=>document.querySelector('[data-bag-costs] [data-delivery]')?.textContent.includes('5,000'),null,{timeout:6500});
+  assert.equal(await page.locator('[data-form=quote] textarea').inputValue(),'Door B');
+  await page.locator('[data-form=quote] button.primary').click();
+  await page.locator('[data-form=checkout]').waitFor({timeout:6500});
+  console.log('Saved buyer district auto-priced on product, bag and quote');
+
+  // Only the local test buyer has a completed purchase. Publish and replace a real attachment.
+  const orderId=randomUUID(),productId='6ef6ccfb-273a-4375-bad7-9cf7e86dbf09';
+  await pg.query("INSERT INTO momty_test.orders(id,buyer_id,buyer_email,currency,payment_mode) VALUES($1,$2,'buyer@momty.test','SYP','cod')",[orderId,ids.buyer]);
+  await pg.query(`INSERT INTO momty_test.order_items(id,order_id,product_id,seller_id,name_en,name_ar,quantity,unit_price,state,fulfillment)
+    SELECT $1,$2,id,seller_id,name_en,name_ar,1,price,'completed','delivered' FROM momty_test.products WHERE id=$3`,[randomUUID(),orderId,productId]);
+  await page.goto(origin+'/product/'+productId+'?lang=ar#reviews');
+  const review=page.locator('[data-form=product-review]');
+  await review.locator('[value="5"]').check();
+  await review.locator('[name=comment]').fill('Verified photo');
+  await review.locator('[type=file]').setInputFiles('public/assets/sample-bibs.webp');
+  await review.locator('button').click();
+  await page.waitForFunction(()=>document.querySelector('.reviews-list img')?.naturalWidth>0,null,{timeout:9000});
+  await page.locator('[data-close-reviews]').click();
+  assert.equal(await page.locator('.detail-copy .rating-stars').innerText(),'★★★★★');
+  console.log('Verified purchase review, upload, image and updated stars passed');
   const guest=await browser.newContext();
   await guest.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   const other=await guest.newPage();await other.goto(origin+'/shop?lang=en');
@@ -149,6 +187,12 @@ try {
   assert.equal(await other.locator('#header [data-bag-count]').textContent(),'0');
   assert.equal(await other.locator('.card-product').count(),16);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await other.locator('.card-rating').first().click();
+  await other.locator('dialog[open] #reviews').waitFor({timeout:6000});
+  await other.setViewportSize({width:390,height:844});
+  await other.goto(origin+'/signup?lang=ar');
+  for(const name of ['name','governorate','city','address','phone','notes'])await other.locator('[data-form=password-signup] [name='+name+']').waitFor({timeout:6000});
+  assert.ok(await other.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   console.log('PASS: guest catalog, category, detail, stale cart discarded, guest add, real native sign-in flow with local mock provider, cart retained, checkout, fresh browser cart empty; mobile and desktop.');
   }
 }finally{

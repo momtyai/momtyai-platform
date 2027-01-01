@@ -779,3 +779,22 @@ main>.go-back+.section,main>.go-back+.workspace {padding-block-start:6px}
 .campaign-pair,.offer-pair{align-items:start}
 .offer-pair span{align-self:center}
 @media(min-width:781px){.campaign-pair{min-height:174px}}
+.signup-delivery{min-inline-size:0;border:1px solid var(--line);padding:16px;border-radius:14px;margin:20px 0}
+.signup-delivery legend{font-weight:700;padding-inline:6px}
+.signup-delivery .fields{grid-template-columns:1fr;gap:12px}
+.signup-delivery label,.signup-delivery input,.signup-delivery select,.signup-delivery textarea{min-width:0;width:100%}
+.card-rating{display:inline-flex;align-items:center;min-height:34px;text-decoration:none;margin-block:0}
+.rating-summary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:3px 7px;font-size:.86rem}
+.rating-summary .rating-stars:first-child{color:#99541c;letter-spacing:1px;font-size:1.03rem;line-height:1}
+.card-rating:hover .rating-summary>span:last-child{text-decoration:underline}
+[data-review-dialog]{width:min(92vw,660px);max-height:88dvh;border:1px solid var(--line);color:var(--ink);border-radius:18px;padding:20px;overscroll-behavior:contain}
+[data-review-dialog]::backdrop{background:#32190f75}
+[data-review-dialog]>.btn{margin-inline-end:14px}
+[data-review-dialog] .panel{border:0;margin:12px 0 0;padding:0}
+[data-review-dialog] .heading-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+[data-review-dialog] .heading-row h2{font-size:1.4rem;margin:0}
+[data-review-dialog] input[type=file]{max-width:100%;min-width:0}
+[data-review-dialog] form>small{display:block;margin-block:8px}
+.review-media{display:block;max-width:100%;width:280px;max-height:330px;object-fit:contain;border-radius:12px;margin-block:10px}
+html:has([data-review-dialog][open]){overflow:hidden}
+@media(max-width:500px){.signup-delivery{padding:10px}.card .rating-summary{font-size:.78rem}.card .rating-stars{font-size:.9rem}}

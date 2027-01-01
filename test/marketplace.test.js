@@ -1,3 +1,4 @@
+const verifiedReviewVideo='AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAACFtZGF0AAAAFWWIhAAV//73ye/AputbW7W/YAEA+QAAAxRtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAB1MAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACP3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAB1MAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAdTAAAAAAAAEAAAAAAbdtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAAeAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFibWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABInN0YmwAAAC+c3RzZAAAAAAAAAABAAAArmF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAEUTGF2YzYzLjEuMTAyIGxpYngyNjQAAAAAAAAAAAAAAAAY//8AAAA0YXZjQwFkAAr/4QAXZ2QACqzZSWwEQAAAB4AAAAMAg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAAAYAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAB4AAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAABkAAAABAAAAFHN0Y28AAAAAAAAAAQAAADAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAy';
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -589,6 +590,21 @@ test('product search and verified reviews work across the buyer journey', async 
   assert.equal((await request(path))[1].review_count,1);
   assert.equal((await request(path))[1].rating_total,4);
   assert.deepEqual((await request(path+'/reviews','GET',buyer))[1].own,{rating:4,comment:''});
+  const media={type:'image',content:'data:image/webp;base64,'+readFileSync('public/assets/sample-bibs.webp').toString('base64')};
+  assert.equal((await request(path+'/reviews','POST',other,{...review,media}))[0],403);
+  assert.equal((await request(path+'/reviews','POST',buyer,{...review,media:{type:'image',content:'https://example.com'}}))[0],400);
+  assert.equal((await request(path+'/reviews','POST',buyer,{...review,media}))[0],200);
+  const photo=(await request(path+'/reviews'))[1].reviews[0].media;
+  assert.equal(photo.type,'image/webp');
+  assert.equal((await request(photo.url.slice(5)))[0],200);
+  assert.equal((await request(path+'/reviews','POST',buyer,{...review,media:{type:'video/mp4',content:verifiedReviewVideo}}))[0],200);
+  const clip=(await request(path+'/reviews'))[1].reviews[0].media;
+  assert.equal((await request(photo.url.slice(5)))[0],404);
+  assert.deepEqual((await request(clip.url.slice(5)))[1],Buffer.from(verifiedReviewVideo,'base64'));
+  assert.equal((await request(path+'/reviews','POST',buyer,review))[0],200);
+  assert.equal((await request(clip.url.slice(5)))[0],200);
+  assert.equal((await request(path+'/reviews','POST',buyer,{...review,media:null}))[0],200);
+  assert.equal((await request(clip.url.slice(5)))[0],404);
   await request('admin/products/'+listing.id,'PATCH',admin,{state:'hidden'});
   assert.equal((await request(path+'/reviews'))[0],404);
 });
@@ -843,6 +859,8 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
 test('Supabase password registration requires verified email and issues only a server session', async () => {
   const previous = globalThis.fetch;
   let confirmed = false, autoConfirm = false, resetPassword=false;
+  let metadata;
+  const profile={name:'Buyer Name',city:'Malki',address:'Sample street',governorate:'Damascus',phone:'0999999999',notes:'Second floor'};
   const calls=[];
   globalThis.fetch=async (input,opts)=>{
     const url=new URL(input);
@@ -850,19 +868,20 @@ test('Supabase password registration requires verified email and issues only a s
     assert.equal(url.origin,'https://auth.example.test');
     assert.equal(opts.headers.apikey,'publishable-for-test');
     if(url.pathname.endsWith('/settings'))return Response.json({external:{email:true},mailer_autoconfirm:autoConfirm});
-    if(url.pathname.endsWith('/signup'))return Response.json({user:{email:buyer[1]}});
+    if(url.pathname.endsWith('/signup')){metadata=JSON.parse(opts.body).data;assert.ok(metadata.delivery_key);assert.ok(!opts.body.includes(profile.phone));return Response.json({user:{email:buyer[1]}});}
+
     if(url.pathname.endsWith('/recover'))return Response.json({});
     if(url.pathname.endsWith('/token'))return confirmed?Response.json({access_token:'mock-access-token'}):Response.json({error_code:'email_not_confirmed'},{status:400});
     if(url.pathname.endsWith('/user')){
       if(opts.method==='PUT'){assert.equal(JSON.parse(opts.body).password,'new-qa-password');resetPassword=true;}
-      return Response.json({email:buyer[1],email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
+      return Response.json({user_metadata:metadata,email:buyer[1],email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
     }
     throw new Error('Unexpected authentication call');
   };
   try {
     const request=await setup({headers:true,env:{MOMTY_REQUIRE_NATIVE_AUTH:'1',SUPABASE_URL:'https://auth.example.test',SUPABASE_PUBLISHABLE_KEY:'publishable-for-test'}});
     const credentials={email:buyer[1],password:'test-password-123',next:'/orders'};
-    const [signupStatus,,signupHeaders]=await request('auth/password/signup','POST',null,credentials);
+    const [signupStatus,,signupHeaders]=await request('auth/password/signup','POST',null,{...credentials,address:profile});
     assert.equal(signupStatus,200);
     assert.equal(signupHeaders.has('set-cookie'),false);
     assert.equal((await request('auth/password/login','POST',null,credentials))[0],403);
@@ -871,6 +890,7 @@ test('Supabase password registration requires verified email and issues only a s
     assert.equal(loginStatus,200);
     assert.equal(body.next,'/orders');
     const session=headers.get('set-cookie').split(';')[0];
+    assert.deepEqual((await request('account/address','GET',null,null,origin,session))[1].address,{...profile,city:'مالكي'});
     assert.match(headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);
     assert.equal((await request('me','GET',null,null,origin,session))[1].email,buyer[1]);
     assert.equal((await request('admin','GET',null,null,origin,session))[0],403);
@@ -2243,7 +2263,7 @@ test('Momty stock is managed by staff only, mixed COD bag splits by shop without
 test('product video is moderated, capped at 30s and separate from listing payloads',async()=>{
   let env;
   const req=await setup({captureEnv:value=>env=value});
-  const content='AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAACFtZGF0AAAAFWWIhAAV//73ye/AputbW7W/YAEA+QAAAxRtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAB1MAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACP3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAB1MAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAdTAAAAAAAAEAAAAAAbdtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAAeAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFibWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABInN0YmwAAAC+c3RzZAAAAAAAAAABAAAArmF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAEUTGF2YzYzLjEuMTAyIGxpYngyNjQAAAAAAAAAAAAAAAAY//8AAAA0YXZjQwFkAAr/4QAXZ2QACqzZSWwEQAAAB4AAAAMAg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAAAYAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAB4AAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAABkAAAABAAAAFHN0Y28AAAAAAAAAAQAAADAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAy';
+  const content=verifiedReviewVideo;
   const bytes=Buffer.from(content,'base64');
   const own=(path,method,body)=>req('admin/own/'+path,method,admin,body);
   await own('setup','POST',{name:'Momty Shop',description:'Ready to ship from Damascus'});

@@ -457,7 +457,10 @@ async function serveClip(db,request,env,token) {
   }
   const clip=await statement(db,'SELECT content FROM product_videos WHERE token=?',token).first();
   if(!clip)fail(404,'not_found');
-  const bytes=Buffer.from(clip.content,'base64'), size=bytes.length;
+  return videoResponse(request,clip.content);
+}
+function videoResponse(request,content){
+  const bytes=Buffer.from(content,'base64'), size=bytes.length;
   const headers={'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'};
   const range=request.headers.get('range');
   if(!range)return new Response(bytes,{headers});
@@ -486,7 +489,7 @@ function deliveryAddress(data) {
   if (!/^(?:\+963|0)\d{8,10}$/.test(phone)) fail(400,'invalid_fields');
   const name=data.name?text(data.name,2,120):undefined;
   return { governorate:data.governorate, city:text(data.city,2,100), address:text(data.address,5,250), phone,
-    ...(name?{name}:{}) };
+    ...(name?{name}:{}),...(data.notes?.trim?.()?{notes:text(data.notes,0,300)}:{}) };
 }
 
 async function shopFields(db,data, seller) {
@@ -1134,7 +1137,13 @@ async function accountIdentity(request,env,mobile=false) {
   return account ? {...account,native:true,admin:account.email === env.MOMTY_ADMIN_EMAIL?.trim().toLowerCase()||extraStaff.includes(account.id)} : null;
 }
 
-async function startSession(db,email,subject,mobile=false) {
+function addressWrite(db,id,a,replace){
+  const conflict=replace?`DO UPDATE SET recipient_name=excluded.recipient_name, governorate=excluded.governorate,
+    district=excluded.district,street_address=excluded.street_address,phone=excluded.phone,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP`:'DO NOTHING';
+  return statement(db,`INSERT INTO buyer_addresses(buyer_id,recipient_name,governorate,district,street_address,phone,notes)
+    VALUES(?,?,?,?,?,?,?) ON CONFLICT(buyer_id) ${conflict}`,id,a.name,a.governorate,a.city,a.address,a.phone,a.notes||'');
+}
+async function startSession(db,email,subject,mobile=false,deliveryKey) {
   let account = await statement(db,'SELECT id,email,google_sub FROM momty_accounts WHERE email=?',email).first();
   if (!account) {
     const legacy = await rows(db,`SELECT id FROM sellers WHERE id<>'${houseId}' AND lower(email)=? UNION SELECT buyer_id AS id FROM orders WHERE lower(buyer_email)=? LIMIT 2`,email,email);
@@ -1157,6 +1166,11 @@ async function startSession(db,email,subject,mobile=false) {
       const latest = await statement(db,'SELECT google_sub FROM momty_accounts WHERE id=?',account.id).first();
       if (latest?.google_sub !== subject) fail(409,'account_link_required');
     }
+  }
+  if(typeof deliveryKey==='string' && uuid.test(deliveryKey)){
+    const pending=await statement(db,'SELECT address_json FROM signup_delivery WHERE token=? AND email=? AND expires>?',deliveryKey,email,now()).first();
+    if(pending)await db.batch([addressWrite(db,account.id,JSON.parse(pending.address_json),false),
+      statement(db,'DELETE FROM signup_delivery WHERE token=? AND email=?',deliveryKey,email)]);
   }
   const token = randomToken();
   const age = 60*60*24*(mobile?1:14),expires=now()+age;
@@ -1242,7 +1256,19 @@ async function authentication(request,env,path,mobile=false) {
     }
     const password=accountPassword(data.password);
     if (path===base+'password/signup') {
-      await supabaseAuth(env,'signup?redirect_to='+encodeURIComponent(url.origin+'/login'),{email,password});
+      const key=crypto.randomUUID();
+      const address=data.address?canonicalAddress(deliveryAddress(data.address)):null;
+      if(address&&!address.name)fail(400,'invalid_fields');
+      // Only an opaque reference goes to Auth. No address in JWTs or browser storage.
+      if(address)await db.batch([
+        statement(db,'DELETE FROM signup_delivery WHERE expires<=?',now()),
+        statement(db,'INSERT INTO signup_delivery(token,email,address_json,expires) VALUES(?,?,?,?)',key,email,JSON.stringify(address),now()+86400)]);
+      try{
+        await supabaseAuth(env,'signup?redirect_to='+encodeURIComponent(url.origin+'/login'),{email,password,...(address?{data:{delivery_key:key}}:{})});
+      }catch(error){
+        if(address)await statement(db,'DELETE FROM signup_delivery WHERE token=?',key).run();
+        throw error;
+      }
       // Never create a Momty session on signup. Require email verification and a fresh login.
       return json({ok:true});
     }
@@ -1250,9 +1276,9 @@ async function authentication(request,env,path,mobile=false) {
     if (!session.access_token) fail(403,'email_not_confirmed');
     const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
     if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
-    if(mobile)return json(await startSession(db,email,undefined,true));
+    if(mobile)return json(await startSession(db,email,undefined,true,user.user_metadata?.delivery_key));
     const response=json({next:authDestination(data.next)});
-    response.headers.append('Set-Cookie',await startSession(db,email));
+    response.headers.append('Set-Cookie',await startSession(db,email,undefined,false,user.user_metadata?.delivery_key));
     return response;
   }
   if (emailOtpEnabled(env) && (path===base+'otp/email/send' || path===base+'otp/email/verify')) {
@@ -1276,7 +1302,7 @@ async function authentication(request,env,path,mobile=false) {
     const user=await supabaseAuth(env,'user',undefined,session.access_token,'GET');
     if (!user.email_confirmed_at || user.email?.toLowerCase()!==email || user.is_anonymous) fail(403,'email_not_confirmed');
     const response=json({next:authDestination(data.next)});
-    response.headers.append('Set-Cookie',await startSession(db,email));
+    response.headers.append('Set-Cookie',await startSession(db,email,undefined,false,user.user_metadata?.delivery_key));
     return response;
   }
   if (path === base+'email' && emailEnabled(env)) {
@@ -2029,7 +2055,7 @@ async function scopedEnvironment(request,env,path) {
     const preview=env.MOMTY_PUBLIC_TEST_CATALOG===true && env.VERCEL_ENV==='production' &&
       env.MOMTY_LIVE_CHECKOUT_APPROVED!=='1' && env.MOMTY_CHECKOUT_MODE!=='cod';
     const scoped={...env,RESOLVED_NATIVE_IDENTITY:identity,MOMTY_CATALOG_PREVIEW:preview};
-    const publicRead=/^\/api\/(?:v1\/)?(?:categories|products(?:\/[a-f0-9-]+(?:\/(?:recommendations|reviews|delivery-estimate|photo))?)?|stores(?:\/[a-f0-9]{32})?|clips\/[a-f0-9-]{36})$/i.test(path);
+    const publicRead=/^\/api\/(?:v1\/)?(?:categories|products(?:\/[a-f0-9-]+(?:\/(?:recommendations|reviews|delivery-estimate|photo))?)?|stores(?:\/[a-f0-9]{32})?|(?:clips|review-media)\/[a-f0-9-]{36})$/i.test(path);
     const publicBasket=request.method==='POST'&&path==='/api/basket/progress';
     if(preview&&((request.method==='GET'&&publicRead)||publicBasket)){
       if(!env.MOMTY_TEST_DB)fail(503,'service_unavailable');
@@ -2074,6 +2100,14 @@ async function api(request, env, path) {
   }
   const estimateProduct=path.match(/^\/api\/products\/([a-f0-9-]+)\/delivery-estimate$/i)?.[1];
   if(estimateProduct&&method==='GET')return json(await productDeliveryEstimate(db,request,estimateProduct,env));
+  const mediaKey=path.match(/^\/api\/review-media\/([a-f0-9-]{36})$/i)?.[1];
+  if(mediaKey&&method==='GET'){
+    const media=await statement(db,`SELECT r.media_type,r.media_body FROM product_reviews r
+      JOIN products p ON p.id=r.product_id JOIN sellers s ON s.id=p.seller_id WHERE r.media_token=? AND ${visible(db)}`,mediaKey).first();
+    if(!media?.media_body)fail(404,'not_found');
+    if(media.media_type==='video/mp4')return videoResponse(request,media.media_body);
+    return new Response(Buffer.from(media.media_body,'base64'),{headers:{'Content-Type':'image/webp','X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store','Cross-Origin-Resource-Policy':'same-origin'}});
+  }
   const reviewProduct = path.match(/^\/api\/products\/([a-f0-9-]+)\/reviews$/i)?.[1];
   if (reviewProduct && method === 'GET') {
     const product = await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)}`,reviewProduct).first();
@@ -2081,12 +2115,14 @@ async function api(request, env, path) {
     const user = await accountIdentity(request,env,mobile) ?? (mobile||env.MOMTY_REQUIRE_NATIVE_AUTH === '1' ? null : legacyIdentity(request,env));
     const page = integer(Number(new URL(request.url).searchParams.get('page') || 1),1,1000);
     const [reviews,own] = await Promise.all([
-      rows(db,`SELECT rating,comment,updated_at FROM product_reviews WHERE product_id=?
+      rows(db,`SELECT rating,comment,updated_at,media_token,media_type FROM product_reviews WHERE product_id=?
         ORDER BY updated_at DESC,buyer_id LIMIT 11 OFFSET ?`,reviewProduct,(page-1)*10),
-      user && statement(db,`SELECT r.rating,r.comment,${verifiedPurchase} AS eligible FROM products p
+      user && statement(db,`SELECT r.rating,r.comment,r.media_token,r.media_type,${verifiedPurchase} AS eligible FROM products p
         LEFT JOIN product_reviews r ON r.product_id=p.id AND r.buyer_id=? WHERE p.id=?`,user.id,user.id,reviewProduct).first()
     ]);
-    return json({reviews:reviews.slice(0,10),has_next:reviews.length>10,own:own?.rating ? {rating:own.rating,comment:own.comment} : null,eligible:Boolean(own?.eligible)});
+    const view=({rating,comment,updated_at,media_token,media_type})=>({rating,comment,...(updated_at?{updated_at}:{}),
+      ...(media_token?{media:{type:media_type,url:'/api/review-media/'+media_token}}:{})});
+    return json({reviews:reviews.slice(0,10).map(view),has_next:reviews.length>10,own:own?.rating?view(own):null,eligible:Boolean(own?.eligible)});
   }
   const publicPhotoId=path.match(/^\/api\/products\/([a-f0-9-]+)\/photo$/i)?.[1];
   if (method==='GET' && publicPhotoId) return catalogItemPhoto(db,request,publicPhotoId);
@@ -2190,7 +2226,7 @@ async function api(request, env, path) {
     else if (request.headers.get('origin') !== new URL(request.url).origin) fail(403, 'forbidden');
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'invalid_fields');
     const body = await request.text();
-    if (body.length > (path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 4180000 : path.startsWith('/api/seller/event-services') ? 1130000 : 235000)) fail(413, 'invalid_fields');
+    if (body.length > (reviewProduct?3010000:path==='/api/seller/shop'?470000:path.startsWith('/api/seller/products') ? 4180000 : path.startsWith('/api/seller/event-services') ? 1130000 : 235000)) fail(413, 'invalid_fields');
     try { data = JSON.parse(body); } catch { fail(400, 'invalid_fields'); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'invalid_fields');
   } else if (method !== 'GET') {
@@ -2203,7 +2239,8 @@ async function api(request, env, path) {
   if (path==='/api/account/address') {
     if (method==='GET') {
       const address=await statement(db,`SELECT recipient_name AS name,governorate,district AS city,
-        street_address AS address,phone FROM buyer_addresses WHERE buyer_id=?`,user.id).first();
+        street_address AS address,phone,notes FROM buyer_addresses WHERE buyer_id=?`,user.id).first();
+      if(address&&!address.notes)delete address.notes;
       return json({address});
     }
     if (method==='PATCH') {
@@ -2214,15 +2251,13 @@ async function api(request, env, path) {
       const address=deliveryAddress(data.address);
       if (!address.name) fail(400,'invalid_fields');
       if (joudDestination(address.governorate,address.city)) address.city=joudDestination(address.governorate,address.city).area;
-      // Verify this is an actual native account; do not create an account or
-      // persist a legacy identity that is not linked to the database.
+      // Test authentication lives in the main schema. Only mirror the test buyer ID.
+      if(env.MOMTY_TEST_MODE&&user.testRole==='buyer'&&user.native){
+        await statement(db,'INSERT INTO momty_accounts(id,email) VALUES(?,?) ON CONFLICT(id) DO NOTHING',user.id,user.id+'@buyer.test').run();
+      }
       const account=await statement(db,'SELECT 1 AS found FROM momty_accounts WHERE id=?',user.id).first();
       if (!account) fail(403,'forbidden');
-      await statement(db,`INSERT INTO buyer_addresses(buyer_id,recipient_name,governorate,district,street_address,phone)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(buyer_id) DO UPDATE SET recipient_name=excluded.recipient_name,
-        governorate=excluded.governorate,district=excluded.district,street_address=excluded.street_address,
-        phone=excluded.phone,updated_at=CURRENT_TIMESTAMP`,
-        user.id,address.name,address.governorate,address.city,address.address,address.phone).run();
+      await addressWrite(db,user.id,address,true).run();
       return json({address});
     }
     fail(405,'method_not_allowed');
@@ -2695,11 +2730,28 @@ async function api(request, env, path) {
   if (reviewProduct && method === 'POST') {
     const rating = integer(data.rating,1,5);
     const comment = data.comment === undefined ? '' : text(data.comment,0,1000);
-    const result = await statement(db,`INSERT INTO product_reviews(product_id,buyer_id,rating,comment)
-      SELECT p.id,?,?,? FROM products p JOIN sellers s ON s.id=p.seller_id
+    const change=data.media!==undefined;
+    let media=null;
+    if(change&&data.media!==null){
+      if(!await statement(db,`SELECT p.id FROM products p JOIN sellers s ON s.id=p.seller_id WHERE p.id=? AND ${visible(db)} AND ${verifiedPurchase}`,reviewProduct,user.id).first())fail(403,'review_purchase_required');
+      if(data.media.type==='video/mp4'){
+        const clip=await listingVideo(db,{video:{position:'last',content:data.media.content}});
+        media=[clip.token,'video/mp4',data.media.content];
+      }else{
+        const source=data.media.content;
+        if(data.media.type!=='image'||typeof source!=='string'||!source.startsWith('data:image/'))fail(400,'photo_invalid');
+        await listingPhotos([source],1);
+        const {default:sharp}=await import('sharp');
+        const photo=await sharp(Buffer.from(source.split(',')[1],'base64'),{limitInputPixels:25000000}).rotate().resize(1200,1200,{fit:'inside',withoutEnlargement:true}).webp({quality:82}).toBuffer();
+        media=[crypto.randomUUID(),'image/webp',photo.toString('base64')];
+      }
+    }
+    const result=await statement(db,`INSERT INTO product_reviews(product_id,buyer_id,rating,comment,media_token,media_type,media_body)
+      SELECT p.id,?,?,?,?,?,? FROM products p JOIN sellers s ON s.id=p.seller_id
       WHERE p.id=? AND ${visible(db)} AND ${verifiedPurchase}
-      ON CONFLICT(product_id,buyer_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=CURRENT_TIMESTAMP`,
-      user.id,rating,comment,reviewProduct,user.id).run();
+      ON CONFLICT(product_id,buyer_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=CURRENT_TIMESTAMP
+      ${change?',media_token=excluded.media_token,media_type=excluded.media_type,media_body=excluded.media_body':''}`,
+      user.id,rating,comment,...(media||[null,null,null]),reviewProduct,user.id).run();
     if (!result.meta.changes) fail(403,'review_purchase_required');
     return json({ok:true});
   }
