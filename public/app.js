@@ -1325,7 +1325,21 @@ function codReturnActions(item) {
     <label class="field">${t('Evidence or reference','دليل أو مرجع')}<input name="note" minlength="3" maxlength="300" required></label>
     <button class="btn small">${t('Save decision','احفظ القرار')}</button></form>`;
 }
-function orderRows(orders, mode) {
+function buyerTotal(lines, shipment=false, showBreakdown=true) {
+  if(!lines.length || lines.some(i=>!['cod','test'].includes(i.payment_mode)))return '';
+  const currency=lines[0].currency;
+  const subtotal=lines.reduce((sum,i)=>sum+i.unit_price*i.quantity,0);
+  const delivery=lines.reduce((sum,i)=>sum+(i.delivery_fee??0),0);
+  const changed=lines.some(i=>i.return_state||['declined','cancelled'].includes(i.state)||['cancelled','delivery_failed','returned'].includes(i.shipment_status));
+  const label=shipment
+    ? changed?t('Original shipment total','إجمالي الشحنة الأصلي'):t('Shipment total','إجمالي الشحنة')
+    : changed?t('Original order total','إجمالي الطلب الأصلي'):t('Order total','إجمالي الطلب');
+  return `${showBreakdown&&lines.length>1?`<small>${t('Products','المنتجات')} · <bdi>${money(subtotal,currency)}</bdi></small>`:''}
+    ${showBreakdown?`<small>${t('Delivery','التوصيل')} · <bdi>${money(delivery,currency)}</bdi></small>`:''}
+    <strong class="buyer-total"><span>${label}</span><bdi>${money(subtotal+delivery,currency)}</bdi></strong>`;
+}
+
+function orderRows(orders, mode, shipmentTotal='') {
   return list(orders.map(item => {
     const path = 'seller/orders/' + item.id;
     const cancellationPending = item.state==='accepted' && item.cancellation_requested;
@@ -1365,7 +1379,7 @@ function orderRows(orders, mode) {
       ${supportStatus}
       ${item.payment_mode==='test'?'<small>'+t('Test payment','دفع تجريبي')+'</small>':''}
       ${item.payment_mode==='cod'?'<small>'+t('Cash on delivery','الدفع نقدًا عند الاستلام')+'</small>':''}
-      ${item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
+      ${shipmentTotal?(item===orders.at(-1)?shipmentTotal:''):item.delivery_fee?'<small>'+t('Delivery','التوصيل')+' · '+money(item.delivery_fee,item.currency)+'</small>':''}
       ${cod&&item.return_state?`<small>${t('Return quantity','كمية الإرجاع')} · ${html(item.return_quantity??item.quantity)} / ${html(item.quantity)}</small>`:''}
       ${mode!=='buyer'&&item.return_restock_quantity!=null?`<small>${t('Units returned to stock','القطع المعادة إلى المخزون')} · ${html(item.return_restock_quantity)}</small>`:''}
       ${item.return_tracking?`<small>${t('Return carrier reference','مرجع شحنة المرتجع')} · <bdi>${html(item.return_tracking)}</bdi></small>`:''}
@@ -3121,9 +3135,9 @@ async function myOrders() {
       const received=item.shipment_status==='delivered'&&item.payment_mode==='cod'?
         item.shipment_collected!=null?'<p>'+t('Cash collected','تم تحصيل المبلغ')+' · '+money(item.shipment_collected)+'</p>':'<p>'+t('Delivery confirmed · Cash collection awaiting verification','تم التسليم · تحصيل المبلغ بانتظار التحقق')+'</p>':'';
       const history=item.shipment_id ? shipmentTimeline(path) : '';
-      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${history}${orderRows(lines,'buyer')}</section>`;
+      return `<section class="order-shipment"><h3>${t('Shipment from','شحنة من')} ${html(item.seller)}</h3>${progress}${received}${cancel}${history}${orderRows(lines,'buyer',buyerTotal(lines,shipments.size>1))}</section>`;
     }).join('');
-    return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),orderDocument(id,items)+content)}</section>`;
+    return `<section id="notice-order-${html(id)}">${panel(t('Order','الطلب')+' #'+html(id.slice(0,8)),orderDocument(id,items)+content+(shipments.size>1?buyerTotal(items,false,false):''))}</section>`;
   }).join('');
   const placed=groups.has(ref)&&pageUrl.searchParams.get('placed')==='1';
   const receipt=placed?`<section class="panel order-receipt" role="status">
