@@ -828,7 +828,20 @@ html:has([data-address-book][open]){overflow:hidden}
 .policy-review input {flex:none;width:20px;height:20px;margin:3px 0;accent-color:var(--accent)}
 [data-confirm-order] {width:100%;white-space:normal}
 [data-confirm-order]:disabled {opacity:.55;cursor:not-allowed}
-.order-receipt {background:var(--soft);margin-bottom:20px}
+.panel.order-receipt {
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;
+  background:#f0faf4;border-color:#b6dfc7;margin-bottom:20px
+}
+.receipt-check {width:48px;height:48px;color:#15804e}
+.receipt-message h2 {margin:0 0 4px;color:#105c39;line-height:1.4}
+.receipt-message span {color:#3b594c}
+.receipt-message bdi {font-weight:700}
+.order-receipt .actions {grid-column:2;gap:16px}
+@media(max-width:540px){
+  .panel.order-receipt {column-gap:12px}
+  .receipt-check {width:38px;height:38px}
+  .order-receipt .actions {grid-column:1 / -1}
+}
 @media(min-width:701px){
   .detail {grid-template-columns:minmax(0,1.14fr) minmax(0,.86fr);grid-template-rows:auto 1fr;row-gap:20px}
   .detail-copy {grid-column:2;grid-row:1 / 3}

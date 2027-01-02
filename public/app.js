@@ -3127,7 +3127,14 @@ async function myOrders() {
   }).join('');
   const placed=groups.has(ref)&&pageUrl.searchParams.get('placed')==='1';
   const receipt=placed?`<section class="panel order-receipt" role="status">
-    <h2>${me.testMode||deliveryDemo||hostedPilot?t('Test order received','تم استلام الطلب التجريبي'):t('Order received','تم استلام طلبك بنجاح')} <bdi>#${html(ref.slice(0,8))}</bdi></h2>
+    <svg class="receipt-check" viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="24" cy="24" r="24" fill="currentColor"/>
+      <path d="M13 24.5 21 32 35 16.5" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="receipt-message">
+      <h2>${me.testMode||deliveryDemo||hostedPilot?t('Test order placed successfully!','تم تسجيل طلبك التجريبي بنجاح!'):t('Order placed successfully!','تم استلام طلبك بنجاح!')}</h2>
+      <span>${t('Order number','رقم الطلب')} <bdi dir="ltr">#${html(ref.slice(0,8))}</bdi></span>
+    </div>
     <div class="actions"><a class="btn primary" href="#notice-order-${html(ref)}">${t('Track order','تتبّع الطلب')}</a>
     <a class="link" href="${withLang('/orders')}">${t('All orders','كل الطلبات')}</a></div></section>`:'';
   return workspace(title,copy,receipt+history || `<div class="empty-state"><p>${t('Your purchase history is empty. When you place an order request, its status and each seller’s updates will appear here.','سجل مشترياتك فارغ. عند إرسال طلب شراء، ستظهر حالته وتحديثات كل بائع هنا.')}</p>${button(t('Browse products','تصفّح المنتجات'),'/shop',true)} ${button(t('View your bag','عرض السلة'),'/bag')}</div>`);
