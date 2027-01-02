@@ -1067,7 +1067,6 @@ async function loginPage(signup = false) {
       <label class="field">${t('Email address','البريد الإلكتروني')}<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
       <label class="field">${t('Password','كلمة المرور')}<input name="password" type="password" autocomplete="${signup?'new-password':'current-password'}" minlength="8" maxlength="72" required></label>
       ${signup?`<label class="field">${t('Confirm password','أكّد كلمة المرور')}<input name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label><p class="muted">${t('Verify your email before your first sign-in.','أكّد بريدك الإلكتروني قبل تسجيل دخولك الأول.')}</p>`:''}
-      ${signup?`<fieldset class="signup-delivery"><legend>${t('Default delivery address','عنوان التوصيل الافتراضي')}</legend>${deliveryFields()}</fieldset>`:''}
       <button class="btn primary auth-submit">${signup?t('Create account','إنشاء حساب'):t('Sign in','تسجيل الدخول')}</button>
       ${signup?'':`<a class="link" href="/login?recover=1&lang=${lang}&next=${encodeURIComponent(destination)}">${t('Forgot password?','نسيت كلمة المرور؟')}</a>`}
     </form>`;
@@ -4096,11 +4095,10 @@ main.addEventListener('submit', event => {
         const kind=form.dataset.form.slice('password-'.length);
         if(fields.confirm!==undefined && fields.confirm!==fields.password){toast(t('Passwords do not match.','كلمتا المرور غير متطابقتين.'));return;}
         const token=kind==='reset'?recoveryToken:undefined;
-        const result=await api('auth/password/'+kind,'POST',{email:fields.email,password:fields.password,next:form.dataset.next,token,
-          ...(kind==='signup'?{address:{name:fields.name,governorate:fields.governorate,city:fields.city,address:fields.address,phone:fields.phone,notes:fields.notes}}:{})});
+        const result=await api('auth/password/'+kind,'POST',{email:fields.email,password:fields.password,next:form.dataset.next,token});
         if(kind==='login'){let next=result.next; if(/^\/account(?:\?|$)/.test(next)){try{const auth=await api('me');if(auth.testRole==='buyer')next=withLang('/shop');}catch{}}location.replace(next);return;}
         if(kind==='reset'){location.replace(loginOrigin+'/login?notice=reset');return;}
-        const message=kind==='signup'?t('Check your inbox to confirm your address. Then return to Momty and sign in with your password.','تحقّق من بريدك لتأكيد عنوانك ثم عد إلى مومتي وسجّل الدخول بكلمة المرور.'):t('If your account exists, check your inbox for recovery instructions.','إذا كان حسابك موجودًا، تحقّق من بريدك لتعليمات الاستعادة.');
+        const message=kind==='signup'?t('Check your inbox to verify your email. Then return to Momty and sign in with your password.','افتح رسالة التأكيد في بريدك الإلكتروني، ثم عد إلى مومتي وسجّل الدخول بكلمة المرور.'):t('If your account exists, check your inbox for recovery instructions.','إذا كان حسابك موجودًا، تحقّق من بريدك لتعليمات الاستعادة.');
         form.replaceWith(Object.assign(document.createElement('p'),{className:'notice',textContent:message}));return;
       }
       case 'email-otp-send':

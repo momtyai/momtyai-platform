@@ -856,6 +856,35 @@ test('Syria pilot completes a two-seller order, preserves variant stock and reco
   assert.equal((await request('products/'+listingIds[1]))[1].stock,0);
 });
 
+test('web registration needs no delivery address and leaves address access gated until verified login', async t => {
+  const credentials={email:buyer[1],password:'test-password-123',next:'/account'};
+  const request=await setup({headers:true,env:{MOMTY_REQUIRE_NATIVE_AUTH:'1',SUPABASE_URL:'https://auth.example.test',SUPABASE_PUBLISHABLE_KEY:'publishable-for-test'}});
+  let registered=false;
+  t.mock.method(globalThis,'fetch',async(input,opts)=>{
+    const path=new URL(input).pathname;
+    if(path.endsWith('/settings'))return Response.json({external:{email:true},mailer_autoconfirm:false});
+    if(path.endsWith('/signup')){
+      assert.deepEqual(JSON.parse(opts.body),{email:credentials.email,password:credentials.password});
+      registered=true;
+      return Response.json({user:{email:credentials.email}});
+    }
+    if(path.endsWith('/token'))return Response.json({access_token:'mock-access-token'});
+    if(path.endsWith('/user'))return Response.json({email:credentials.email,email_confirmed_at:'2026-12-18T00:00:00Z',is_anonymous:false});
+    throw new Error('Unexpected authentication call');
+  });
+  const [status,,headers]=await request('auth/password/signup','POST',null,credentials);
+  assert.equal(status,200);
+  assert.ok(registered);
+  assert.equal(headers.has('set-cookie'),false);
+  assert.equal((await request('account/address','GET'))[0],401);
+  const [login,body,session]=await request('auth/password/login','POST',null,credentials);
+  assert.equal(login,200);
+  assert.equal(body.next,'/account');
+  const [addressStatus,result]=await request('account/address','GET',null,null,origin,session.get('set-cookie').split(';')[0]);
+  assert.equal(addressStatus,200);
+  assert.equal(result.address,null);
+});
+
 test('Supabase password registration requires verified email and issues only a server session', async () => {
   const previous = globalThis.fetch;
   let confirmed = false, autoConfirm = false, resetPassword=false;
